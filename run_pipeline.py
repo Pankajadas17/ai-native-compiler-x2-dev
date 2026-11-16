@@ -51,6 +51,11 @@ def _run(name, cmd, log):
     return r.returncode, round(time.time() - t0, 1)
 
 
+def _tail(log):
+    lines = [l for l in Path(log).read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()] if Path(log).is_file() else []
+    return (lines[-1] if lines else "no output")[:160]
+
+
 def _strip_formal(text):
     return re.sub(r"`ifdef FORMAL.*?`endif\n?", "", text, flags=re.S)
 
@@ -76,14 +81,28 @@ def st_environment(ctx):
         bm = True
     except ImportError:
         bm = False
+    pkgs = []
+    for mod in ("numpy", "pytest"):
+        try:
+            __import__(mod)
+        except ImportError:
+            pkgs.append(mod)
+    if pkgs:
+        ctx["log"].write_text(f"python {sys.executable} has no {pkgs}\n", encoding="utf-8")
+        return False, {"python": sys.executable, "missing_packages": pkgs}, (
+            f"this python ({sys.executable}) has no {', '.join(pkgs)}: activate the project's environment first "
+            f"(source .venv/bin/activate) and run again")
     missing = [t for t, v in tools.items() if v is None]
+    ctx["public"] = not bm               # public clone: no private BMsemi_Model -> public stand-in graphs for the deploy stage
     pinned = _json("specifications/external_repos.json") or {}
     facts = {"tools": tools, "pinned_clones": {k: (v or {}).get("commit") for k, v in pinned.items() if isinstance(v, dict)}, "chip_repo_commit": repo.commit(), "x2_model": x2_model_label(), "bmsemi_model": bm,
              "python": platform.python_version()}
-    ok = not missing and bm
+    ok = not missing
+    facts["mode"] = "team (BMsemi_Model present)" if bm else "PUBLIC (no BMsemi_Model: public stand-in graphs, BMsemi-only checks skipped)"
     ctx["log"].write_text(json.dumps(facts, indent=1, default=str) + "\n", encoding="utf-8")
-    return ok, facts, ("missing: " + ", ".join(missing + ([] if bm else ["BMsemi_Model"]))) if not ok else \
-        f"Yosys {tools['yosys'].split()[1]}, chip repo {str(repo.commit())[:10]}, X2 model {x2_model_label()}"
+    return ok, facts, ("missing: " + ", ".join(missing)) if not ok else \
+        (f"Yosys {tools['yosys'].split()[1]}, chip repo {str(repo.commit())[:10]}, X2 model {x2_model_label()}"
+         + ("" if bm else " | PUBLIC mode: BMsemi_Model not present"))
 
 
 def st_operators(ctx):
@@ -98,6 +117,8 @@ def st_operators(ctx):
                             "fmax_mhz": [v.get("fmax_mhz") for v in ((r.get("facts") or {}).get("fmax") or {}).values()],
                             "bitstream_bytes": (r.get("facts") or {}).get("bitstream_bytes")} for op, r in res.items()}}
     ok = rc == 0 and len(v) == 3 and all(x == "PASS" for x in v.values())
+    if rc != 0 and not diag:
+        return False, facts, f"the chain did not run: {_tail(ctx['log'])}"
     return ok, facts, " | ".join(f"{op} {x}" for op, x in sorted(v.items())) + (f" | A3: {diag}" if diag else "")
 
 
@@ -108,6 +129,8 @@ def st_formal(ctx):
     bug = next((r for r in rows if "REPO's multiplier map" in r["check"]), {})
     facts = {"checks": f"{sum(r['ok'] for r in rows)}/{len(rows)}", "engine_depth": rep.get("engine_depth"),
              "repo_map_counterexample": bug.get("detail"), "failed": [r["check"] for r in rows if not r["ok"]]}
+    if rc != 0 and not rows:
+        return False, facts, f"did not run: {_tail(ctx['log'])}"
     return rc == 0 and rep.get("ok") is True, facts, \
         f"{facts['checks']} as expected (operators proved for all inputs, chip netlists equivalent, lint clean, engine bounded to {rep.get('engine_depth')} clocks)"
 
@@ -143,31 +166,42 @@ def st_engine_sim(ctx):
     rc, sec = _run("engine-sim", [PY, "run_x2_engine2_check.py", "--sim"], ctx["log"])
     from verification.chip_tools import chip_status
     t = chip_status().get("two_block_engine") or {}
+    if rc != 0:
+        return False, t, f"simulation failed: {_tail(ctx['log'])}"
     return rc == 0 and t.get("all_pass") is True, t, (f"all exact, latency cut {t.get('latency_cut_percent')} %, "
                                                        f"cost model error <= {t.get('max_model_error_percent')} %")
+
+
+PUBLIC_DEPLOY = {"mobilenetv2": ["--ir", "tests/fixtures/ir_public/invres_net.json"],          # public stand-ins
+                 "mnist": ["--ir", "tests/fixtures/ir_public/edge5x5.json", "--synthetic"],
+                 "deepgate": ["--ir", "tests/fixtures/ir_public/mlp_chain.json", "--synthetic"]}
 
 
 def st_deploy(ctx):
     facts, ok = {}, True
     for wl in WORKLOADS:
         log = ctx["log"].with_name(f"deploy_{wl}.log")
-        rc, sec = _run(f"deploy {wl}", [PY, "deploy_chip.py", "--workload", wl, "--sim"], log)
+        extra = PUBLIC_DEPLOY[wl] if ctx.get("public") else []
+        rc, sec = _run(f"deploy {wl}", [PY, "deploy_chip.py", "--workload", wl, "--sim", *extra], log)
         r = _json(f"deploy/{wl}/report.json") or {}
         sim = r.get("simulation_1bit") or {}
-        facts[wl] = {"ok": r.get("ok"), "checks": r.get("checks"), "x2_layers": r.get("x2_layers"),
+        facts[wl] = {"ok": r.get("ok"), "model": r.get("model"), "checks": r.get("checks"), "x2_layers": r.get("x2_layers"),
                      "rtl_layers": f"{sim.get('layers_simulated')}/{r.get('x2_layers')}",
                      "cycles_measured": sim.get("total_cycles_measured"), "cycles_predicted": sim.get("total_cycles_predicted"),
                      "latency_us": (r.get("a1") or {}).get("latency_us"), "seconds": sec}
         ok &= rc == 0 and r.get("ok") is True
         if rc != 0:
             facts[wl]["error"] = ([l for l in log.read_text().splitlines() if l.strip()] or ["?"])[-1][:160]
-    return ok, facts, " | ".join(f"{wl} {'VERIFIED' if f['ok'] else 'FAILED'}" + (f" (RTL {f['rtl_layers']} layers)" if f['ok'] else
+    tag = " [public stand-in graphs]" if ctx.get("public") else ""
+    return ok, facts, tag.strip() + (" " if tag else "") + " | ".join(f"{wl} {'VERIFIED' if f['ok'] else 'FAILED'}" + (f" (RTL {f['rtl_layers']} layers)" if f['ok'] else
                                  f" ({f.get('error', 'see log')})") for wl, f in facts.items())
 
 
 def st_replay(ctx):
     rc, sec = _run("replay", [PY, "run_bundle.py", *[f"deploy/{wl}" for wl in WORKLOADS]], ctx["log"])
     facts = {wl: (_json(f"deploy/{wl}/replay_report.json") or {}).get("exact") for wl in WORKLOADS}
+    if rc != 0 and not any(facts.values()):
+        return False, facts, f"replay did not run: {_tail(ctx['log'])}"
     word = {True: "exact", False: "MISMATCH", None: "no bundle (deploy failed?)"}
     return rc == 0 and all(facts.values()), facts, " | ".join(f"{wl} {word[v]}" for wl, v in facts.items())
 
@@ -253,8 +287,11 @@ def write_report(rows, ctx, total):
     data = {"generated": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "verdict": verdict,
             "stages_passed": f"{sum(r['ok'] for r in ran)}/{len(ran)}", "seconds": total, "stages": rows, "not_proven": NOT_PROVEN}
     (OUT / "report.json").write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+    mode = "PUBLIC mode (no private BMsemi_Model: public stand-in graphs)" if ctx.get("public") else "team mode (BMsemi_Model present)"
+    data["mode"] = mode
+    (OUT / "report.json").write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
     L = [f"# Pipeline report: {data['verdict']} ({data['stages_passed']} stages)", "",
-         f"{data['generated']} · {total / 60:.1f} min · `python3 bm.py pipeline`", "",
+         f"{data['generated']} · {total / 60:.1f} min · `python3 bm.py pipeline` · {mode}", "",
          "| # | stage | done by | result | what was found | log |", "|---|---|---|---|---|---|"]
     for i, r in enumerate(rows, 1):
         res = {"ran": "**PASS**" if r["ok"] else "**FAIL**"}.get(r["status"], r["status"])
@@ -314,6 +351,13 @@ def main(argv=None):
                 print(f"        {verb}: {e['file']}")
             if not ok:
                 print(f"      log: {row['log']}   (A3 second opinion: python3 bm.py a3 --target chip)")
+            if key == "environment" and not ok:
+                rows.append(row)
+                print("      the environment is not ready: the other stages were not run")
+                for k2, t2, w2, _ in STAGES[i:]:
+                    rows.append({"key": k2, "title": t2, "who": w2, "log": "", "status": "not run (environment failed)",
+                                 "ok": None, "summary": "not run", "facts": {}})
+                break
         rows.append(row)
     data = write_report(rows, ctx, round(time.time() - t0, 1))
     print(f"\nPIPELINE {data['verdict']}: {data['stages_passed']} stages in {data['seconds'] / 60:.1f} min")

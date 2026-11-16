@@ -1,11 +1,54 @@
-# bm_verif: AI-native compiler and verification framework for the BM Labs chip
+# ai-native-compiler-x2
 
-AI agents and deterministic tools that take an AI model (MobileNetV2, DeepGate, MNIST) and deploy it on the BM Labs
-chip **sky130-reram-fpga, `classic_fabric_reram`**: two **X2** compute-in-memory crossbars (32×32) next to a
-**FABulous eFPGA**. Each result is checked against an independent reference before it counts.
+[![ci](https://github.com/Pankajadas17/ai-native-compiler-x2/actions/workflows/ci.yml/badge.svg)](https://github.com/Pankajadas17/ai-native-compiler-x2/actions/workflows/ci.yml)
 
-> Evidence level: Python models, synthesized netlists and RTL simulation with the X2 developer's behavioral model.
-> **Not** the configured fabric (the chip's tile RTL loaded with the bitstream) and **not** silicon. See *Not done yet*.
+**AI agents plus a verification framework that compile INT8 neural networks onto a real chip design and check every step.**
+The target is the open sky130 ReRAM-FPGA chip ([mole99/sky130-reram-fpga](https://github.com/mole99/sky130-reram-fpga),
+`classic_fabric_reram`). It has two **X2** compute-in-memory crossbars (32×32, they do the matrix multiplies) next to a
+**FABulous eFPGA** (2,160 logic cells, 36 pins). The pipeline takes a model all the way to an audited bitstream plus a
+deployment bundle. Each result is compared with an independent reference, and that check decides PASS, not the AI agents.
+
+```text
+$ python3 bm.py pipeline
+[1/10] Environment and inputs ............... PASS
+[2/10] eFPGA operators on the chip .......... PASS   relu8, add8_sat, requant: chip flow, bitstream audit, netlist sim
+[3/10] Formal proofs and lint ............... PASS   21/21: operators proved for ALL inputs, chip netlists equivalent
+[4/10] Deployment engine bitstream .......... PASS   1792/2160 cells, 35/36 pins, both X2, audit 47236/47236, 14.45 MHz
+[5/10] X2 golden vs the X2 developer's model  PASS
+[6/10] Two-block engine in simulation ....... PASS   exact, 43-54 % faster than one block, cost model within 0.04 %
+[7/10] Model deployment (3 models) .......... PASS   every tensor exact, layers run on the engine RTL
+[8/10] Bundles replayed from their files .... PASS
+[9/10] Chip status and read-only check ...... PASS
+PIPELINE PASS: 9/9 stages in 4.7 min        summary saved here: reports/pipeline/REPORT.md
+```
+
+| what | result |
+|---|---|
+| Agents | **A1** partitions and schedules across both X2 blocks (LLM proposes, code validates); **A2** writes eFPGA operators in Verilog; **A3** diagnoses failed runs from evidence; **A4** generates tests and reports the chip status |
+| Formal | the operators equal independent specs for every input; the chip-synthesized netlists equal their RTL; the proof finds a real signed-multiply bug in the chip's stock multiplier mapping (worked around without editing the chip repo) |
+| Deployment | MobileNetV2-style CNN, an MLP chain and a 5×5 edge filter: INT8 lowering (BN folded, ReLU6 clamp, residual add, pool), 4-bit X2 cells, every tensor bit-exact, bundles replay from their own files |
+| Not proven yet | the configured fabric (the chip's tile RTL loaded with our bitstream), timing-annotated simulation, silicon. See [Not done yet](#not-done-yet) |
+
+## Try it (Linux or WSL)
+
+```bash
+git clone https://github.com/Pankajadas17/ai-native-compiler-x2 && cd ai-native-compiler-x2
+git clone https://github.com/mole99/sky130-reram-fpga                     # the chip (read-only)
+git -C sky130-reram-fpga checkout e0790eb11a1e95914f2beb8f175396a0924144ed && git -C sky130-reram-fpga submodule update --init --recursive
+python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
+python3 -m pytest -q                                   # the tests (Verilog checks need Yosys: pip install yowasp-yosys)
+# the full pipeline needs the OSS CAD Suite (Yosys 0.70+, nextpnr, Icarus, SymbiYosys, Verilator) and ~/chipenv with fasm:
+python3 -m venv ~/chipenv && ~/chipenv/bin/pip install fasm numpy
+python3 bm.py pipeline --rebuild
+```
+
+**Public mode.** The development team also uses a private model repository (BMsemi_Model) with its own trained models.
+Without it, everything still runs. The deployment stage uses public stand-in graphs (`tests/fixtures/ir_public/`, made
+by `tools/make_public_fixtures.py`) and seeded weights. The test files built on that private repository are not
+collected, and the test header and the pipeline report say "PUBLIC mode". The CI badge above runs exactly this.
+
+**Feedback is welcome.** Open an issue on anything unclear, unconvincing or wrong: the verification approach, the
+agents' role, the evidence, or the code.
 
 ## The hardware in software terms
 
@@ -143,6 +186,9 @@ The individual `run_*.py` scripts are unchanged; `bm.py` only names and groups t
 
 ## Not done yet
 
+The evidence comes from Python models, synthesized netlists and RTL simulation with the X2 developer's behavioural
+model. It is **not** from the configured fabric and **not** from silicon.
+
 Known limits:
 - 1-bit RTL simulation skips layers above `--max-tiles` (8 of DeepGate's 10).
 - `run_x2_layer_e2e.py` checks 2 output positions per layer by default; `deploy_chip.py --sim` checks every position.
@@ -159,3 +205,14 @@ Known limits:
    - silicon variation;
    - trained MobileNetV2 weights.
 4. **Silicon** loading and testing (S12), the GUI path (S01), and Qwen for A2 if required.
+
+## Publishing (maintainers)
+
+The public repository is an export of the team's private working repository. `python tools/export_public.py <folder>`
+copies the tracked files without the private ones (the team's model graphs), checks the copy for private data and keys,
+and runs the whole test suite in the copy in public mode. Only then does it print the push commands.
+
+## License
+
+No license has been chosen yet. Until one is added, the code is visible for review and feedback, but is not licensed for
+reuse. The chip repository and the tools keep their own licenses.

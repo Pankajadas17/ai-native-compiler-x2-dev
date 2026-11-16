@@ -20,7 +20,18 @@ from pathlib import Path
 
 from compiler import chip_x2
 from compiler.ir import MATRIX_OPS
-from emulators.platform_ops import map_layer
+import importlib.util
+
+if importlib.util.find_spec("BMsemi_Model") is not None:      # team checkout: the independent repo mapper, as before
+    from emulators.platform_ops import map_layer
+    MAPPER_SOURCE = "BMsemi_Model core.map_layer (independent of this code)"
+else:                                                          # public clone without the private BMsemi_Model
+    MAPPER_SOURCE = "tile formula ceil(K/cols)*ceil(C/groups*R*S/rows) (BMsemi_Model not present: repo-mapper cross-check skipped)"
+
+    def map_layer(p):
+        """Stand-in for BMsemi's core.map_layer when that private repo is absent (same arguments, pe_tiles only)."""
+        patch = int(p["C"]) * int(p["R"]) * int(p["S"])
+        return {"pe_tiles": math.ceil(int(p["K"]) / int(p["pe_cols"])) * math.ceil(patch / int(p["pe_rows"]))}
 
 HW_PATH = Path(__file__).resolve().parents[1] / "specifications" / "hardware_config.json"
 
