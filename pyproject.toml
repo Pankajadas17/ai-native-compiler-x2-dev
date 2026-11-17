@@ -1,0 +1,20 @@
+[project]
+name = "ai-native-compiler-x2"
+version = "0.1.0"
+description = "AI agents and a verification framework that compile INT8 networks onto the sky130 ReRAM FPGA"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+]
+
+[project.optional-dependencies]
+agents = [
+    "groq",
+    "google-genai",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
