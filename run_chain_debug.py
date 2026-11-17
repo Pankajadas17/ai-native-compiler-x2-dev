@@ -16,8 +16,8 @@ import os
 import sys
 from pathlib import Path
 
-from agents.chain_debug_agent import MockChainDebugLLM, run_chain_debug_agent
-from verification import chain_debug as cd
+from x2c.agents.chain_debug_agent import MockChainDebugLLM, run_chain_debug_agent
+from x2c.verification import chain_debug as cd
 
 OUT = Path("reports/chain_debug_report.json")
 CHIP_OUT = Path("reports/chip_chain_debug_report.json")
@@ -27,7 +27,7 @@ KEYS = {"groq": "GROQ_API_KEY", "gemini": "GEMINI_API_KEY"}
 def make_llm(name, model=None):
     if name == "mock":
         return MockChainDebugLLM()
-    from agents.llm_client import GeminiLLM, GroqLLM
+    from x2c.agents.llm_client import GeminiLLM, GroqLLM
     return {"groq": GroqLLM, "gemini": GeminiLLM}[name](model=model)
 
 

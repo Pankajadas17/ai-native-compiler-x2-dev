@@ -26,23 +26,23 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 import run_x2_engine2_check as e2  # noqa: E402
 import run_x2_engine_check as ec  # noqa: E402
-from chip.x2_golden import X2Config  # noqa: E402
-from compiler import chip_x2  # noqa: E402
-from compiler import x2_pack as xp  # noqa: E402
-from compiler.ir import MATRIX_OPS  # noqa: E402
-from compiler.partition import load_hardware  # noqa: E402
+from x2c.chip.x2_golden import X2Config  # noqa: E402
+from x2c.compiler import chip_x2  # noqa: E402
+from x2c.compiler import x2_pack as xp  # noqa: E402
+from x2c.compiler.ir import MATRIX_OPS  # noqa: E402
+from x2c.compiler.partition import load_hardware  # noqa: E402
 
 OUT = ROOT / "chip_build" / "x2_layer_e2e"
 
 
 def layers_from_ir():
-    from compiler.ir_builder import build_ir_from_compiler_graph
-    from inputs.bmsemi_source import ReadOnlyRepo
-    from inputs.normalize import compiler_v2_workload
+    from x2c.compiler.ir_builder import build_ir_from_compiler_graph
+    from x2c.inputs.bmsemi_source import ReadOnlyRepo
+    from x2c.inputs.normalize import compiler_v2_workload
     r = ReadOnlyRepo()
     g = build_ir_from_compiler_graph(r, compiler_v2_workload(r))
     return {n.name: {k: n.attrs[k] for k in ("K", "C", "R", "S", "groups")} for n in g.nodes if n.op in MATRIX_OPS}
@@ -65,7 +65,7 @@ def run_sim(pkg, X, cfg, layout, out, tag, repo):
         paths.append(p)
     vvp, log = out / f"{tag}.vvp", out / f"{tag}_{layout}.log"
     params = [f"-Px2_engine2_tb.{n}={v}" for n, v in zip(ec.PARAMS, cfg.as_list())] + ["-Px2_engine2_tb.CELL_BITS=1"]
-    from chip.chip_repo import INPUT_FILES
+    from x2c.chip.chip_repo import INPUT_FILES
     r = subprocess.run(["iverilog", "-g2012", "-o", str(vvp), *params, str(repo.path(INPUT_FILES["x2_behavioral"])),
                         *map(str, e2.SOURCES)], capture_output=True, text=True)
     if r.returncode:
@@ -104,7 +104,7 @@ def main(argv=None):
         for tool in ("iverilog", "vvp"):
             if not shutil.which(tool):
                 raise SystemExit(f"{tool} not on PATH (Ubuntu terminal, chip toolchain)")
-        from chip.chip_repo import ChipRepo
+        from x2c.chip.chip_repo import ChipRepo
         repo = ChipRepo(); before = repo.tree_fingerprint()
     rows, ok = [], True
     print(f"{'layer':22s} {'K,C,R,S,g':>14s} {'4b tiles':>8s} {'4-bit exact':>11s} {'1b tiles':>8s} "

@@ -5,9 +5,9 @@ the ground-truth cause.   python evaluate_debug_agent.py [--llm mock|gemini|groq
  interesting where it differs from the rules, or explains better; check 'validated' and 'agrees_with_rules'.)
 """
 import argparse, json, sys, time
-from agents.debug_agent import run_debug_agent
-from agents.llm_client import MockDebugLLM, GeminiLLM, GroqLLM
-from verification import tools, workloads, debug_tools
+from x2c.agents.debug_agent import run_debug_agent
+from x2c.agents.llm_client import MockDebugLLM, GeminiLLM, GroqLLM
+from x2c.verification import tools, workloads, debug_tools
 from tests import faults
 
 BENCH = [  # (label, kind, fault function, ground-truth cause)

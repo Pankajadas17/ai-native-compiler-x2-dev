@@ -30,7 +30,7 @@ jobs:
           git -C sky130-reram-fpga checkout "$COMMIT"
           git -C sky130-reram-fpga submodule update --init --recursive
       - name: Python packages
-        run: pip install -r requirements.txt yowasp-yosys
+        run: pip install -r requirements.txt -e . yowasp-yosys
       - name: Tests (public mode)
         run: python -m pytest -q
 
@@ -53,7 +53,7 @@ jobs:
         uses: YosysHQ/setup-oss-cad-suite@v3
       - name: Python environments (project + the chip flow's bitstream python)
         run: |
-          pip install -r requirements.txt
+          pip install -r requirements.txt -e .
           python -m venv ~/chipenv
           ~/chipenv/bin/pip install fasm numpy
       - name: Whole pipeline (public mode)

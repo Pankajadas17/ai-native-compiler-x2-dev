@@ -13,9 +13,9 @@ import json
 import os
 import sys
 
-from agents.llm_client import GeminiLLM, GroqLLM
-from agents.rtl_agent import MockRTLLLM, run_rtl_agent
-from verification.rtl_check import OPS
+from x2c.agents.llm_client import GeminiLLM, GroqLLM
+from x2c.agents.rtl_agent import MockRTLLLM, run_rtl_agent
+from x2c.verification.rtl_check import OPS
 
 
 def main(argv=None):

@@ -42,7 +42,7 @@ def test_too_big_layers_are_skipped_not_hidden(tmp_path):
 
 
 def test_real_ir_layers():
-    pytest.importorskip("inputs.bmsemi_source")
+    pytest.importorskip("x2c.inputs.bmsemi_source")
     try:
         layers = le.layers_from_ir()
     except Exception as e:  # noqa: BLE001

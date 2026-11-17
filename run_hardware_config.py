@@ -21,7 +21,7 @@ PROFILE = SPEC / "chip_profile.json"
 OUT = SPEC / "hardware_config.json"
 OLD = SPEC / "hardware_config.compiler_v2.json"
 
-from chip.chip_repo import x2_model_label  # noqa: E402  ($BM_X2_REPO or the chip repo's copy)
+from x2c.chip.chip_repo import x2_model_label  # noqa: E402  ($BM_X2_REPO or the chip repo's copy)
 
 BEHAV = x2_model_label()        # line numbers below (l.NNN) refer to the chip repo's model
 # Bits stored per X2 cell. DECISION (user, 2026-11-13): 4, following BMsemi DeepGate's 4-bit banks.

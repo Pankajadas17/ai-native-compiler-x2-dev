@@ -22,9 +22,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from verification import formal as F  # noqa: E402
+from x2c.verification import formal as F  # noqa: E402
 
 PARTS = ("spec", "netlist", "lint", "engine")
 REPORT = ROOT / "reports" / "formal" / "report.json"
@@ -47,8 +47,8 @@ def main(argv=None):
     bad = [p for p in parts if p not in PARTS]
     if bad:
         ap.error(f"unknown part(s) {bad}")
-    from chip import chip_flow as cf
-    from chip.chip_repo import ChipRepo
+    from x2c.chip import chip_flow as cf
+    from x2c.chip.chip_repo import ChipRepo
     env = cf.tool_env()
     need = {"spec": ["yosys"], "netlist": ["yosys", "make"], "lint": ["verilator"], "engine": ["sby", "yosys-smtbmc", a.solver]}
     missing = sorted({t for p in parts for t in need[p] if not shutil.which(t, path=env["PATH"])})

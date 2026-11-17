@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import run_x2_recombine_check as rr  # noqa: E402
-from compiler import x2_pack as xp  # noqa: E402
-from compiler.partition import has_chip, load_hardware  # noqa: E402
-from verification.rtl_check import OPS, golden_x2_acc_step, parse_eval_results, vectors_for  # noqa: E402
+from x2c.compiler import x2_pack as xp  # noqa: E402
+from x2c.compiler.partition import has_chip, load_hardware  # noqa: E402
+from x2c.verification.rtl_check import OPS, golden_x2_acc_step, parse_eval_results, vectors_for  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures" / "x2_recombine"
 

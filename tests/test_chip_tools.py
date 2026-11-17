@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from verification import chip_tools as ct  # noqa: E402
+from x2c.verification import chip_tools as ct  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures" / "chip_tools"
 
@@ -70,8 +70,8 @@ def test_bad_layer_positions():
 
 # ---------------------------------------------------------------- registered tools and the agent (project machine)
 def test_tools_are_registered_and_guarded():
-    pytest.importorskip("emulators.x2_adapter")
-    from verification import tools
+    pytest.importorskip("x2c.emulators.x2_adapter")
+    from x2c.verification import tools
     assert {"chip_status", "chip_schedule", "run_chip_layers"} <= set(tools.TOOLS)
     assert {s["name"] for s in tools.TOOL_SCHEMAS} == set(tools.TOOLS)
     assert "positions must be between 1 and 16" in tools.call_tool("run_chip_layers", {"positions": 99})["error"]
@@ -80,9 +80,9 @@ def test_tools_are_registered_and_guarded():
 
 
 def test_agent_adds_chip_facts_recomputed_by_code(tmp_path):
-    pytest.importorskip("emulators.x2_adapter")
-    from agents.llm_client import Action
-    from agents.verification_agent import run_agent
+    pytest.importorskip("x2c.emulators.x2_adapter")
+    from x2c.agents.llm_client import Action
+    from x2c.agents.verification_agent import run_agent
 
     class L:
         def start(self, goal, schemas):
@@ -95,7 +95,7 @@ def test_agent_adds_chip_facts_recomputed_by_code(tmp_path):
 
 
 def test_real_schedule_and_layers():
-    pytest.importorskip("inputs.bmsemi_source")
+    pytest.importorskip("x2c.inputs.bmsemi_source")
     try:
         s = ct.chip_schedule()
     except Exception as e:  # noqa: BLE001

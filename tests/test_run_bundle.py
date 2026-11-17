@@ -7,7 +7,7 @@ import pytest
 
 import deploy_chip as D
 import run_bundle as RB
-from compiler import int8_net as N
+from x2c.compiler import int8_net as N
 
 IR = Path(__file__).resolve().parent / "fixtures" / "ir"
 

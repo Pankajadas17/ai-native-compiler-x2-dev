@@ -1,7 +1,7 @@
 """Quick connectivity check (a few seconds): does the LLM answer, with which model, how fast?
    python check_llm.py [--llm groq|gemini] [--model NAME]"""
 import argparse, os, sys, time
-from agents.llm_client import GeminiLLM, GroqLLM, LLMUnavailable
+from x2c.agents.llm_client import GeminiLLM, GroqLLM, LLMUnavailable
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--llm", choices=["groq", "gemini"], default="groq")

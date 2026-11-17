@@ -1,10 +1,10 @@
 """Orchestrator: generate cases -> golden -> X2 -> compare -> report.
 x2_fn is injectable so tests can plug in a deliberately broken X2 (fault injection)."""
-from emulators.x2_adapter import x2_matmul_report
-from verification.golden_reference import golden_matmul
-from verification.comparator import compare
-from verification.test_generator import make_cases
-from verification.report_generator import write_report
+from x2c.emulators.x2_adapter import x2_matmul_report
+from x2c.verification.golden_reference import golden_matmul
+from x2c.verification.comparator import compare
+from x2c.verification.test_generator import make_cases
+from x2c.verification.report_generator import write_report
 
 
 def run_one(name, A, B, x2_fn=x2_matmul_report):

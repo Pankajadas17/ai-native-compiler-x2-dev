@@ -1,5 +1,5 @@
 """python run_workloads.py  -> runs the conv workloads and prints a table + writes reports/workload_report.json"""
-from verification import tools
+from x2c.verification import tools
 out = tools.run_workloads()
 rep = __import__("json").load(open(out["report_path"]))
 print(f"{'workload':26} {'tiles':>5} {'passes':>6} {'mapper':>6}  result")

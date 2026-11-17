@@ -12,10 +12,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from chip.chip_bitstream import audit_chip_bitstream, chip_fabric_profile  # noqa: E402
-from chip.chip_repo import ChipRepo  # noqa: E402
+from x2c.chip.chip_bitstream import audit_chip_bitstream, chip_fabric_profile  # noqa: E402
+from x2c.chip.chip_repo import ChipRepo  # noqa: E402
 
 BUILD = ROOT / "chip_build"
 PROFILE = ROOT / "specifications" / "chip_profile.json"

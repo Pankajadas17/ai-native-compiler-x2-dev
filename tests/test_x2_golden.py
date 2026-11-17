@@ -15,8 +15,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from chip.x2_check import all_scenarios, compare, parse_log  # noqa: E402
-from chip.x2_golden import (MODE_COMPUTE, MODE_READ, MODE_RESET, MODE_SET, Result,  # noqa: E402
+from x2c.chip.x2_check import all_scenarios, compare, parse_log  # noqa: E402
+from x2c.chip.x2_golden import (MODE_COMPUTE, MODE_READ, MODE_RESET, MODE_SET, Result,  # noqa: E402
                             X2Config, X2Golden, unpack_result)
 
 FIX = ROOT / "tests" / "fixtures" / "x2_check"
@@ -194,7 +194,7 @@ def test_planted_bug_is_caught(mutant):
 def test_live_simulation(tmp_path):
     if not (shutil.which("iverilog") and shutil.which("vvp")):
         pytest.skip("iverilog not on PATH (expected on Windows; run run_x2_check.py --sim in Ubuntu)")
-    from chip.chip_repo import INPUT_FILES, ChipRepo, ChipRepoError
+    from x2c.chip.chip_repo import INPUT_FILES, ChipRepo, ChipRepoError
     try:
         repo = ChipRepo()
     except ChipRepoError as e:
@@ -209,7 +209,7 @@ def test_live_simulation(tmp_path):
 
 def test_fixture_was_recorded_from_this_model_version():
     """If the chip repo's X2 model changes, the bundled logs are stale: say so instead of passing."""
-    from chip.chip_repo import INPUT_FILES, ChipRepo, ChipRepoError, lf_sha256
+    from x2c.chip.chip_repo import INPUT_FILES, ChipRepo, ChipRepoError, lf_sha256
     try:
         repo = ChipRepo()
     except ChipRepoError as e:

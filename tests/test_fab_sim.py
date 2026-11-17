@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from agents.rtl_agent import REFERENCE_VERILOG
+from x2c.agents.rtl_agent import REFERENCE_VERILOG
 from run_flow_check import main as check_main
-from verification.fab_sim import make_fab_testbench, parse_sim_log, sim_vectors, tb_vector_count
-from verification.fab_wrap import make_fab_wrapper, wrapper_layout
+from x2c.verification.fab_sim import make_fab_testbench, parse_sim_log, sim_vectors, tb_vector_count
+from x2c.verification.fab_wrap import make_fab_wrapper, wrapper_layout
 
 REAL = Path(__file__).parent / "fixtures" / "real_flow_run"
 PASS_LINE = "FAB_SIM RESULT: PASS vectors=500 numpy_mismatches=0 rtl_mismatches=0"

@@ -19,9 +19,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from verification import chip_chain as cc  # noqa: E402
-from verification import fab_chain as fc  # noqa: E402
-from verification.rtl_check import _yosys  # noqa: E402
+from x2c.verification import chip_chain as cc  # noqa: E402
+from x2c.verification import fab_chain as fc  # noqa: E402
+from x2c.verification.rtl_check import _yosys  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures" / "chip_chain"
 
@@ -38,7 +38,7 @@ needs_yosys = pytest.mark.skipif(not have_yosys(), reason="Yosys (yowasp-yosys) 
 
 
 def reference(op):
-    from agents.rtl_agent import REFERENCE_VERILOG
+    from x2c.agents.rtl_agent import REFERENCE_VERILOG
     return REFERENCE_VERILOG[op]
 
 
@@ -88,7 +88,7 @@ def test_scripts_put_chipenv_before_the_cad_suite():
 
 
 def test_missing_fasm_is_named():
-    from chip.chip_flow import classify
+    from x2c.chip.chip_flow import classify
     tail = "    import fasm\nModuleNotFoundError: No module named 'fasm'\nmake: *** [makefile.include:90: bitstream] Error 1"
     assert classify("bitstream", tail) == "python_module_missing"
 

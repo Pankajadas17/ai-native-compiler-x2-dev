@@ -2,7 +2,7 @@
 Runs real-model workloads (MNIST edge filter, DeepGate INT8 autoencoder) on the X2 simulator.
 --full computes the entire 28x28 MNIST map (784 X2 passes per digit) instead of the 10x10 crop."""
 import json, sys
-from verification import tools
+from x2c.verification import tools
 out = tools.run_model_workloads(full="--full" in sys.argv)
 if "error" in out:
     sys.exit(out["error"])

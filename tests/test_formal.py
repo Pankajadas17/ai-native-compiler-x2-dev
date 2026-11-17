@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from verification import formal as F
+from x2c.verification import formal as F
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,7 +54,7 @@ def test_specs_mutants_and_engine_hooks_match_the_sources():
 
 
 def _chip_tools():
-    from chip import chip_flow as cf
+    from x2c.chip import chip_flow as cf
     env = cf.tool_env()
     if not all(shutil.which(t, path=env["PATH"]) for t in ("yosys", "make", "verilator", "sby")):
         pytest.skip("chip toolchain not on PATH (Ubuntu: python3 run_formal.py)")

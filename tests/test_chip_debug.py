@@ -14,9 +14,9 @@ import pytest
 
 import run_chain_debug as cli
 import run_fab_chain as chain
-from agents.chain_debug_agent import CHIP_PROMPT, PROMPT, MockChainDebugLLM, run_chain_debug_agent
-from agents.llm_client import Action
-from verification import chain_debug as cd
+from x2c.agents.chain_debug_agent import CHIP_PROMPT, PROMPT, MockChainDebugLLM, run_chain_debug_agent
+from x2c.agents.llm_client import Action
+from x2c.verification import chain_debug as cd
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "chip_debug"
 ORDER = ["rtl", "prep", "env", "flow", "sim", "check"]
@@ -120,7 +120,7 @@ def test_defined_wrong_values_without_multipliers(root):
     job = root / "reports" / "chip_jobs" / "relu8"
     job.mkdir(parents=True)
     good = (FIX / "sim_outputs_undefined" / "job" / "sim.log").read_text()          # use the format of a real log, with relu8's vectors
-    from verification import chip_chain as cc
+    from x2c.verification import chip_chain as cc
     import re
     v = cc.vectors_for("relu8")["x"]
     lines = [f"VEC {i} {(max(int(x), 0) ^ (1 if i == 7 else 0)) & 0xFF:08b}" for i, x in enumerate(v)]

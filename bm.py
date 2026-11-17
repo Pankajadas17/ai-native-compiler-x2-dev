@@ -47,7 +47,7 @@ GROUPS = {
     "Chip description": {
         "chip-profile": ("run_chip_profile.py", PY, "chip resources read from sky130-reram-fpga -> specifications/chip_profile.json"),
         "hw-config": ("run_hardware_config.py", PY, "specifications/hardware_config.json for A1"),
-        "costs": (["-m", "chip.fabric_costs"], PY, "measured eFPGA cost per block (engine, relu, add, requant)"),
+        "costs": (["-m", "x2c.chip.fabric_costs"], PY, "measured eFPGA cost per block (engine, relu, add, requant)"),
         "wsl-probe": ("run_wsl_probe.py", PY, "Windows side: can WSL/Ubuntu run the tools, memory"),
     },
     "Chip build and audit": {
@@ -124,7 +124,7 @@ def show_list():
 
 
 def status():
-    from verification.chip_tools import chip_status
+    from x2c.verification.chip_tools import chip_status
     s = chip_status()
     print(json.dumps(s, indent=1, default=str))
     return 0
@@ -156,7 +156,7 @@ def workflow(name, extra):
     else:
         steps = WORKFLOWS[name][1]
         if name == "x2-recheck":
-            from chip.chip_repo import x2_model_label
+            from x2c.chip.chip_repo import x2_model_label
             print(f"X2 model used: {x2_model_label()}")
     rows = []
     for cmd, args in steps:

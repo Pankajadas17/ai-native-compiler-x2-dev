@@ -8,8 +8,8 @@ import pytest
 
 import run_fab_chain as chain
 from tests.test_fab_chain import FakeUbuntu, PASS_LINE, cfg, proj, result   # noqa: F401  (proj is a fixture)
-from verification import wsl_probe as wp
-from verification.fab_sim import make_fab_testbench
+from x2c.verification import wsl_probe as wp
+from x2c.verification.fab_sim import make_fab_testbench
 
 FAIL_LINE = "FAB_SIM RESULT: FAIL vectors=500 numpy_mismatches=3 rtl_mismatches=3\n"
 

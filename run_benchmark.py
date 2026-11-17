@@ -2,10 +2,10 @@
 Runs real BMsemi_Model workloads (read-only) through the verification pipeline and prints the stage table,
 per-workload results, findings and the audit digest. Report: reports/benchmark_report.json"""
 import argparse, json, sys
-from inputs.bmsemi_source import ReadOnlyRepo
-from inputs.catalog import discover
-from inputs.normalize import all_workloads
-from orchestration.benchmark import run_benchmark
+from x2c.inputs.bmsemi_source import ReadOnlyRepo
+from x2c.inputs.catalog import discover
+from x2c.inputs.normalize import all_workloads
+from x2c.orchestration.benchmark import run_benchmark
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--list", action="store_true", help="only list what was discovered")

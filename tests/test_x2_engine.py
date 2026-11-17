@@ -19,8 +19,8 @@ sys.path.insert(0, str(ROOT))
 
 import run_x2_engine_check as ec  # noqa: E402
 import run_x2_pack_check as pc  # noqa: E402
-from compiler import x2_pack as xp  # noqa: E402
-from compiler.partition import has_chip, load_hardware  # noqa: E402
+from x2c.compiler import x2_pack as xp  # noqa: E402
+from x2c.compiler.partition import has_chip, load_hardware  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures" / "x2_engine"
 

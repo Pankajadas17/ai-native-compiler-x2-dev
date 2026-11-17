@@ -6,9 +6,9 @@ import json
 import pytest
 
 import run_chain_debug as cli
-from agents.chain_debug_agent import MockChainDebugLLM, run_chain_debug_agent
-from agents.llm_client import Action, LLMUnavailable
-from verification import chain_debug as cd
+from x2c.agents.chain_debug_agent import MockChainDebugLLM, run_chain_debug_agent
+from x2c.agents.llm_client import Action, LLMUnavailable
+from x2c.verification import chain_debug as cd
 
 REAL_XX_LOG = """Read bitstream hex from build/add8_sat_fab.hex
 FAB_SIM MISMATCH vector 0: io_in=0x0008080 expected=0x80 fabric=0xxx

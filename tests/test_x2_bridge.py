@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import run_x2_bridge_check as bc  # noqa: E402
-from chip.chip_repo import ChipRepo, ChipRepoError  # noqa: E402
-from compiler.partition import has_chip, load_hardware  # noqa: E402
+from x2c.chip.chip_repo import ChipRepo, ChipRepoError  # noqa: E402
+from x2c.compiler.partition import has_chip, load_hardware  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures" / "x2_bridge"
 PRIM = "ip/extra-tiles/primitives/RERAM_CIM_32x32/yosys/primitives/RERAM_CIM_32x32.v"

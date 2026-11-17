@@ -5,10 +5,10 @@ Plan = generated ONCE against the healthy backend from coverage gaps only, then 
 """
 import argparse, os, sys
 import numpy as np
-from agents.llm_client import MockPlannerLLM, GeminiLLM, GroqLLM
-from agents.test_agent import plan_tests
+from x2c.agents.llm_client import MockPlannerLLM, GeminiLLM, GroqLLM
+from x2c.agents.test_agent import plan_tests
 from run_verification import run_all
-from verification import tools
+from x2c.verification import tools
 from tests import faults
 
 ap = argparse.ArgumentParser()

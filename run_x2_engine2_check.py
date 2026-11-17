@@ -20,14 +20,14 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 import run_x2_engine_check as ec  # noqa: E402
-from chip.chip_repo import INPUT_FILES, ChipRepo  # noqa: E402
-from compiler import chip_x2  # noqa: E402
-from compiler import x2_pack as xp  # noqa: E402
-from compiler import x2_schedule as xs  # noqa: E402
-from compiler.partition import load_hardware  # noqa: E402
+from x2c.chip.chip_repo import INPUT_FILES, ChipRepo  # noqa: E402
+from x2c.compiler import chip_x2  # noqa: E402
+from x2c.compiler import x2_pack as xp  # noqa: E402
+from x2c.compiler import x2_schedule as xs  # noqa: E402
+from x2c.compiler.partition import load_hardware  # noqa: E402
 
 OUT = ROOT / "chip_build" / "x2_engine2_sim"
 SOURCES = [ROOT / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "examples" / "chip_designs" / "x2_engine2.v",

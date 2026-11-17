@@ -10,7 +10,7 @@ How "used" is decided:
             and every test (tests/test_*.py, conftest.py)
   a file is USED if a root reaches it through
      - a Python import (also imports inside functions), or
-     - its name written in a used file (e.g. "x2_engine2_tb.v", "run_fab_chain.py", "verification.tools"),
+     - its name written in a used file (e.g. "x2_engine2_tb.v", "run_fab_chain.py", "x2c.verification.tools"),
        which is how Verilog, JSON, fixtures and scripts started by subprocess are found
   tests/fixtures/<folder>/ is used when a used file names <folder>.
 Categories: used_code, used_data, generated (rebuilt by a command), docs, unused_code, unused_data,
@@ -93,6 +93,8 @@ def module_index(files):
         parts = p[:-3].split("/")
         if parts[-1] == "__init__":
             parts = parts[:-1]
+        if parts[:1] == ["src"]:                 # src layout: src/x2c/a.py is module x2c.a
+            parts = parts[1:]
         if parts:
             idx[".".join(parts)] = p
     return idx
@@ -180,7 +182,7 @@ def classify(files):
             if bad:
                 syntax_errors.append(p)
             found |= {(q, f"imported by {p}") for q in imps}
-            for m in set(DOTTED.findall(text)):            # "verification.tools", importlib strings
+            for m in set(DOTTED.findall(text)):            # "x2c.verification.tools", importlib strings
                 if m in idx:
                     found.add((idx[m], f"named as module in {p}"))
         if p.endswith((".py", ".v", ".sv", ".json", ".toml", ".cfg", ".ini", ".sh", ".ps1", ".tcl")):

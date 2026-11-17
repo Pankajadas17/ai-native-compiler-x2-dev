@@ -17,10 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agents.llm_client import Action  # noqa: E402
-from agents.mapping_agent import _Session, run_mapping_agent  # noqa: E402
-from compiler import x2_schedule as xs  # noqa: E402
-from compiler.partition import chip_view, load_hardware, propose_partition_baseline, validate_partition  # noqa: E402
+from x2c.agents.llm_client import Action  # noqa: E402
+from x2c.agents.mapping_agent import _Session, run_mapping_agent  # noqa: E402
+from x2c.compiler import x2_schedule as xs  # noqa: E402
+from x2c.compiler.partition import chip_view, load_hardware, propose_partition_baseline, validate_partition  # noqa: E402
 from x2_schedule_graphs import mini, with_small_layer  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures" / "x2_engine"
@@ -217,11 +217,11 @@ def test_schedule_tools_need_a_legal_assignment_and_a_chip(hw):
 
 
 def test_real_tiny_mobilenetv2(hw, tmp_path):
-    pytest.importorskip("inputs.bmsemi_source")
-    from agents.llm_client import MockMappingLLM
-    from compiler.ir_builder import build_ir_from_compiler_graph
-    from inputs.bmsemi_source import ReadOnlyRepo
-    from inputs.normalize import compiler_v2_workload
+    pytest.importorskip("x2c.inputs.bmsemi_source")
+    from x2c.agents.llm_client import MockMappingLLM
+    from x2c.compiler.ir_builder import build_ir_from_compiler_graph
+    from x2c.inputs.bmsemi_source import ReadOnlyRepo
+    from x2c.inputs.normalize import compiler_v2_workload
     try:
         repo = ReadOnlyRepo()
     except Exception as e:  # noqa: BLE001

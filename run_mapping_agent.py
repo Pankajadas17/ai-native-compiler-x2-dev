@@ -16,12 +16,12 @@ import json
 import os
 import sys
 
-from agents.llm_client import GeminiLLM, GroqLLM, MockMappingLLM
-from agents.mapping_agent import run_mapping_agent
-from compiler.ir_builder import build_ir_from_chain_workload, build_ir_from_compiler_graph
-from compiler.partition import load_hardware
-from inputs.bmsemi_source import ReadOnlyRepo
-from inputs.normalize import all_workloads
+from x2c.agents.llm_client import GeminiLLM, GroqLLM, MockMappingLLM
+from x2c.agents.mapping_agent import run_mapping_agent
+from x2c.compiler.ir_builder import build_ir_from_chain_workload, build_ir_from_compiler_graph
+from x2c.compiler.partition import load_hardware
+from x2c.inputs.bmsemi_source import ReadOnlyRepo
+from x2c.inputs.normalize import all_workloads
 
 
 def build_ir(repo, wl):

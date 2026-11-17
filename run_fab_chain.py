@@ -31,15 +31,15 @@ from types import SimpleNamespace
 
 import run_fab_prep
 import run_flow_check
-from agents.llm_client import GeminiLLM, GroqLLM
-from agents.rtl_agent import MockRTLLLM, run_rtl_agent
-from verification import chain_debug
-from verification import chip_chain as cc
-from verification import fab_chain as fc
-from verification import wsl_probe as wp
-from verification.fab_sim import parse_sim_log, tb_vector_count
-from verification.fab_wrap import wrapper_layout
-from verification.rtl_check import OPS, check_rtl
+from x2c.agents.llm_client import GeminiLLM, GroqLLM
+from x2c.agents.rtl_agent import MockRTLLLM, run_rtl_agent
+from x2c.verification import chain_debug
+from x2c.verification import chip_chain as cc
+from x2c.verification import fab_chain as fc
+from x2c.verification import wsl_probe as wp
+from x2c.verification.fab_sim import parse_sim_log, tb_vector_count
+from x2c.verification.fab_wrap import wrapper_layout
+from x2c.verification.rtl_check import OPS, check_rtl
 
 JOBS = Path("reports/fab_jobs")
 REPORT = Path("reports/fab_chain_report.json")
@@ -322,7 +322,7 @@ def write_report(results, cfg, versions):
         r.setdefault("run_at", now)
         merged[r["op"]] = r
     if chip:
-        from chip import x2_facts
+        from x2c.chip import x2_facts
         clock = {"clock_target_mhz": x2_facts.value("clock_mhz"),     # what PASS is judged against (project clock)
                  "nextpnr_target_mhz": 12.0,                          # what nextpnr itself was told (the repo's built-in target)
                  "clock_note": "timing PASS means nextpnr's fmax >= clock_target_mhz; nextpnr runs with its 12 MHz default"}

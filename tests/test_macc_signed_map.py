@@ -21,11 +21,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from chip import chip_flow as cf  # noqa: E402
-from chip.chip_repo import ChipRepo, ChipRepoError  # noqa: E402
-from verification import chip_chain as cc  # noqa: E402
+from x2c.chip import chip_flow as cf  # noqa: E402
+from x2c.chip.chip_repo import ChipRepo, ChipRepoError  # noqa: E402
+from x2c.verification import chip_chain as cc  # noqa: E402
 
-MAP = ROOT / "chip" / "techmap" / "MACC_8x8_20_map_signed.v"
+MAP = ROOT / "src" / "x2c" / "chip" / "techmap" / "MACC_8x8_20_map_signed.v"
 FIX = ROOT / "tests" / "fixtures" / "chip_chain"
 TILE = "ip/fabulous-tiles/primitives/MACC_8x8_20/fabulous/MACC_8x8_20.v"
 CASES = [(aw, bw, sa, sb, yw) for aw in range(1, 9) for bw in range(1, 9) for sa in (0, 1) for sb in (0, 1)

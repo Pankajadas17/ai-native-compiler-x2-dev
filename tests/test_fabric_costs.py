@@ -1,7 +1,7 @@
 """chip/fabric_costs.py: block costs are read from real build reports; a missing build is reported, never guessed."""
 import json
 
-from chip import fabric_costs as fc
+from x2c.chip import fabric_costs as fc
 
 PNR = "Info: Max frequency for clock 'clk': {f} MHz (PASS at 12.00 MHz)\n"
 
@@ -40,7 +40,7 @@ def test_over_budget_is_reported(tmp_path):
 
 def test_blocks_a_network_needs():
     import numpy as np
-    from compiler import int8_net as N
+    from x2c.compiler import int8_net as N
     rng = np.random.default_rng(0)
     net = N.build_chain("t", [{"name": "a", "W": rng.integers(-8, 8, size=(4, 6)), "requant": lambda a: np.clip(a, -128, 127)}], (6,), True)
     need, host_only = fc.blocks_for(net)

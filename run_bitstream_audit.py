@@ -4,7 +4,7 @@
 Exit code 0 = every error-level check passed (and the decode matched, if requested). Report: reports/bitstream_audit.json"""
 import argparse, json, sys
 from pathlib import Path
-from verification.bitstream_audit import audit_against_fasm, audit_structure, load_spec, profile_from_fabric_csv
+from x2c.verification.bitstream_audit import audit_against_fasm, audit_structure, load_spec, profile_from_fabric_csv
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--demo", action="store_true", help="audit the bundled real FABulous demo bitstream")

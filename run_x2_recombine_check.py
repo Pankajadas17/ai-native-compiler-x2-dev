@@ -22,13 +22,13 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 import run_x2_pack_check as pc  # noqa: E402
-from chip.x2_check import parse_log  # noqa: E402
-from compiler import x2_pack as xp  # noqa: E402
-from compiler.partition import load_hardware  # noqa: E402
-from verification.rtl_check import golden_x2_acc_step  # noqa: E402
+from x2c.chip.x2_check import parse_log  # noqa: E402
+from x2c.compiler import x2_pack as xp  # noqa: E402
+from x2c.compiler.partition import load_hardware  # noqa: E402
+from x2c.verification.rtl_check import golden_x2_acc_step  # noqa: E402
 
 OUT = ROOT / "chip_build" / "x2_recombine"
 RTL = ROOT / "examples" / "chip_designs" / "x2_recombiner.v"

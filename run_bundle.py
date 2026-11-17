@@ -22,11 +22,11 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from compiler import chip_x2  # noqa: E402
-from compiler import int8_net as N  # noqa: E402
-from compiler import x2_pack as xp  # noqa: E402
+from x2c.compiler import chip_x2  # noqa: E402
+from x2c.compiler import int8_net as N  # noqa: E402
+from x2c.compiler import x2_pack as xp  # noqa: E402
 
 
 def _package(step, arrays):

@@ -20,8 +20,8 @@ import sys
 import time
 from pathlib import Path
 
-from verification import fab_chain as fc
-from verification import wsl_probe as wp
+from x2c.verification import fab_chain as fc
+from x2c.verification import wsl_probe as wp
 
 OUT = Path("reports/wsl_probe")
 

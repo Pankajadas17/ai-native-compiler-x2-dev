@@ -15,7 +15,7 @@ import pytest
 
 import run_wsl_probe as probe
 from run_fab_prep import SIM_SCRIPT
-from verification import wsl_probe as wp
+from x2c.verification import wsl_probe as wp
 
 needs_bash = pytest.mark.skipif(sys.platform == "win32" or not (Path("/bin/bash").exists() or Path("/usr/bin/bash").exists()),
                                 reason="runs real bash (on Windows `bash` is WSL's launcher and cannot open Windows temp paths)")

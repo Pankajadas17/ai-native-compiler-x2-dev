@@ -7,7 +7,7 @@ if (root / "bm_models").exists():
 if not (root / "BMsemi_Model" / "bm_models" / "core" / "pe.py").exists():
     print("PROBLEM: BMsemi_Model folder not found inside bm_verif. Clone it (see README)."); sys.exit(1)
 import numpy as np
-from emulators.x2_adapter import x2_matmul_report
+from x2c.emulators.x2_adapter import x2_matmul_report
 import BMsemi_Model.bm_models.core.pe as pe
 print("Simulator file:", pe.__file__)
 r = x2_matmul_report(np.array([[1, 2], [3, 4]]), np.array([[5, 6], [7, 8]]))

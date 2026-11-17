@@ -13,9 +13,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from verification.fab_sim import make_fab_testbench
-from verification.fab_wrap import check_fab_wrapper, make_fab_wrapper, top_name, wrapper_layout
-from verification.rtl_check import OPS
+from x2c.verification.fab_sim import make_fab_testbench
+from x2c.verification.fab_wrap import check_fab_wrapper, make_fab_wrapper, top_name, wrapper_layout
+from x2c.verification.rtl_check import OPS
 
 FLOW_SCRIPT = """#!/usr/bin/env bash
 # Runs ONE wrapped operator through the real FABulous flow (Ubuntu/WSL). Uses the demo project from docs/REAL_FABULOUS_FLOW.md.

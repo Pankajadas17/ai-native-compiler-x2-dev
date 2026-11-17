@@ -6,9 +6,9 @@
 """
 import argparse, json
 import sys
-from agents.llm_client import MockLLM, GeminiLLM, GroqLLM, LLMUnavailable
-from agents.verification_agent import run_agent
-from verification import tools
+from x2c.agents.llm_client import MockLLM, GeminiLLM, GroqLLM, LLMUnavailable
+from x2c.agents.verification_agent import run_agent
+from x2c.verification import tools
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--llm", choices=["mock", "gemini", "groq"], default="mock")

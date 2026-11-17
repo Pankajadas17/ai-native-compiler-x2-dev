@@ -21,14 +21,14 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from chip.chip_repo import INPUT_FILES, ChipRepo  # noqa: E402
-from chip.x2_check import Scenario, compare, parse_log, write_vectors  # noqa: E402
-from chip.x2_golden import X2Config  # noqa: E402
-from compiler import chip_x2  # noqa: E402
-from compiler import x2_pack as xp  # noqa: E402
-from compiler.partition import load_hardware  # noqa: E402
+from x2c.chip.chip_repo import INPUT_FILES, ChipRepo  # noqa: E402
+from x2c.chip.x2_check import Scenario, compare, parse_log, write_vectors  # noqa: E402
+from x2c.chip.x2_golden import X2Config  # noqa: E402
+from x2c.compiler import chip_x2  # noqa: E402
+from x2c.compiler import x2_pack as xp  # noqa: E402
+from x2c.compiler.partition import load_hardware  # noqa: E402
 
 OUT = ROOT / "chip_build" / "x2_pack"
 TB = ROOT / "sim" / "x2_vector_tb.sv"

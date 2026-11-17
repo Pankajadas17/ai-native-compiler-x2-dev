@@ -67,7 +67,7 @@ def test_real_bmsemi_workloads(tmp_path):
 
 
 def test_real_weights_replace_the_seeded_ones(tmp_path):
-    import compiler.int8_net as N
+    import x2c.compiler.int8_net as N
     g = D.load_ir("mobilenetv2", str(IR / "mobilenetv2.json"))
     net = N.build_mobilenet(g)
     first = next(s for s in net.steps if isinstance(s, N.Layer))

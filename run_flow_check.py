@@ -15,9 +15,9 @@ import json
 import sys
 from pathlib import Path
 
-from verification.bitstream_audit import profile_from_fabric_csv
-from verification.fab_sim import parse_sim_log, tb_vector_count
-from verification.flow_logs import check_flow
+from x2c.verification.bitstream_audit import profile_from_fabric_csv
+from x2c.verification.fab_sim import parse_sim_log, tb_vector_count
+from x2c.verification.flow_logs import check_flow
 
 
 def _read(p):

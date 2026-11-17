@@ -32,12 +32,12 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from compiler import int8_net as N  # noqa: E402
-from compiler import x2_pack as xp  # noqa: E402
-from compiler.ir import IRGraph  # noqa: E402
-from compiler.partition import load_hardware  # noqa: E402
+from x2c.compiler import int8_net as N  # noqa: E402
+from x2c.compiler import x2_pack as xp  # noqa: E402
+from x2c.compiler.ir import IRGraph  # noqa: E402
+from x2c.compiler.partition import load_hardware  # noqa: E402
 
 WORKLOADS = ("mobilenetv2", "deepgate", "mnist")
 ENGINE = "x2_engine2_4bit"
@@ -49,9 +49,9 @@ EVIDENCE_RTL = "RTL simulation of the two-block engine with the chip repo's beha
 def load_ir(workload, path=None):
     if path:
         return IRGraph.from_dict(json.loads(Path(path).read_text()))
-    from compiler.ir_builder import build_ir_from_chain_workload, build_ir_from_compiler_graph
-    from inputs.bmsemi_source import ReadOnlyRepo
-    from inputs.normalize import compiler_v2_workload, deepgate_workload, mnist_workload
+    from x2c.compiler.ir_builder import build_ir_from_chain_workload, build_ir_from_compiler_graph
+    from x2c.inputs.bmsemi_source import ReadOnlyRepo
+    from x2c.inputs.normalize import compiler_v2_workload, deepgate_workload, mnist_workload
     r = ReadOnlyRepo()
     if workload == "mobilenetv2":
         return build_ir_from_compiler_graph(r, compiler_v2_workload(r))
@@ -62,19 +62,19 @@ def load_ir(workload, path=None):
 class _NoLLM:
     """No model: A1 falls back to its validated baseline and code's own schedule (stated in the report)."""
     def start(self, *a, **k):
-        from agents.llm_client import Action
+        from x2c.agents.llm_client import Action
         return Action("final", text="no llm")
 
 
 def plan(g, hw, llm_name, log):
-    from agents.mapping_agent import run_mapping_agent
+    from x2c.agents.mapping_agent import run_mapping_agent
     if llm_name == "none":
         llm = _NoLLM()
     elif llm_name == "mock":
-        from agents.llm_client import MockMappingLLM
+        from x2c.agents.llm_client import MockMappingLLM
         llm = MockMappingLLM()
     else:
-        from agents.llm_client import GeminiLLM, GroqLLM
+        from x2c.agents.llm_client import GeminiLLM, GroqLLM
         llm = {"groq": GroqLLM, "gemini": GeminiLLM}[llm_name]()
     return run_mapping_agent(llm, g, hw, log_path=str(log))
 
@@ -201,8 +201,8 @@ def x2_1bit_rtl(hw1, out, cycles, max_tiles, fallback):
     import run_x2_engine2_check as e2
     import run_x2_engine_check as ec
     import run_x2_layer_e2e as le
-    from chip.chip_repo import ChipRepo
-    from chip.x2_golden import X2Config
+    from x2c.chip.chip_repo import ChipRepo
+    from x2c.chip.x2_golden import X2Config
     repo = ChipRepo()
     out.mkdir(parents=True, exist_ok=True)
 
@@ -308,12 +308,12 @@ def main(argv=None):
                "note": "per simulated layer, tiles alternating over both X2 blocks; skipped layers (--max-tiles) use the 4-bit "
                        "Python path; host steps (im2col, adds, pool) not counted"}
     try:
-        from verification.chip_tools import chip_status
+        from x2c.verification.chip_tools import chip_status
         chip = chip_status()
     except Exception as e:  # noqa: BLE001
         chip = {"error": f"{type(e).__name__}: {e}"}
     try:
-        from chip import fabric_costs as fcost
+        from x2c.chip import fabric_costs as fcost
         need, host_only = fcost.blocks_for(net)
         fabric = {"engine_only": fcost.estimate(["x2_engine"]), "host_steps_on_fabric": fcost.estimate(need),
                   "host_only_steps": host_only,

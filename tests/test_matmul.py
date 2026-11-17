@@ -1,7 +1,7 @@
 import numpy as np
-from emulators.x2_adapter import x2_matmul
-from verification.golden_reference import golden_matmul
-from verification.comparator import compare
+from x2c.emulators.x2_adapter import x2_matmul
+from x2c.verification.golden_reference import golden_matmul
+from x2c.verification.comparator import compare
 from run_verification import run_all
 
 def test_fixed_2x2():

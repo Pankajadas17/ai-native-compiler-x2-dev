@@ -18,10 +18,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from chip.chip_repo import INPUT_FILES, ChipRepo  # noqa: E402
-from chip.x2_check import all_scenarios, compare, write_results, write_vectors  # noqa: E402
+from x2c.chip.chip_repo import INPUT_FILES, ChipRepo  # noqa: E402
+from x2c.chip.x2_check import all_scenarios, compare, write_results, write_vectors  # noqa: E402
 
 TB = ROOT / "sim" / "x2_vector_tb.sv"
 OUT = ROOT / "chip_build" / "x2_check"

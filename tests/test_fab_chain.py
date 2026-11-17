@@ -10,9 +10,9 @@ from types import SimpleNamespace
 import pytest
 
 import run_fab_chain as chain
-from agents.rtl_agent import REFERENCE_VERILOG
-from verification.fab_sim import tb_vector_count
-from verification import fab_chain as fc
+from x2c.agents.rtl_agent import REFERENCE_VERILOG
+from x2c.verification.fab_sim import tb_vector_count
+from x2c.verification import fab_chain as fc
 
 FIX = Path(__file__).parent / "fixtures"
 PASS_LINE = "FAB_SIM RESULT: PASS vectors=500 numpy_mismatches=0 rtl_mismatches=0\n"
@@ -378,7 +378,7 @@ WIDE2 = {"top": "wide2", "inputs": {"a": 20, "b": 20}, "output": ("y", 8), "text
 
 
 def test_all_skips_what_does_not_fit_the_pins(proj, capsys, monkeypatch):
-    from verification.rtl_check import OPS
+    from x2c.verification.rtl_check import OPS
     monkeypatch.setitem(OPS, "wide2", WIDE2)
     run_main(["--op", "all"], FakeUbuntu())
     out = capsys.readouterr().out
@@ -387,7 +387,7 @@ def test_all_skips_what_does_not_fit_the_pins(proj, capsys, monkeypatch):
 
 
 def test_asking_for_an_operator_that_cannot_be_wrapped_is_refused(proj):
-    from verification.rtl_check import OPS
+    from x2c.verification.rtl_check import OPS
     OPS["wide2"] = WIDE2
     try:
         with pytest.raises(SystemExit) as e:

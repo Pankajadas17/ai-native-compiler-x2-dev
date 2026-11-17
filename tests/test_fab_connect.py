@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from run_fab_prep import FLOW_SCRIPT, main as prep_main
-from agents.rtl_agent import REFERENCE_VERILOG
+from x2c.agents.rtl_agent import REFERENCE_VERILOG
 
 spec = importlib.util.spec_from_file_location("fab_connect", Path(__file__).parent.parent / "tools" / "fab_connect.py")
 fc = importlib.util.module_from_spec(spec)

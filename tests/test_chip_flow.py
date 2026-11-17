@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from chip import chip_flow as cf  # noqa: E402
+from x2c.chip import chip_flow as cf  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures" / "chip_flow"
 PROFILE = ROOT / "specifications" / "chip_profile.json"
@@ -79,7 +79,7 @@ def test_expected_bitstream_size_matches_real_bitstream():
 
 
 def test_frame_geometry_from_repo():
-    from chip.chip_repo import ChipRepo, ChipRepoError
+    from x2c.chip.chip_repo import ChipRepo, ChipRepoError
     try:
         repo = ChipRepo()
     except ChipRepoError as e:

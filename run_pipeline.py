@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 OUT = ROOT / "reports" / "pipeline"
 PY = sys.executable
 WORKLOADS = ("mobilenetv2", "mnist", "deepgate")
@@ -62,8 +62,8 @@ def _strip_formal(text):
 
 # ---------------------------------------------------------------- stages: (key, title, who, runner)
 def st_environment(ctx):
-    from chip import chip_flow as cf
-    from chip.chip_repo import ChipRepo, x2_model_label
+    from x2c.chip import chip_flow as cf
+    from x2c.chip.chip_repo import ChipRepo, x2_model_label
     env = cf.tool_env()
     tools = {}
     for t in ("yosys", "nextpnr-generic", "iverilog", "verilator", "sby"):
@@ -146,7 +146,7 @@ def st_engine(ctx):
         rc, sec = _run("engine", [PY, "run_chip_flow.py", "--example", "x2_engine2_4bit"], ctx["log"])
         rep = _json("chip_build/x2_engine2_4bit/flow_report.json") or {}
         action = "rebuilt"
-    from verification.chip_tools import chip_status
+    from x2c.verification.chip_tools import chip_status
     s = (chip_status().get("designs") or {}).get("x2_engine2_4bit", {})
     facts = {"action": action, **{k: s.get(k) for k in ("logic_cells", "pins", "x2_blocks", "v0_audit", "fmax_mhz", "meets_project_clock")},
              "bitstream_bytes": rep.get("bitstream_bytes")}
@@ -164,7 +164,7 @@ def st_x2_model(ctx):
 
 def st_engine_sim(ctx):
     rc, sec = _run("engine-sim", [PY, "run_x2_engine2_check.py", "--sim"], ctx["log"])
-    from verification.chip_tools import chip_status
+    from x2c.verification.chip_tools import chip_status
     t = chip_status().get("two_block_engine") or {}
     if rc != 0:
         return False, t, f"simulation failed: {_tail(ctx['log'])}"
@@ -207,7 +207,7 @@ def st_replay(ctx):
 
 
 def st_status(ctx):
-    from verification.chip_tools import chip_status
+    from x2c.verification.chip_tools import chip_status
     s = chip_status()
     (OUT / "chip_status.json").write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
     if not ctx.get("repo"):
