@@ -82,7 +82,7 @@ def st_environment(ctx):
     except ImportError:
         bm = False
     pkgs = []
-    for mod in ("numpy", "pytest"):
+    for mod in ("numpy",) + (("pytest",) if ctx.get("need_pytest") else ()):    # pytest only for --with-tests
         try:
             __import__(mod)
         except ImportError:
@@ -327,7 +327,7 @@ def main(argv=None):
     if bad:
         ap.error(f"unknown stage(s) {sorted(bad)}; stages: {', '.join(keys)}")
     OUT.mkdir(parents=True, exist_ok=True)
-    ctx, rows, t0 = {"rebuild": a.rebuild}, [], time.time()
+    ctx, rows, t0 = {"rebuild": a.rebuild, "need_pytest": "tests" in only and "tests" not in skip}, [], time.time()
     print(f"PIPELINE  {time.strftime('%Y-%m-%d %H:%M')}  ({len([k for k in keys if k in only and k not in skip])} stages)")
     for i, (key, title, who, fn) in enumerate(STAGES, 1):
         log = OUT / f"{i:02d}_{key}.log"
