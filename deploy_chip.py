@@ -91,7 +91,7 @@ def build(workload, g, synthetic, weights=None):
         x = np.random.default_rng(7).integers(0, 128, size=net.input_shape)
         return net, x, info
     if workload == "deepgate":
-        return _deepgate(synthetic)
+        return _deepgate(synthetic, g)
     return _mnist(synthetic)
 
 
@@ -138,7 +138,7 @@ def _deepgate_spec(L, req, acc):
     return {"kind": "bmsemi_deepgate_fwd", **params, "note": "no integer formula matched the repo's fwd: replay imports it"}
 
 
-def _deepgate(synthetic):
+def _deepgate(synthetic, g=None):
     if not synthetic:
         from BMsemi_Model.bm_models.models import deepgate as dg
         fwd, layers, cases = dg._load()
@@ -163,10 +163,13 @@ def _deepgate(synthetic):
         return net, x, {"input": "DeepGate test case 0 (repo)", "repo_chain_final": np.asarray(ref[-1]).reshape(-1)}
     rng = np.random.default_rng(1)
     dims = [640, 128, 128, 128, 128, 8, 128, 128, 128, 128, 640]
+    fcs = [n for n in (g.nodes if g is not None else []) if n.op == "linear"]
+    if fcs and all(fcs[i].attrs["K"] == fcs[i + 1].attrs["C"] for i in range(len(fcs) - 1)):
+        dims = [fcs[0].attrs["C"]] + [n.attrs["K"] for n in fcs]       # the stand-in follows the graph it is planned on
     ds = [{"name": f"fc{i}", "W": rng.integers(-128, 128, size=(dims[i + 1], dims[i])),
            "requant": (lambda acc: np.clip(np.asarray(acc) >> 12, -128, 127)), "model_zp": -3,
-           "requant_spec": {"kind": "shift_clip", "shift": 12, "round": False}} for i in range(10)]
-    x = rng.integers(-128, 128, size=640)
+           "requant_spec": {"kind": "shift_clip", "shift": 12, "round": False}} for i in range(len(dims) - 1)]
+    x = rng.integers(-128, 128, size=dims[0])
     net = N.build_chain("deepgate_SYNTHETIC", ds, x.shape, True, notes=["SYNTHETIC stand-in (no BMsemi_Model here)"])
     return net, x, {"input": "SYNTHETIC"}
 

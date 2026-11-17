@@ -48,3 +48,16 @@ def test_partial_runs_are_labelled(monkeypatch, tmp_path):
 def test_windows_is_sent_to_ubuntu(monkeypatch, capsys):
     monkeypatch.setattr(P.platform, "system", lambda: "Windows")
     assert P.main([]) == 2 and "Ubuntu terminal" in capsys.readouterr().out
+
+
+def test_a_failed_environment_stops_the_run(monkeypatch, tmp_path):
+    _fake(monkeypatch, tmp_path, {"environment": False})
+    assert P.main([]) == 1
+    ev = json.loads((tmp_path / "report.json").read_text())
+    assert ev["verdict"] == "FAIL" and ev["stages"][0]["status"] == "ran"
+    assert all(s["status"].startswith("not run") for s in ev["stages"][1:9])
+
+
+def test_public_deploy_uses_only_public_graphs():
+    for wl, args in P.PUBLIC_DEPLOY.items():
+        assert args[1].startswith("tests/fixtures/ir_public/") and (P.ROOT / args[1]).is_file()
