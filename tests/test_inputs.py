@@ -34,10 +34,10 @@ def mini_repo(tmp_path):
 # ---------------------------------------------------------------- read-only source
 def test_paths_cannot_escape_the_repo(repo):
     with pytest.raises(RepoAccessError):
-        repo.read_text("../run_agent.py")
+        repo.read_text("../pyproject.toml")
     with pytest.raises(RepoAccessError):
         repo.path("projects/../../x")
-    assert repo.exists("../run_agent.py") is False
+    assert repo.exists("../pyproject.toml") is False
 
 
 def test_source_has_no_write_api(repo):

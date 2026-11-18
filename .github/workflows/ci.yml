@@ -1,7 +1,7 @@
 # CI for the PUBLIC repository (runs only there, so the private working repo spends no Actions minutes).
 #   tests     on every push / pull request: the test suite in public mode (no private BMsemi_Model), with the pinned
 #             chip repo and Yosys (yowasp) for the Verilog checks. This job is the README badge.
-#   pipeline  on demand (Actions tab -> ci -> Run workflow) and weekly: the whole `python3 bm.py pipeline --rebuild`
+#   pipeline  on demand (Actions tab -> ci -> Run workflow) and weekly: the whole `x2c pipeline --rebuild`
 #             with the OSS CAD Suite; the pipeline report is attached to the run. About 20-30 minutes.
 name: ci
 
@@ -57,7 +57,7 @@ jobs:
           python -m venv ~/chipenv
           ~/chipenv/bin/pip install fasm numpy
       - name: Whole pipeline (public mode)
-        run: python3 bm.py pipeline --rebuild
+        run: x2c pipeline --rebuild
       - name: Pipeline report
         if: always()
         uses: actions/upload-artifact@v4

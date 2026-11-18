@@ -27,7 +27,7 @@ SPEC = ROOT / "specifications"
 def hw_file():
     hw = load_hardware()
     if not has_chip(hw):
-        pytest.skip("hardware_config.json is the old 0.1 file: run run_hardware_config.py")
+        pytest.skip("hardware_config.json is the old 0.1 file: run x2c chip config")
     return hw
 
 
@@ -81,12 +81,12 @@ def test_hardware_config_comes_from_the_chip_profile(hw_file):
 
 
 def test_hardware_config_is_current():
-    import run_hardware_config
+    import x2c.commands.chip_config as run_hardware_config
     assert run_hardware_config.main(["--check"]) == 0
 
 
 def test_generator_can_model_the_chips_1bit_cells():
-    import run_hardware_config
+    import x2c.commands.chip_config as run_hardware_config
     prof = json.loads((SPEC / "chip_profile.json").read_text())
     one = run_hardware_config.build(prof, cell_bits=1)
     assert one["x2"]["cell_bits"] == 1 and "DECISION" not in one["x2"]["basis"]["cell_bits"]

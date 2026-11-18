@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-import run_fab_chain as chain
-from run_fab_prep import FLOW_SCRIPT
+import x2c.commands.chain as chain
+from x2c.commands.demo_prep import FLOW_SCRIPT
 from tests.test_fab_chain import FakeUbuntu, cfg, proj, result, run_main  # noqa: F401  (proj is a fixture)
 from x2c.verification import chain_debug as cd
 from x2c.verification import fab_chain as fc

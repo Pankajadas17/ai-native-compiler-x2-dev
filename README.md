@@ -66,7 +66,7 @@ Agents can use Groq or Gemini, or run with a mock or no LLM; the results do not 
 ## Run the whole pipeline
 
 ```console
-python3 bm.py pipeline
+x2c pipeline
 ```
 
 ```text
@@ -84,12 +84,12 @@ and `--only`/`--skip` to pick stages.
 
 ## Run single steps
 
-`python3 bm.py` lists every command. Arguments pass through to the underlying script.
+`x2c` lists every command. Arguments pass through to the underlying script.
 
 #### Build the engine bitstream
 
 ```console
-python3 bm.py build --example x2_engine2_4bit
+x2c build --example x2_engine2_4bit
 ```
 
 The bitstream, pin map (`design.pcf`), audit and timing log go to `chip_build/x2_engine2_4bit/`.
@@ -97,20 +97,20 @@ The bitstream, pin map (`design.pcf`), audit and timing log go to `chip_build/x2
 #### Run the A2 operators on the chip
 
 ```console
-python3 bm.py chain --op all --target chip --runner native
+x2c chain --op all --target chip --runner native
 ```
 
 #### Formal proofs and lint
 
 ```console
-python3 bm.py formal                      # or --part spec,netlist,lint,engine and --depth N
+x2c formal                      # or --part spec,netlist,lint,engine and --depth N
 ```
 
 #### Deploy a model and replay its bundle
 
 ```console
-python3 bm.py deploy --workload mobilenetv2 --ir tests/fixtures/ir_public/invres_net.json --sim
-python3 bm.py replay deploy/mobilenetv2
+x2c deploy --workload mobilenetv2 --ir tests/fixtures/ir_public/invres_net.json --sim
+x2c replay deploy/mobilenetv2
 ```
 
 The bundle in `deploy/<model>/` holds `plan.json`, `host_program.json`, `x2_program.npz` (cell levels per tile),
@@ -145,7 +145,7 @@ agents/         A1-A4 and the LLM client          compiler/   IR, partition, X2 
 chip/           chip flow, X2 model, audits        verification/  checkers, chain runner, formal, debug rules
 examples/       engine and bridge Verilog          formal/     X2 stand-in and engine properties
 sim/            testbenches                        tests/      ~900 tests and fixtures
-bm.py           one entry point                    run_pipeline.py  the whole pipeline
+x2c           one entry point                    x2c pipeline  the whole pipeline
 ```
 
 ## Public mode

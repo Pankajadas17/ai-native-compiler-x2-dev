@@ -16,4 +16,4 @@ Run in a Linux sandbox (Ubuntu 24.04, Python 3.12, 1 CPU, 4 GB RAM). Everything 
    -> `Compile flow completed successfully.` Produces `sequential_16bit_en.bin` (12,024 bytes), `.fasm`, `.json`, nextpnr log, `.FABulous/bitStreamSpec.csv`.
    (`run FABulous.tcl` does NOT work: `run` takes commands, not a filename.)
 6. `python tools/extract_bitstream_fixture.py demo sequential_16bit_en tests/fixtures/<name> --tool FABulous=2.2.0 ...` builds a small audit fixture.
-7. `python run_bitstream_audit.py --demo` (or `--bin ... --fabric-csv ... [--fasm ... --spec ...]` for your own build).
+7. `x2c demo audit --demo` (or `--bin ... --fabric-csv ... [--fasm ... --spec ...]` for your own build).

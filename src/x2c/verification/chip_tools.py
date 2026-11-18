@@ -20,11 +20,11 @@ DESIGNS = ("x2_engine", "x2_engine_4bit", "x2_engine2", "x2_engine2_4bit")
 ENGINE2_REPORT = "chip_build/x2_engine2_sim/report.json"
 LAYERS_SIM_REPORT = "chip_build/x2_layer_e2e/report.json"
 LAYERS_PY_REPORT = "reports/chip_layer_e2e/report.json"
-HOW = {"chain": "python run_fab_chain.py --op all --target chip   (VS Code terminal)",
-       "design": "python3 run_chip_flow.py --example {name}   (Ubuntu terminal)",
-       "engine2": "python3 run_x2_engine2_check.py --sim   (Ubuntu terminal)",
-       "layers_sim": "python3 run_x2_layer_e2e.py --sim   (Ubuntu terminal)",
-       "layers_py": "the run_chip_layers tool, or python run_x2_layer_e2e.py --out reports/chip_layer_e2e"}
+HOW = {"chain": "x2c chain --op all --target chip   (VS Code terminal)",
+       "design": "x2c build --example {name}   (Ubuntu terminal)",
+       "engine2": "x2c sim engine2 --sim   (Ubuntu terminal)",
+       "layers_sim": "x2c sim layers --sim   (Ubuntu terminal)",
+       "layers_py": "the run_chip_layers tool, or x2c sim layers --out reports/chip_layer_e2e"}
 EVIDENCE = ("reading of chip reports written by the chip flow, the chain and the simulations; the 4-bit results use the "
             "ASSUMED 4-bit cell rule; NOT the configured fabric, NOT silicon")
 
@@ -118,7 +118,7 @@ def chip_schedule():
 
 def run_chip_layers(positions=2, out=LAYERS_PY_REPORT):
     """4-bit end-to-end check of every real layer in Python. Writes reports/chip_layer_e2e/report.json."""
-    import run_x2_layer_e2e as le
+    import x2c.commands.sim_layers as le
     if not 1 <= int(positions) <= 16:
         raise ValueError("positions must be between 1 and 16")
     folder = Path(out).parent

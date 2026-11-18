@@ -1,5 +1,5 @@
 """
-Evidence and root causes for a chain run that did not pass (run_fab_chain.py): the deterministic half of the debug agent (A3) for the FABulous chain.
+Evidence and root causes for a chain run that did not pass (x2c chain): the deterministic half of the debug agent (A3) for the FABulous chain.
 
 Why: when the chain says FAIL / NOT VERIFIED / NOT RUN, the stage line only says WHAT happened ("500 mismatches"). Finding WHY took several manual
 steps on real runs (an empty bitstream copy in Ubuntu made every fabric output unknown). This module collects the facts a person would look at
@@ -29,7 +29,7 @@ CAUSES = {
         "seen": "real run (bm_verif sandbox, 2026-11-13): the chain was started with a Python without yowasp-yosys"},
     "rtl_not_verified": {
         "suspect": "the operator's Verilog did not pass the Yosys-vs-NumPy check, so nothing later can be trusted",
-        "fix": "regenerate it: python run_fab_chain.py --op <op> --regen-rtl (with a real --llm), then read the mismatches it reports",
+        "fix": "regenerate it: x2c chain --op <op> --regen-rtl (with a real --llm), then read the mismatches it reports",
         "seen": "message printed by the chain"},
     "windows_memory_low": {
         "suspect": "Windows had too little commit headroom for Ubuntu's VM, so the stage was not started",
@@ -37,7 +37,7 @@ CAUSES = {
         "seen": "real runs: Ubuntu stopped at once with 1.5 GB of commit headroom"},
     "ubuntu_not_answering": {
         "suspect": "Ubuntu (WSL) did not answer or its tools were not found",
-        "fix": "run `wsl --shutdown`, then `wsl -d Ubuntu -- echo hello`; if it still fails run python run_wsl_probe.py, which prints what wsl.exe says",
+        "fix": "run `wsl --shutdown`, then `wsl -d Ubuntu -- echo hello`; if it still fails run x2c doctor wsl, which prints what wsl.exe says",
         "seen": "real runs: Ubuntu stopped answering after a crash"},
     "pins_not_connected": {
         "suspect": "the design's pins were not connected in FABulous' top wrapper, so the logic was removed or the flow stopped",
@@ -54,7 +54,7 @@ CAUSES = {
         "seen": "message printed by the chain"},
     "ubuntu_died_during_run": {
         "suspect": "Ubuntu stopped while the flow or the simulation was running (no result was written)",
-        "fix": "close big programs, `wsl --shutdown`, then run again from the stage that stopped; python run_wsl_probe.py measures memory during a run",
+        "fix": "close big programs, `wsl --shutdown`, then run again from the stage that stopped; x2c doctor wsl measures memory during a run",
         "seen": "real runs: the simulation compile needs about 2 GB inside Ubuntu"},
     "bitstream_not_loaded": {
         "suspect": "the fabric was simulated WITHOUT a valid bitstream (an empty or wrong bitstream file), so every output is unknown ('x')",
@@ -180,7 +180,7 @@ def decide(parsed, candidates, llm_error=None):
     return "unknown", f"unknown_fallback ({why})", checks
 
 
-# ====================================================================== the chain on the BM Labs chip (run_fab_chain.py --target chip)
+# ====================================================================== the chain on the BM Labs chip (x2c chain --target chip)
 # Same contract as above: plain facts from the report and the job/build folders, then rules; the LLM may only pick a supported cause.
 CHIP_REPORT = Path("reports/chip_chain_report.json")
 CHIP_JOBS = Path("reports/chip_jobs")
@@ -190,7 +190,7 @@ CHIP_MULTIPLIER_MAP = "MACC_8x8_20_map_signed.v"
 CHIP_CAUSES = {
     "chip_tools_missing": {
         "suspect": "Ubuntu is missing part of the chip toolchain (OSS CAD Suite tools, ~/chipenv with fasm and numpy, the chip repo or profile)",
-        "fix": "install what the env stage lists as MISSING; tools elsewhere: set CHIP_CAD / CHIP_PY in Ubuntu; the profile: python3 run_chip_profile.py",
+        "fix": "install what the env stage lists as MISSING; tools elsewhere: set CHIP_CAD / CHIP_PY in Ubuntu; the profile: x2c chip profile",
         "seen": "real preflight output (bm_verif sandbox, 2026-11-13: chipenv without fasm)"},
     "chip_python_module_missing": {
         "suspect": "the repo Makefile ran bit_gen.py with a python3 that lacks fasm (the OSS CAD Suite one came first on PATH)",
@@ -249,7 +249,7 @@ CHIP_CAUSES = {
     "chip_timing_not_met": {
         "suspect": "nextpnr's delay model gives the design a lower maximum frequency than the 12 MHz target (the repo Makefile still writes a bitstream)",
         "fix": "add a pipeline register on the slowest path (as x2_engine does) or agree a lower clock with the team; timing is a nextpnr estimate",
-        "seen": "real build: x2_engine_4bit 11.2 MHz against 12 MHz (run_chip_flow.py)"},
+        "seen": "real build: x2_engine_4bit 11.2 MHz against 12 MHz (x2c build)"},
     "chip_repo_modified": {
         "suspect": "the chip repo (sky130-reram-fpga or a submodule) changed while the flow ran",
         "fix": "run git -C sky130-reram-fpga status --short --ignored in Ubuntu; restore the repo; build only through chip_flow (out of the repo)",

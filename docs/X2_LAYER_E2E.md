@@ -1,4 +1,4 @@
-# Real layers end to end on the X2 (`run_x2_layer_e2e.py`)
+# Real layers end to end on the X2 (`x2c sim layers`)
 
 For each matrix layer of the real tiny MobileNetV2 (shapes from your IR), it runs IR layer → pack → two-block schedule →
 engine → NumPy:
@@ -21,9 +21,9 @@ engine → NumPy:
 | 24,16,1,1,1 | 3 | yes | 12 | 720,257 | 350,108 | 51.4 % | 0.023 % |
 | 10,32,1,1,1 | 2 | yes | 5 | 579,061 | 317,516 | 45.2 % | 0.010 % |
 
-All 1-bit outputs are exact in both layouts. New files: `run_x2_layer_e2e.py`, `tests/test_x2_layer_e2e.py`. No existing file changes.
+All 1-bit outputs are exact in both layouts. New files: `x2c sim layers`, `tests/test_x2_layer_e2e.py`. No existing file changes.
 
-## Real tiny MobileNetV2: all 17 layers (your machine, 2026-11-16, `python3 run_x2_layer_e2e.py --sim`)
+## Real tiny MobileNetV2: all 17 layers (your machine, 2026-11-16, `x2c sim layers --sim`)
 
 | layer | K,C,R,S,g | 4-bit tiles | 4-bit exact | 1-bit tiles | one block | two blocks | cut | model error | sim exact |
 |---|---|---|---|---|---|---|---|---|---|

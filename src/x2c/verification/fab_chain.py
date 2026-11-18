@@ -35,7 +35,7 @@ SIM_FILES = ("sim_console.log", "sim_exit_code.txt")
 CHECK_FILES = ("flow_check.json",)
 
 PREFLIGHT_SCRIPT = """#!/usr/bin/env bash
-# Checks that Ubuntu has what run_fab_flow.sh and run_fab_sim.sh need. Changes nothing. Written by run_fab_chain.py.
+# Checks that Ubuntu has what run_fab_flow.sh and run_fab_sim.sh need. Changes nothing. Written by x2c chain.
 DEMO="${DEMO:-$HOME/work/demo}"
 if [ -f "$HOME/fabenv/bin/activate" ]; then . "$HOME/fabenv/bin/activate"; else echo "MISSING fabenv ($HOME/fabenv)"; fi
 export PATH="$HOME/tools/oss-cad-suite/bin:$PATH"

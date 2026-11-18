@@ -3,7 +3,7 @@ Measured eFPGA cost of each building block A1 can place on the fabric, taken fro
 (chip_build/<design>/flow_report.json + pnr.log), so a plan's resource use is known BEFORE a new build.
 
     python -m chip.fabric_costs          # either terminal: table + specifications/fabric_costs.json (from chip_build/)
-    python bm.py costs                   # the same
+    x2c chip costs                   # the same
 
 Rules:
   * logic cells, MACC, RAM and X2 blocks add up across blocks (MEASURED per block, sum = ESTIMATE);
@@ -50,8 +50,8 @@ def measure(root=ROOT):
         d = root / "chip_build" / design
         rep = d / "flow_report.json"
         if not rep.is_file():
-            out[block] = {"design": design, "status": "not built", "how": f"Ubuntu: python3 run_chip_flow.py --example {design}"
-                          if not design.startswith("chain_") else f"Ubuntu: python3 run_fab_chain.py --op {design[6:]} --target chip --runner native"}
+            out[block] = {"design": design, "status": "not built", "how": f"Ubuntu: x2c build --example {design}"
+                          if not design.startswith("chain_") else f"Ubuntu: x2c chain --op {design[6:]} --target chip --runner native"}
             continue
         r = json.loads(rep.read_text(encoding="utf-8"))
         u = r.get("utilisation") or {}

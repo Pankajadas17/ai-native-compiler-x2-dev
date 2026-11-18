@@ -1,6 +1,6 @@
 # Chip flow runner (Phase 3a)
 
-`run_chip_flow.py` builds any Verilog design for the real chip (`classic_fabric_reram`) with the chip
+`x2c build` builds any Verilog design for the real chip (`classic_fabric_reram`) with the chip
 repo's own recipe (`user_designs/makefile.include`, unchanged), in `chip_build/<name>/`, and writes
 `flow_report.json`. It is the hard check behind A1's choices and the source of real failures for A3.
 

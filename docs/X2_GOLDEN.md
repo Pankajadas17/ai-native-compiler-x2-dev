@@ -26,7 +26,7 @@ It models what the block returns (mode, column, count, last), not cycle timing.
    `reram_cim_32x32` example design) the ceiling is 255.
 
 ## Check
-`run_x2_check.py --sim` (Ubuntu terminal) writes 4 scenarios to `chip_build/x2_check/`, simulates the
+`x2c sim x2 --sim` (Ubuntu terminal) writes 4 scenarios to `chip_build/x2_check/`, simulates the
 behavioral model with `sim/x2_vector_tb.sv`, and compares every result with the golden model.
 
 | Scenario | Covers |

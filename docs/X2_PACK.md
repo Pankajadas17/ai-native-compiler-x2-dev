@@ -1,7 +1,7 @@
 # X2 packing (flow step 1, S04 "X2 package")
 
 `compiler/x2_pack.py` turns one matrix layer into what the X2 receives and rebuilds the layer output from the
-X2's 14-bit column counts. `run_x2_pack_check.py` checks it end to end.
+X2's 14-bit column counts. `x2c sim pack` checks it end to end.
 
 | Part | What it does |
 |---|---|

@@ -1,4 +1,4 @@
-"""verification/formal.py + run_formal.py (review item 4). Parsing and setup run everywhere; the proofs need the chip
+"""verification/formal.py + x2c formal (review item 4). Parsing and setup run everywhere; the proofs need the chip
 toolchain (Ubuntu) and are skipped elsewhere."""
 import json
 import shutil
@@ -57,7 +57,7 @@ def _chip_tools():
     from x2c.chip import chip_flow as cf
     env = cf.tool_env()
     if not all(shutil.which(t, path=env["PATH"]) for t in ("yosys", "make", "verilator", "sby")):
-        pytest.skip("chip toolchain not on PATH (Ubuntu: python3 run_formal.py)")
+        pytest.skip("chip toolchain not on PATH (Ubuntu: x2c formal)")
     import subprocess
     v = cf.yosys_version(subprocess.run([shutil.which("yosys", path=env["PATH"]), "-V"], capture_output=True, text=True).stdout)
     if v is None or v < cf.MIN_YOSYS:
@@ -67,7 +67,7 @@ def _chip_tools():
 
 def test_live_operator_proofs_and_lint(tmp_path, monkeypatch):
     _chip_tools()
-    import run_formal
+    import x2c.commands.formal as run_formal
     monkeypatch.setattr(run_formal, "WORK", tmp_path / "work")
     monkeypatch.setattr(run_formal, "REPORT", tmp_path / "report.json")
     assert run_formal.main(["--part", "spec,netlist,lint"]) == 0

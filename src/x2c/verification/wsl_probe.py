@@ -33,7 +33,7 @@ GATE_FREE_GB = LOW_FREE_GB  # below this no Ubuntu run is started: it would only
 NEEDED_FREE_GB = 4.0       # comfortable: the simulation compile makes Ubuntu use about 1.5 GB more than it starts with
 
 PROBE_SCRIPT = """#!/usr/bin/env bash
-# Written by run_wsl_probe.py. Records what happens to Ubuntu while a memory test and the simulation compile run.
+# Written by x2c doctor wsl. Records what happens to Ubuntu while a memory test and the simulation compile run.
 # Everything goes to probe.log next to this script (on the Windows drive), so it survives a crash of the Ubuntu VM.
 OP="${1:?usage: probe.sh <op>}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -48,7 +48,7 @@ PARENT=$$
 say "START pid=$PARENT kernel=$(uname -r) cpus=$(nproc) mem_total_kB=$(awk '/MemTotal/{print $2}' /proc/meminfo) swap_total_kB=$(awk '/SwapTotal/{print $2}' /proc/meminfo) uptime_s=$(cut -d' ' -f1 /proc/uptime)"
 if [ ! -d "$DEMO/Test" ]; then say "NO_DEMO $DEMO/Test not found"; exit 1; fi
 cd "$DEMO/Test" || exit 1
-cp "$JOB/${OP}_fab_tb.v" "$DEMO/Test/${OP}_fab_tb.v" 2>/dev/null || say "NO_TESTBENCH $JOB/${OP}_fab_tb.v not found (run run_fab_chain.py first)"
+cp "$JOB/${OP}_fab_tb.v" "$DEMO/Test/${OP}_fab_tb.v" 2>/dev/null || say "NO_TESTBENCH $JOB/${OP}_fab_tb.v not found (run x2c chain first)"
 [ -f "$DEMO/user_design/${OP}_fab.v" ] || cp "$JOB/${OP}_fab.v" "$DEMO/user_design/${OP}_fab.v" 2>/dev/null      # the flow step copies this file too
 mkdir -p build/fabric_files
 find ../Tile/ -name '*.v' -type f -exec cp {} build/fabric_files/ \\; 2>/dev/null
@@ -371,13 +371,13 @@ def sim_memory_sentence(h, op="add8_sat"):
     """One sentence for a simulation that gave no usable result, from host_summary(): was Windows short of memory while it ran?"""
     if not h:
         return ""
-    again = f"then run `python run_fab_chain.py --op {op} --from-stage sim`"
+    again = f"then run `x2c chain --op {op} --from-stage sim`"
     v, what, low, plenty = lowest_memory(h)
     if v < low:
         return (f"Windows {what} fell to {v} GB during the run: Ubuntu was most likely stopped for lack of memory. {MEMORY_FIX}, {again}.")
     if v < plenty:
-        return f"Windows {what} got low ({v} GB at its lowest): lack of memory may be the reason. {MEMORY_FIX}, {again}; `python run_wsl_probe.py` measures it."
-    return f"Windows still had {v} GB of {what} at its lowest, so a lack of Windows memory is probably not the reason: `python run_wsl_probe.py` measures what happens."
+        return f"Windows {what} got low ({v} GB at its lowest): lack of memory may be the reason. {MEMORY_FIX}, {again}; `x2c doctor wsl` measures it."
+    return f"Windows still had {v} GB of {what} at its lowest, so a lack of Windows memory is probably not the reason: `x2c doctor wsl` measures what happens."
 
 
 PLENTY_COMMIT_GB = 3.0     # rule of thumb: the passing simulations ran with commit headroom at or above about 3 GB

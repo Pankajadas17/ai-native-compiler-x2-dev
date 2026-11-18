@@ -1,9 +1,9 @@
-# A3 on chip failures (`run_fab_chain.py --target chip`, `run_chain_debug.py --target chip`)
+# A3 on chip failures (`x2c chain --target chip`, `x2c agent a3 --target chip`)
 
 Until now the debug agent knew only the demo chain's causes, so it was skipped for chip runs. Now a chip run that does not
 pass gets the same treatment as a demo run:
 - the chain prints `likely cause [...]`, `fix:` and the second-opinion command, from the rules, with no LLM;
-- `run_chain_debug.py --target chip` asks the LLM, and code keeps its answer only if the rules support it.
+- `x2c agent a3 --target chip` asks the LLM, and code keeps its answer only if the rules support it.
 
 ## How it decides (unchanged contract)
 1. **Evidence:** `collect_chip_evidence` reads only facts. Sources:
@@ -64,11 +64,11 @@ matches only that message and is checked first, on both chains. Your demo tests 
   - `run_chain_debug_agent(..., jobs_dir=None, ..., target="demo", build_dir=None)` picks the chip evidence, rules and prompt for `target="chip"`.
   - The mock and the result use `cd.cause_info()` instead of `cd.CAUSES.get()`.
   - The result gains `"target"`.
-- **`run_chain_debug.py`:**
+- **`x2c agent a3`:**
   - New `--target {demo,chip}`.
   - For chip it reads `reports/chip_chain_report.json` and writes `reports/chip_chain_debug_report.json`.
   - The banner says `CHIP CHAIN DEBUG`.
-- **`run_fab_chain.py`:**
+- **`x2c chain`:**
   - `diagnose(op, r, target="demo")` uses the chip evidence and rules for chip, and `cause_info()`; its second-opinion command adds `--target chip`.
   - In `main`, from `for line in ([] if chip else diagnose(op, r)):` to `for line in diagnose(op, r, a.target):`.
 

@@ -45,7 +45,7 @@ The 2026-11-16 failure (`synth: syntax_error`) came from `~/.bashrc` putting the
 - `run_flow` now puts `~/chipenv/bin` and `~/tools/chip/oss-cad-suite/bin` first itself, when they exist. Override them
   with `CHIP_PY` / `CHIP_CAD`.
 - It refuses a Yosys older than 0.70 with a clear message.
-- You no longer need the `export PATH=...` line before `run_chip_flow.py`.
+- You no longer need the `export PATH=...` line before `x2c build`.
 
 ## Exact changes
 - **`chip/chip_flow.py`:** new `MIN_YOSYS`, `tool_env()`, `yosys_version()`. In `run_flow`, from

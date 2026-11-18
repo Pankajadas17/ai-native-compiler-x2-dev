@@ -23,7 +23,7 @@ S01–S03 keep their status. S03's missing item is now written into its row.
 - `orchestration/benchmark.py`:
   - `STAGE_STATUS` is replaced (same `id`/`name`/`status`/`how` keys, plus `where` and `missing`).
   - In finding F2, from `eFPGA resource use is NOT estimated (no fabric profile).` to
-    `eFPGA resource use per node is NOT estimated here; the chip flow measures it per built operator (run_fab_chain.py --target chip).`
+    `eFPGA resource use per node is NOT estimated here; the chip flow measures it per built operator (x2c chain --target chip).`
 - `tests/test_benchmark.py`:
   - `test_stage_table_is_honest` asserts the new statuses.
   - New `test_stage_table_points_at_code_that_exists_and_says_what_is_missing`.

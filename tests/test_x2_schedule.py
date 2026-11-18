@@ -40,7 +40,7 @@ def plan_of(g, hw):
 
 # ------------------------------------------------------------ calibration
 def test_cost_model_refits_from_the_engine_simulations():
-    import run_x2_engine_check as ec
+    import x2c.commands.sim_engine1 as ec
     hw1 = load_hardware()
     hw1 = copy.deepcopy(hw1); hw1["x2"]["cell_bits"] = 1
     rows, meas = [], []

@@ -1,4 +1,4 @@
-# Flow step 5: the chain on the BM Labs chip (`run_fab_chain.py --target chip`)
+# Flow step 5: the chain on the BM Labs chip (`x2c chain --target chip`)
 
 The chain you already had (rtl, prep, env, flow, sim, check, one verdict) ran on the FABulous demo fabric. With
 `--target chip` the same six stages run on the chip in sky130-reram-fpga. Without `--target` nothing changes.
@@ -8,7 +8,7 @@ The chain you already had (rtl, prep, env, flow, sim, check, one verdict) ran on
 | rtl | A2 Verilog, Yosys vs NumPy | the same function |
 | prep | io_in/io_out/io_oeb wrapper, 28 pins | wrapper with named ports on the chip's 36 pins, checked in Yosys vs NumPy |
 | env | FABulous + demo project | `~/tools/chip/oss-cad-suite`, `~/chipenv` (fasm, numpy), chip repo, chip profile |
-| flow | FABulous `run_fab_flow.sh` | `run_chip_flow.py` (repo techmaps, nextpnr, 35,304-byte bitstream, V0 audit) |
+| flow | FABulous `run_fab_flow.sh` | `x2c build` (repo techmaps, nextpnr, 35,304-byte bitstream, V0 audit) |
 | sim | FABulous fabric simulation | the **synthesized netlist** in Icarus with the repo's primitive models, driven through the pins |
 | check | run_flow_check | flow report + nextpnr timing (last line per clock) + netlist simulation |
 
@@ -78,7 +78,7 @@ Not covered:
 Not yet built for chip runs: the A3 / rule diagnosis (`diagnose`) only knows the demo chain's causes, so it is
 skipped for `--target chip`. The multiplier rule above is the first chip rule.
 
-## Exact changes to `run_fab_chain.py`
+## Exact changes to `x2c chain`
 - Docstring: 2 lines describing `--target chip`.
 - Imports: `from verification import chip_chain as cc` added after `from verification import chain_debug`.
 - New option: `--target {demo,chip}`, default `demo`.

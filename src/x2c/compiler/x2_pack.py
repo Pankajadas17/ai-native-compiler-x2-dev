@@ -13,7 +13,7 @@ For a layer with INT8 weights W (K, C/groups, R, S) and unsigned 8-bit inputs:
                     with counts of row folds (tiles holding the same columns, different rows) added together
 
 Commands: with 1-bit cells the stream uses only the chip's own commands (SET / RESET / COMPUTE), so it can run on
-the BM Labs X2 model (run_x2_pack_check.py --sim). With 4-bit cells, writing a 4-bit value is NOT in the chip's
+the BM Labs X2 model (x2c sim pack --sim). With 4-bit cells, writing a 4-bit value is NOT in the chip's
 command set (the chip repo's X2 stores 1 bit), so that stream uses an explicit WRITE_LEVEL command and is executed
 by MultiLevelX2 below: a model of the 4-bit decision, checked against NumPy only.
 

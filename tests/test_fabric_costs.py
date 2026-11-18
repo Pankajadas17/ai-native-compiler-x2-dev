@@ -23,7 +23,7 @@ def test_measure_and_estimate(tmp_path):
     m = fc.measure(tmp_path)
     assert m["blocks"]["x2_engine"]["used"]["logic_cells"] == 1792 and m["blocks"]["x2_engine"]["fmax_mhz"] == 14.45
     assert m["blocks"]["requant"]["timing"].startswith("combinational")
-    assert m["blocks"]["add"]["status"] == "not built" and "run_fab_chain.py --op add8_sat" in m["blocks"]["add"]["how"]
+    assert m["blocks"]["add"]["status"] == "not built" and "x2c chain --op add8_sat" in m["blocks"]["add"]["how"]
     e = fc.estimate(["x2_engine", "relu", "requant"], m)
     assert e["used"]["logic_cells"] == 1941 and e["used"]["macc"] == 4
     assert e["used"]["pins"] == 35 and e["used"]["gbuf"] == 1            # pins = engine's, clock buffer shared

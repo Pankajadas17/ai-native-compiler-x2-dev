@@ -25,3 +25,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/x2c"]
+
+[project.scripts]
+x2c = "x2c.cli:main"

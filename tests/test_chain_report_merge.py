@@ -2,7 +2,7 @@
 import json
 from types import SimpleNamespace
 
-import run_fab_chain as rfc
+import x2c.commands.chain as rfc
 from x2c.verification import chip_chain as cc
 
 

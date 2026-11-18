@@ -22,7 +22,7 @@ X2 settings (`TDC_TIME_OUT`, targets, ...) are parameters of the bridge, i.e. bi
 | simulation stand-in `sim/RERAM_CIM_32x32_sim.v` connects the BM Labs macro like `src/fabric_wrapper.sv` (l.259-312, 566-624) | same 44 connections |
 | host -> bridge pins -> X2 model, flow step 1's packed conv / depthwise / pointwise / linear | every result = X2 golden model; identical line for line to step 1's direct X2 run; rebuilt outputs = NumPy |
 | cost of the bridge | conv: 376,514 cycles vs 375,082 direct (+0.4%); programming dominates |
-| on the chip (`run_chip_flow.py --example x2_bridge`) | ok: 30/36 pins, 42 logic cells, 1 of 2 X2 blocks (X20Y6), V0 audit exact (1813/1813 bits, X2 settings included); nextpnr estimate 80-85 MHz (not silicon) |
+| on the chip (`x2c build --example x2_bridge`) | ok: 30/36 pins, 42 logic cells, 1 of 2 X2 blocks (X20Y6), V0 audit exact (1813/1813 bits, X2 settings included); nextpnr estimate 80-85 MHz (not silicon) |
 
 ## Limits
 * Only 1-bit cells can be programmed with the chip's commands (SET/RESET). The 4-bit `WRITE_LEVEL` stream (flow step 1)

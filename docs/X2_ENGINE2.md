@@ -21,7 +21,7 @@ so the old `slice` pin is gone.
 - **Accumulate pipeline:** decode+shift, read, add+write. A result for the accumulator being written in the same clock
   is forwarded; neighbouring columns share an accumulator.
 
-## Measured (BM behavioral X2, 1-bit cells; `python3 run_x2_engine2_check.py --sim`)
+## Measured (BM behavioral X2, 1-bit cells; `x2c sim engine2 --sim`)
 
 | layer | tiles | one block | two blocks | latency cut | predicted cut | model error |
 |---|---|---|---|---|---|---|
@@ -34,7 +34,7 @@ so the old `slice` pin is gone.
 - "Predicted" is `compiler/x2_schedule.simulate`, the model A1 uses, fed with each run's exact command counts.
 - So A1's two-block assumption is now a measured result, not an assumption.
 
-## Chip builds (`run_chip_flow.py --example x2_engine2` / `x2_engine2_4bit`)
+## Chip builds (`x2c build --example x2_engine2` / `x2_engine2_4bit`)
 
 | design | logic cells | X2 | Fmax (nextpnr, 12 MHz target) | V0 audit |
 |---|---|---|---|---|
@@ -48,9 +48,9 @@ stage with forwarding fixed it. 4-bit is size- and timing-checked only, because 
 - **New:**
   - examples/chip_designs/x2_engine2.v and x2_engine2_4bit.v
   - sim/x2_engine2_tb.v (one command queue per block, sharing the host port)
-  - run_x2_engine2_check.py
+  - x2c sim engine2
   - tests/test_x2_engine2.py and tests/fixtures/x2_engine2/
-- `run_chip_flow.py`: two EXAMPLES lines after `x2_engine_4bit`:
+- `x2c build`: two EXAMPLES lines after `x2_engine_4bit`:
   ```python
       "x2_engine2": (EX / "x2_engine2.v", "x2_engine2", "ok", None),
       "x2_engine2_4bit": ([EX / "x2_engine2_4bit.v", EX / "x2_engine2.v"], "x2_engine2_4bit", "ok", None),

@@ -1,5 +1,5 @@
 """Step 24: the one-command chain. Logic is tested with a FAKE Ubuntu (no WSL, no FABulous needed); the commands it WOULD run are checked as text.
-What this cannot show: that the real flow passes. That is what `python run_fab_chain.py --op add8_sat` on your machine shows."""
+What this cannot show: that the real flow passes. That is what `x2c chain --op add8_sat` on your machine shows."""
 import json
 import shutil
 import subprocess
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import run_fab_chain as chain
+import x2c.commands.chain as chain
 from x2c.agents.rtl_agent import REFERENCE_VERILOG
 from x2c.verification.fab_sim import tb_vector_count
 from x2c.verification import fab_chain as fc

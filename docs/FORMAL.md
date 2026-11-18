@@ -1,4 +1,4 @@
-# Item 4: formal checks and lint (`run_formal.py`, `python3 bm.py formal`, Ubuntu)
+# Item 4: formal checks and lint (`x2c formal`, `x2c formal`, Ubuntu)
 
 Before this, every check simulated chosen vectors. These checks are proofs for **all** inputs, or for all X2 behaviours
 within a bound. All the tools are already in the chip OSS CAD Suite: Yosys SAT, SymbiYosys with bitwuzla, and Verilator.
@@ -27,11 +27,11 @@ takes several minutes.
 | file | change |
 |---|---|
 | `verification/formal.py` (new) | specs, broken copies, chip-synthesis of a bare operator (reuses `chip_flow.MAKEFILE`), `strip_pads()`, SAT miter, Verilator lint with waivers for the repo's primitive declaration, SymbiYosys runner |
-| `run_formal.py` (new) | runs the parts, prints expected/got per check, writes `reports/formal/report.json`, checks the chip repo is unchanged |
+| `x2c formal` (new) | runs the parts, prints expected/got per check, writes `reports/formal/report.json`, checks the chip repo is unchanged |
 | `formal/RERAM_CIM_32x32_formal.v` (new) | unconstrained X2 for formal only (same ports and parameters as the chip primitive) |
 | `formal/x2_engine2_props.vh`, `formal/x2_engine2.sby` (new) | properties; manual `sby` entry |
 | `examples/chip_designs/x2_engine2.v` | `endmodule` → `` `ifdef FORMAL `include "x2_engine2_props.vh" `endif`` then `endmodule`. The chip flow and Icarus never define FORMAL, so the built engine is unchanged (all engine simulation tests pass) |
-| `bm.py` | `formal` command; also added to the Ubuntu `all` workflow |
+| `x2c` | `formal` command; also added to the Ubuntu `all` workflow |
 | `.gitignore` | ignores manual SymbiYosys work folders in `formal/` |
 | `tests/test_formal.py` (new) | parsing, pad stripping, hooks present everywhere; live proofs and the engine broken copy in Ubuntu |
 

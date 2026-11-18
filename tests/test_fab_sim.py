@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from x2c.agents.rtl_agent import REFERENCE_VERILOG
-from run_flow_check import main as check_main
+from x2c.commands.demo_flow_check import main as check_main
 from x2c.verification.fab_sim import make_fab_testbench, parse_sim_log, sim_vectors, tb_vector_count
 from x2c.verification.fab_wrap import make_fab_wrapper, wrapper_layout
 
@@ -181,7 +181,7 @@ def test_numpy_check_catches_a_wrong_operator_even_when_the_rtl_reference_agrees
 
 # ---------------- prep writes the simulation files ----------------
 def test_prep_also_writes_testbench_and_sim_script(tmp_path, monkeypatch):
-    from run_fab_prep import SIM_SCRIPT, main as prep_main
+    from x2c.commands.demo_prep import SIM_SCRIPT, main as prep_main
     if shutil.which("bash") is None:
         pytest.skip("bash not available")
     monkeypatch.chdir(tmp_path)

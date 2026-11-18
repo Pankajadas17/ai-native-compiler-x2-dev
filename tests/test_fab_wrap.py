@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from x2c.agents.rtl_agent import REFERENCE_VERILOG
-from run_fab_prep import FLOW_SCRIPT, main as prep_main
-from run_flow_check import main as check_main
+from x2c.commands.demo_prep import FLOW_SCRIPT, main as prep_main
+from x2c.commands.demo_flow_check import main as check_main
 from x2c.verification.fab_wrap import check_fab_wrapper, make_fab_wrapper, top_name, wrapper_layout
 import x2c.verification.rtl_check as rc
 
@@ -132,7 +132,7 @@ def test_wrong_ports_and_garbage_are_rejected():
 # ---- CLI + job folder ----
 def test_prep_refuses_unverified_or_unwrappable(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit, match="run_rtl_agent"):
+    with pytest.raises(SystemExit, match="x2c agent a2"):
         prep_main(["--op", "add8_sat"])
     monkeypatch.setitem(rc.OPS, "wide2", WIDE2)
     with pytest.raises(SystemExit, match="cannot wrap wide2"):

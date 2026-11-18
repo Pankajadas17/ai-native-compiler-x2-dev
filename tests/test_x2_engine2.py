@@ -16,8 +16,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import run_x2_engine2_check as e2  # noqa: E402
-import run_x2_engine_check as ec  # noqa: E402
+import x2c.commands.sim_engine2 as e2  # noqa: E402
+import x2c.commands.sim_engine1 as ec  # noqa: E402
 from x2c.compiler.partition import load_hardware  # noqa: E402
 
 FIX = ROOT / "tests" / "fixtures" / "x2_engine2"
@@ -79,5 +79,5 @@ def test_rtl_states_its_pins_arbiter_and_forwarding():
 
 def test_live_simulation(tmp_path):
     if not (shutil.which("iverilog") and shutil.which("vvp")):
-        pytest.skip("iverilog not on PATH (expected on Windows; run run_x2_engine2_check.py --sim in Ubuntu)")
+        pytest.skip("iverilog not on PATH (expected on Windows; run x2c sim engine2 --sim in Ubuntu)")
     assert e2.main(["--sim", "--out", str(tmp_path)]) == 0

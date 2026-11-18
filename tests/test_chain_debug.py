@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-import run_chain_debug as cli
+import x2c.commands.agent_a3 as cli
 from x2c.agents.chain_debug_agent import MockChainDebugLLM, run_chain_debug_agent
 from x2c.agents.llm_client import Action, LLMUnavailable
 from x2c.verification import chain_debug as cd
@@ -257,7 +257,7 @@ def test_cli_diagnoses_what_did_not_pass(xx, capsys):
 
 def test_cli_edges(xx, capsys, monkeypatch):
     r, _ = xx
-    with pytest.raises(SystemExit, match="run_fab_chain.py"):
+    with pytest.raises(SystemExit, match="x2c chain"):
         cli.main([])
     write_report([{"op": "relu8", "verdict": "PASS (partial: rtl not re-run)", "stages": []}])
     assert cli.main([]) == 0 and "nothing to diagnose" in capsys.readouterr().out

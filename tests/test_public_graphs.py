@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import deploy_chip as D
-import run_bundle as RB
+import x2c.commands.deploy as D
+import x2c.commands.replay as RB
 from x2c.compiler import int8_net as N
 from x2c.compiler.ir import IRGraph
 

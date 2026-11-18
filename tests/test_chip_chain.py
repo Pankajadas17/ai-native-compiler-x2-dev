@@ -1,4 +1,4 @@
-"""Flow step 5: the chain on the BM Labs chip (run_fab_chain.py --target chip, verification/chip_chain.py).
+"""Flow step 5: the chain on the BM Labs chip (x2c chain --target chip, verification/chip_chain.py).
 
 * which operators fit the chip's 36 pins, and the wrapper for each passes Yosys vs NumPy (faults are caught);
 * recorded netlist simulations (real chip flow, sandbox) are judged right: relu8 / add8_sat pass, requant fails with the
@@ -241,7 +241,7 @@ def test_no_sim_log_fails(work):
 
 # ------------------------------------------------------------------ the CLI
 def test_plan_through_run_fab_chain(capsys):
-    import run_fab_chain
+    import x2c.commands.chain as run_fab_chain
     assert run_fab_chain.main(["--op", "all", "--target", "chip", "--plan", "--runner", "native"]) == 0
     out = capsys.readouterr().out
     assert "skipping x2_acc_step" in out and "chip plan for requant_i32_i8" in out and "run_chip_step.sh flow" in out
@@ -252,6 +252,6 @@ def test_live_chain(tmp_path):
     tools = all(shutil.which(t) for t in ("yosys", "nextpnr-generic", "iverilog", "vvp", "make"))
     chipenv = Path(os.environ.get("CHIP_PY", Path.home() / "chipenv" / "bin" / "python")).is_file()
     if not (tools and chipenv) or sys.platform.startswith("win"):
-        pytest.skip("live chip chain runs in Ubuntu: python3 run_fab_chain.py --op relu8 --target chip --runner native")
-    import run_fab_chain
+        pytest.skip("live chip chain runs in Ubuntu: x2c chain --op relu8 --target chip --runner native")
+    import x2c.commands.chain as run_fab_chain
     assert run_fab_chain.main(["--op", "relu8", "--target", "chip", "--runner", "native"]) == 0

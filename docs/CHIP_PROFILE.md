@@ -7,7 +7,7 @@ the agents are switched over in later phases.
 
 ## Rules
 - The chip repo is a read-only input, like `BMsemi_Model`. Code only opens its files with `"rb"`.
-- `run_chip_profile.py` fingerprints every file in the repo (path, size, mtime) before and after
+- `x2c chip profile` fingerprints every file in the repo (path, size, mtime) before and after
   the run and fails if anything changed.
 - Text is LF-normalised before hashing, so Windows (CRLF) and Linux (LF) checkouts of the
   same commit give the same `input_digest` and the same JSON.
@@ -35,7 +35,7 @@ the agents are switched over in later phases.
 
 ## Commands
 ```powershell
-python run_chip_profile.py           # write the profile
-python run_chip_profile.py --check   # exit 1 if it is stale
+x2c chip profile           # write the profile
+x2c chip profile --check   # exit 1 if it is stale
 python -m pytest -q tests/test_chip_profile.py
 ```

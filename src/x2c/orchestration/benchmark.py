@@ -58,18 +58,18 @@ STAGE_STATUS = [
      "where": ["src/x2c/verification/rtl_check.py", "src/x2c/verification/chip_chain.py"]},
     {"id": "S07-S09", "name": "Yosys / nextpnr / FASM bitstream", "status": "partial",
      "how": ("the chip repo's own flow (synth_fabulous with repo techmaps, nextpnr-generic, FASM, 35,304-byte bitstream) "
-             "runs out of the repo via chip_flow; corrected signed-multiplier map; chain per operator: run_fab_chain.py --target chip"),
+             "runs out of the repo via chip_flow; corrected signed-multiplier map; chain per operator: x2c chain --target chip"),
      "missing": "built per operator and per X2 design, not yet for a whole BMsemi workload",
-     "where": ["src/x2c/chip/chip_flow.py", "run_chip_flow.py", "src/x2c/chip/techmap/MACC_8x8_20_map_signed.v", "run_fab_chain.py"]},
+     "where": ["src/x2c/chip/chip_flow.py", "src/x2c/commands/build.py", "src/x2c/chip/techmap/MACC_8x8_20_map_signed.v", "src/x2c/commands/chain.py"]},
     {"id": "S10", "name": "bitstream audit (V0)", "status": "implemented",
      "how": ("every bitstream the chip flow builds: structure + decoded bits == FASM-required bits against the chip's "
              "bitstream spec (chip examples and chain operators); also the FABulous demo audit"),
-     "where": ["src/x2c/chip/chip_bitstream.py", "src/x2c/verification/bitstream_audit.py", "run_chip_bitstream_audit.py"]},
+     "where": ["src/x2c/chip/chip_bitstream.py", "src/x2c/verification/bitstream_audit.py", "src/x2c/commands/audit.py"]},
     {"id": "S11", "name": "configured fabric + X2 verification", "status": "partial",
      "how": ("X2 behavioural model checked against our golden; X2 bridge and engine RTL simulated with the BM X2 model "
              "(exact vs NumPy); synthesized netlists simulated with the repo's primitive models"),
      "missing": "the configured fabric (tile RTL loaded with the bitstream) is not simulated; no timing-annotated simulation",
-     "where": ["src/x2c/chip/x2_check.py", "run_x2_engine_check.py", "src/x2c/verification/chip_chain.py"]},
+     "where": ["src/x2c/chip/x2_check.py", "src/x2c/commands/sim_engine1.py", "src/x2c/verification/chip_chain.py"]},
     {"id": "S12", "name": "silicon validation", "status": "not_implemented", "how": "future; no hardware",
      "missing": "hardware"},
 ]
@@ -121,7 +121,7 @@ def _run_compiler_v2(repo, wl, vecmat, mapping_transform, seed_base):
                      "text": (f"Baseline split: {t['x2_nodes']} matrix nodes on X2 ({t['x2_tiles']} tiles), {t['efpga_nodes']} other nodes on the eFPGA; "
                               f"every X2 layer is bracketed by non-matrix nodes, giving {t['boundary_edges']} X2<->eFPGA crossings = {t['boundary_bytes']} bytes "
                               "per inference IF activations are INT8 (assumption). eFPGA resource use per node is NOT estimated here; "
-                              "the chip flow measures it per built operator (run_fab_chain.py --target chip)."),
+                              "the chip flow measures it per built operator (x2c chain --target chip)."),
                      "layers": []})
     PLANS[wl.id] = plan
     naive_diff = []

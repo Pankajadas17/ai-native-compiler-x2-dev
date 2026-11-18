@@ -1,4 +1,4 @@
-"""A3 for the chain on the BM Labs chip (run_fab_chain.py --target chip, run_chain_debug.py --target chip).
+"""A3 for the chain on the BM Labs chip (x2c chain --target chip, x2c agent a3 --target chip).
 
 * four REAL chip-chain failures (recorded in the bm_verif sandbox by breaking one thing each: a chipenv without fasm, the Makefile's
   python3 without fasm, the repo's unsigned multiplier map, the repo's IOBUF sim model) are named correctly by the rules and the agent;
@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-import run_chain_debug as cli
-import run_fab_chain as chain
+import x2c.commands.agent_a3 as cli
+import x2c.commands.chain as chain
 from x2c.agents.chain_debug_agent import CHIP_PROMPT, PROMPT, MockChainDebugLLM, run_chain_debug_agent
 from x2c.agents.llm_client import Action
 from x2c.verification import chain_debug as cd

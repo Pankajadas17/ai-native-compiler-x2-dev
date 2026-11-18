@@ -33,7 +33,7 @@ SUBMODULES = ("ip/fabulous-tiles", "ip/sky130_bmlabs_reram")
 
 # A separate X2 model repo (when the X2 team publishes a new model): $BM_X2_REPO points at that repo or at the .sv file.
 # Every reader of INPUT_FILES["x2_behavioral"] (simulations, profile, hardware config) then uses it instead of the copy
-# inside the chip repo. Re-check after switching:  python bm.py x2-recheck  (Ubuntu).
+# inside the chip repo. Re-check after switching:  x2c recheck  (Ubuntu).
 X2_ENV_VAR = "BM_X2_REPO"
 X2_MODEL_IN_IP = "verilog/behavioral/sky130_bmlabs_reram__cim32x32.sv"     # path inside the BM Labs ReRAM IP repo
 

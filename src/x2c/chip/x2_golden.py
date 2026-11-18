@@ -4,7 +4,7 @@ Transaction level: it models WHAT the block returns (mode, column, count, last f
 for a stream of command beats, not WHEN. It is written from the behavioral model
 `ip/sky130_bmlabs_reram/verilog/behavioral/sky130_bmlabs_reram__cim32x32.sv` in the
 chip repo and is checked against it by running both on the same commands
-(run_x2_check.py).
+(x2c sim x2).
 
 What the behavioral model does (and so what this model does):
   * Each cell has a binary state (SET = 1, RESET = 0) and a 14-bit level.

@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import run_x2_bridge_check as bc  # noqa: E402
+import x2c.commands.sim_bridge as bc  # noqa: E402
 from x2c.chip.chip_repo import ChipRepo, ChipRepoError  # noqa: E402
 from x2c.compiler.partition import has_chip, load_hardware  # noqa: E402
 
@@ -36,7 +36,7 @@ def repo():
 def hw1():
     hw = load_hardware()
     if not has_chip(hw):
-        pytest.skip("hardware_config.json is the old 0.1 file: run run_hardware_config.py")
+        pytest.skip("hardware_config.json is the old 0.1 file: run x2c chip config")
     hw = copy.deepcopy(hw); hw["x2"]["cell_bits"] = 1
     return hw
 
@@ -88,5 +88,5 @@ def test_a_corrupted_log_is_caught(hw1):
 
 def test_live_simulation(tmp_path):
     if not (shutil.which("iverilog") and shutil.which("vvp")):
-        pytest.skip("iverilog not on PATH (expected on Windows; run run_x2_bridge_check.py --sim in Ubuntu)")
+        pytest.skip("iverilog not on PATH (expected on Windows; run x2c sim bridge --sim in Ubuntu)")
     assert bc.main(["--sim", "--out", str(tmp_path)]) == 0

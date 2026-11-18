@@ -6,11 +6,11 @@ and which nothing refers to. It deletes, moves and changes nothing.
 Writes inventory_report.txt (short, to read or share) and inventory.json (every file, with the reason).
 
 How "used" is decided:
-  roots   = every command (run_*.py, deploy_chip.py, check_*.py, other top-level .py with a __main__ block)
+  roots   = every command (run_*.py, x2c deploy, check_*.py, other top-level .py with a __main__ block)
             and every test (tests/test_*.py, conftest.py)
   a file is USED if a root reaches it through
      - a Python import (also imports inside functions), or
-     - its name written in a used file (e.g. "x2_engine2_tb.v", "run_fab_chain.py", "x2c.verification.tools"),
+     - its name written in a used file (e.g. "x2_engine2_tb.v", "x2c chain", "x2c.verification.tools"),
        which is how Verilog, JSON, fixtures and scripts started by subprocess are found
   tests/fixtures/<folder>/ is used when a used file names <folder>.
 Categories: used_code, used_data, generated (rebuilt by a command), docs, unused_code, unused_data,
@@ -144,7 +144,8 @@ def is_root(f, text):
         return False
     if p.startswith("tests/") and (name.startswith("test_") or name == "conftest.py"):
         return True
-    return "/" not in p or p.startswith("tools/")        # every top-level script and every tool is a command
+    return ("/" not in p or p.startswith(("tools/", "src/x2c/commands/"))
+            or p in ("src/x2c/cli.py", "src/x2c/__main__.py"))        # every top-level script and every tool is a command
 
 
 def classify(files):

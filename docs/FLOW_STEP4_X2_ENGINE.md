@@ -69,7 +69,7 @@ to (the model drives `*_m` wires, every output goes through a 1 ns delay, plus a
     assign #1 ERROR0 = err[0]; assign #1 ERROR1 = err[1];
 ```
 
-### run_chip_flow.py
+### x2c build
 EXAMPLES gains two lines:
 ```python
     "x2_engine": (EX / "x2_engine.v", "x2_engine", "ok", None),
@@ -94,10 +94,10 @@ After `(work / "rtl").mkdir(parents=True)` two lines are added, so a crashed run
     (work / "flow_report.json").write_text(json.dumps({"design": name, "top": top, "status": "started"}) + "\n")
 ```
 
-### run_x2_bridge_check.py
+### x2c sim bridge
 Same as the file you edited: OUT is `chip_build/x2_bridge_sim`; the docstring now says so too.
 
 ## New files
 examples/chip_designs/x2_engine.v, examples/chip_designs/x2_engine_4bit.v, sim/x2_engine_tb.v,
-run_x2_engine_check.py, tests/test_x2_engine.py, tests/fixtures/x2_engine/engine_{conv,dw,pw,fc}.log.
+x2c sim engine1, tests/test_x2_engine.py, tests/fixtures/x2_engine/engine_{conv,dw,pw,fc}.log.
 Full diff: docs/flow4_engine.diff.

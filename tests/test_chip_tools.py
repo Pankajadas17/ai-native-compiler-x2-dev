@@ -41,7 +41,7 @@ def test_status_from_recorded_reports(tmp_path):
     d = s["designs"]["x2_engine2"]
     assert d["status"] == "ok" and d["x2_blocks"] == 2 and d["pins"] == 35 and d["meets_project_clock"] is True
     assert d["v0_audit"].split("/")[0] == d["v0_audit"].split("/")[1]
-    assert s["designs"]["x2_engine2_4bit"] == {"status": "not run", "how": "python3 run_chip_flow.py --example x2_engine2_4bit   (Ubuntu terminal)"}
+    assert s["designs"]["x2_engine2_4bit"] == {"status": "not run", "how": "x2c build --example x2_engine2_4bit   (Ubuntu terminal)"}
     e = s["two_block_engine"]
     assert e["all_pass"] and set(e["latency_cut_percent"]) == {"conv", "dw", "pw", "fc"} and e["max_model_error_percent"] < 0.1
     L = s["layers_simulated"]
@@ -54,7 +54,7 @@ def test_nothing_run_yet(tmp_path):
     s = ct.chip_status(tmp_path)
     assert s["chain"]["status"] == "not run" and "--target chip" in s["chain"]["how"]
     assert all(v["status"] == "not run" for v in s["designs"].values())
-    assert s["two_block_engine"]["how"].startswith("python3 run_x2_engine2_check.py")
+    assert s["two_block_engine"]["how"].startswith("x2c sim engine2")
 
 
 def test_fmax_is_judged_against_the_project_clock(tmp_path):

@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from x2c.emulators.x2_adapter import x2_matmul_report
-from run_verification import run_all, run_one
+from x2c.commands.bmsemi_verify import run_all, run_one
 from x2c.verification.failure_classifier import classify_failure
 from x2c.verification.test_generator import make_cases
 

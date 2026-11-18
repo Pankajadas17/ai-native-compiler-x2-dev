@@ -1,13 +1,13 @@
-# Deploying a model on the chip: `deploy_chip.py`
+# Deploying a model on the chip: `x2c deploy`
 
 One command takes a model from its IR to a verified deployment bundle for the BM Labs chip
 (sky130-reram-fpga: 2 × X2 32×32 crossbars + FABulous eFPGA). It runs at 4-bit cells and a 14 MHz clock.
 
 ```
-python deploy_chip.py --workload mobilenetv2       # VS Code terminal
-python deploy_chip.py --workload deepgate          # real INT8 weights + requant from BMsemi_Model
-python deploy_chip.py --workload mnist
-python3 deploy_chip.py --workload mobilenetv2 --sim   # Ubuntu terminal (Icarus): every layer also on the 1-bit engine RTL
+x2c deploy --workload mobilenetv2       # VS Code terminal
+x2c deploy --workload deepgate          # real INT8 weights + requant from BMsemi_Model
+x2c deploy --workload mnist
+x2c deploy --workload mobilenetv2 --sim   # Ubuntu terminal (Icarus): every layer also on the 1-bit engine RTL
 ```
 
 ## What the agents do
