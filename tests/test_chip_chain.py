@@ -256,3 +256,25 @@ def test_live_chain(tmp_path):
         pytest.skip("live chip chain runs in Ubuntu: x2c chain --op relu8 --target chip --runner native")
     import x2c.commands.chain as run_fab_chain
     assert run_fab_chain.main(["--op", "relu8", "--target", "chip", "--runner", "native"]) == 0
+
+
+def test_preflight_finds_the_chip_repo_from_bm_chip_repo(tmp_path):
+    """The chip repo may live outside the project folder ($BM_CHIP_REPO, as in the public export's test run)."""
+    import os
+    import subprocess
+    if sys.platform.startswith("win") or not shutil.which("bash"):
+        pytest.skip("runs the preflight script with bash (Ubuntu)")
+    project, chip = tmp_path / "project", tmp_path / "chip_repo"
+    project.mkdir()
+    (chip / "user_designs").mkdir(parents=True)
+    (chip / "user_designs" / "makefile.include").write_text("# stub\n")
+    script = tmp_path / "preflight.sh"
+    script.write_text(cc.PREFLIGHT_SCRIPT, encoding="utf-8", newline="\n")
+
+    def run(extra):
+        env = {k: v for k, v in os.environ.items() if k != "BM_CHIP_REPO"}
+        env.update(extra)
+        return subprocess.run(["bash", str(script), str(project)], capture_output=True, text=True, env=env, timeout=120).stdout
+
+    assert "MISSING chip repo" in run({})                       # neither $BM_CHIP_REPO nor <project>/sky130-reram-fpga
+    assert "FOUND chip repo" in run({"BM_CHIP_REPO": str(chip)})
