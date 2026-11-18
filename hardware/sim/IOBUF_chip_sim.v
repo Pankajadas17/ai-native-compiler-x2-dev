@@ -1,4 +1,4 @@
-// SIMULATION ONLY (bm_verif): the IOBUF fabric primitive with the CHIP's enable polarity.
+// SIMULATION ONLY (x2c): the IOBUF fabric primitive with the CHIP's enable polarity.
 // The repo's sim model (ip/fabulous-tiles/primitives/IOBUF/yosys/primitives/IOBUF.v) drives the pad when EN = 0, but
 //  * the techmap (primitives/IOBUF/yosys/techmap/IOBUF_map.v) ties EN = 1 on outputs and EN = 0 on inputs, and
 //  * the tile (primitives/IOBUF/fabulous/IOBUF.v) passes EN out as EN_top -> fabric_io_oe_o (src/chip_core.sv l.54),

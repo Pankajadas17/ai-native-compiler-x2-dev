@@ -1,4 +1,4 @@
-// bm_verif flow step 3: X2 controller (host bridge) on the eFPGA.
+// x2c: X2 controller (host bridge) on the fabric.
 // The chip's fabric memory (36 x RAM_32x4 = 4608 bits) cannot hold the weights, so the command stream made by
 // compiler/x2_pack.py comes from a host through the pins, and this bridge hands it to the X2 block (RERAM_CIM_32x32,
 // the chip's own primitive) and returns its results.

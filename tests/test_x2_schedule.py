@@ -1,6 +1,6 @@
 """The X2 tile schedule (compiler/x2_schedule.py) and A1 choosing it (agents/mapping_agent.py).
 
-* the cost model's constants re-fit from the four recorded X2 engine simulations (flow step 4);
+* the cost model's constants re-fit from the four recorded X2 engine simulations (one-block engine);
 * the validator rejects every kind of illegal schedule and computes a latency checked by hand;
 * code's best schedule is never worse than any candidate, and on a graph with a 1-tile layer it is NOT today's choice;
 * A1: an LLM schedule is kept only if legal and at least as fast as code's; the final plan always passes validate_partition;

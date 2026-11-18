@@ -1,6 +1,6 @@
 """A3 for the chain on the BM Labs chip (x2c chain --target chip, x2c agent a3 --target chip).
 
-* four REAL chip-chain failures (recorded in the bm_verif sandbox by breaking one thing each: a chipenv without fasm, the Makefile's
+* four REAL chip-chain failures (recorded in a test environment by breaking one thing each: a chipenv without fasm, the Makefile's
   python3 without fasm, the repo's unsigned multiplier map, the repo's IOBUF sim model) are named correctly by the rules and the agent;
 * the causes with no real run yet are named from the exact messages the chip chain prints;
 * an LLM that lies, picks an unsupported or a demo-only cause, or rambles is overruled by code; unknown stays unknown;

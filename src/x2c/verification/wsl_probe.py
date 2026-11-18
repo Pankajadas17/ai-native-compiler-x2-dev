@@ -411,7 +411,7 @@ def verdict(summary, restarted, host=None):
                 lines.append(f"Windows was nearly out of {what} ({v} GB): Ubuntu's VM most likely stopped at once for that reason. {MEMORY_FIX}, then run the probe again.")
         return lines
     if s["no_demo"]:
-        return ["The demo project was not found in Ubuntu (~/work/demo/Test). Set it up as in docs/REAL_FABULOUS_FLOW.md."]
+        return ["The demo project was not found in Ubuntu (~/work/demo/Test). Set it up as in docs/chip.md."]
     lines = []
     r, a, b, c = (s["phases"].get(p) for p in "RABC")
     mem = ""

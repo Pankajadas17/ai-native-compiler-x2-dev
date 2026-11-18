@@ -1,5 +1,5 @@
 """
-X2 adapter - the ONLY file in bm_verif that talks to the BMsemi X2 simulator.
+X2 adapter - the ONLY file in x2c that talks to the BMsemi X2 simulator.
 
 It calls the ORIGINAL simulator inside the (read-only) BMsemi_Model clone.
 There is deliberately NO fallback: if the real simulator cannot be imported,
@@ -13,7 +13,7 @@ try:
     from BMsemi_Model.bm_models.core.pe import simulate
 except ModuleNotFoundError as e:  # no silent fallback on purpose
     raise ModuleNotFoundError(
-        "Cannot import the real BMsemi simulator. Run this from the bm_verif folder "
+        "Cannot import the real BMsemi simulator. Run this from the project folder "
         "and make sure the BMsemi_Model folder is inside it (see README)."
     ) from e
 

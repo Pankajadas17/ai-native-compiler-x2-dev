@@ -1,4 +1,4 @@
-// bm_verif flow step 2: eFPGA recombiner for X2 results.
+// x2c: fabric recombiner for X2 results.
 // Rebuilds one layer output from X2 column counts: acc += (neg ? -1 : +1) * (count << shift), one step per clock.
 // shift = input-slice scale + weight-digit scale (4-bit cells: 0, 4, 8, 12); neg = negative weight bank.
 // The 32-bit result is read one byte at a time (sel), so the whole design needs 32 of the chip's 36 I/O pins.

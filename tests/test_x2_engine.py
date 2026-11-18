@@ -1,4 +1,4 @@
-"""Flow step 4: the X2 engine (bridge + on-fabric recombination).
+"""One-block X2 engine (bridge + on-fabric recombination).
 
 * the fabric column rule (accumulator = col / CPW, sign and digit from col % CPW) holds for every placement;
 * the engine's rule rebuilds NumPy exactly for 4-bit AND 1-bit cells (Python model of the RTL rule);

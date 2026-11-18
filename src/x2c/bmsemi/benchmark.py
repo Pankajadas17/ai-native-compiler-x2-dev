@@ -52,10 +52,12 @@ STAGE_STATUS = [
      "missing": "Verilog is not generated from a BMsemi workload's IR; operators are a fixed list",
      "where": ["src/x2c/agents/rtl_agent.py", "hardware/designs/x2_engine.v"]},
     {"id": "S06", "name": "lint / assertions / equivalence", "status": "partial",
-     "how": ("Yosys parse + check, every operator evaluated against NumPy on all/sampled vectors; chip wrappers checked "
-             "the same way; synthesized netlists simulated against NumPy"),
-     "missing": "no formal equivalence, no assertions, no Verilator lint",
-     "where": ["src/x2c/verification/rtl_check.py", "src/x2c/verification/chip_chain.py"]},
+     "how": ("Yosys parse + check and NumPy evaluation of every operator; SAT proofs that each operator equals an "
+             "independent spec and that its chip netlist equals its RTL; SymbiYosys bounded check of the two-block "
+             "engine (P1-P3); Verilator lint"),
+     "missing": "the engine properties are bounded (10 clocks), not unbounded; the other X2 designs have no assertions",
+     "where": ["src/x2c/verification/rtl_check.py", "src/x2c/verification/chip_chain.py", "src/x2c/verification/formal.py",
+               "hardware/formal/x2_engine2_props.vh"]},
     {"id": "S07-S09", "name": "Yosys / nextpnr / FASM bitstream", "status": "partial",
      "how": ("the chip repo's own flow (synth_fabulous with repo techmaps, nextpnr-generic, FASM, 35,304-byte bitstream) "
              "runs out of the repo via chip_flow; corrected signed-multiplier map; chain per operator: x2c chain --target chip"),

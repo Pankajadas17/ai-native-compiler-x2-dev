@@ -1,4 +1,4 @@
-"""Flow step 5: the chain on the BM Labs chip (x2c chain --target chip, verification/chip_chain.py).
+"""The operator chain on the BM Labs chip (x2c chain --target chip, verification/chip_chain.py).
 
 * which operators fit the chip's 36 pins, and the wrapper for each passes Yosys vs NumPy (faults are caught);
 * recorded netlist simulations (real chip flow, sandbox) are judged right: relu8 / add8_sat pass, requant fails with the

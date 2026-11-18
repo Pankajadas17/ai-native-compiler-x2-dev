@@ -1,4 +1,4 @@
-// bm_verif flow step 4: X2 engine = host bridge (step 3) + recombiner (step 2) in one fabric design.
+// x2c: one-block X2 engine = host bridge + recombiner in one fabric design.
 // Same arithmetic as the x2_acc_step operator (acc +/- count << shift), split over two pipeline stages.
 // The host streams the packed command stream (compiler/x2_pack.py); X2 COMPUTE results never leave the chip: each
 // column count is added straight into an on-fabric 32-bit accumulator. The host reads finished partial outputs.
@@ -9,7 +9,7 @@
 //   shift = (slot % (CPW/2)) * CELL_BITS + slice * SPLIT   (SPLIT = input slice bits: 4 for 4-bit cells, 8 for 1-bit)
 // Row folds (a layer with more than 32 inputs per output) span several tiles; the host adds those partial outputs.
 //
-// Host pins (33 of 36): clk, rst, cmd_data[11:0], cmd_hi, cmd_strobe, cmd_ready (as the step-3 bridge),
+// Host pins (33 of 36): clk, rst, cmd_data[11:0], cmd_hi, cmd_strobe, cmd_ready (as in the host bridge),
 //   slice (input slice of the next COMPUTE pass), acc_clear (zero all accumulators), idle (no command pending and no
 //   result in flight: safe to read), acc_sel[2:0] + byte_sel[1:0] -> acc_byte[7:0].
 // SET/RESET readbacks from the X2 are consumed and ignored; only COMPUTE results (mode 2) are accumulated.

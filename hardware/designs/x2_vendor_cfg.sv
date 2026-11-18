@@ -3,7 +3,7 @@
 
 `default_nettype none
 
-// bm_verif example: the chip repo's reram_cim_32x32 example design, with the X2 parameters set to the
+// x2c example: the chip repo's reram_cim_32x32 example design, with the X2 parameters set to the
 // values the BM Labs X2 testbench uses (instead of all zero), so the parameter bits are non-trivial.
 
 module x2_vendor_cfg (

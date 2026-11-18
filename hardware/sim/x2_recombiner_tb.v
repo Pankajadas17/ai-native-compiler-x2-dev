@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-// bm_verif testbench for hardware/designs/x2_recombiner.v.
+// x2c testbench for hardware/designs/x2_recombiner.v.
 // Stimulus file (+STIM=): "C" = clear, "S <count> <shift> <neg>" = one step, "R" = read the 32-bit result
 // one byte at a time through sel/acc_byte (as the chip pins would) and log it.  Log (+LOG=): "ACC <signed>", "DONE <n>".
 module x2_recombiner_tb;

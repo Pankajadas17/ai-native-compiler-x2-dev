@@ -1,12 +1,12 @@
-"""Flow step 3 check: the X2 controller (host bridge) on the eFPGA.
+"""Host bridge check: the X2 controller (host bridge) on the eFPGA.
 
 A host drives hardware/designs/x2_bridge.v through its 30 pins only; the bridge feeds the chip's X2 primitive,
 simulated by hardware/sim/RERAM_CIM_32x32_sim.v = the BM Labs X2 behavioral model wired exactly as src/fabric_wrapper.sv does.
-The command streams are flow step 1's packed layers (1-bit cells: the only cells the chip's X2 commands can program).
+The command streams are the packing check's layers (1-bit cells: the only cells the chip's X2 commands can program).
 
 Ubuntu terminal:   x2c sim bridge --sim
 Any terminal:      x2c sim bridge          (re-checks logs already in chip_build/x2_bridge/)
-Per layer it checks: (1) every result equals the X2 golden model, (2) the results are identical to flow step 1's
+Per layer it checks: (1) every result equals the X2 golden model, (2) the results are identical to the packing check's
 direct-to-X2 run, (3) the rebuilt layer output equals NumPy. Writes only to chip_build/x2_bridge_sim/.
 """
 from x2c import paths
@@ -39,7 +39,7 @@ PARAMS = ("TARGET_SET1", "TARGET_SET2", "TARGET_RESET1", "TARGET_RESET2", "NO_OF
 
 def layer_cases(hw1):
     for i, k in enumerate(pc.LAYERS):
-        a, W, X = pc.make_data(k, 2, 2026 + i)                 # the same data as flow step 1's recorded runs
+        a, W, X = pc.make_data(k, 2, 2026 + i)                 # the same data as the packing check's recorded runs
         pkg = xp.pack_layer(k, a, W, hw1)
         beats, plan = pc.stream_for_sim(pkg, X)
         sc = Scenario(f"bridge_{k}", "packed layer through the bridge", X2Config(tdc_time_out=pkg.required_tdc_time_out), beats)

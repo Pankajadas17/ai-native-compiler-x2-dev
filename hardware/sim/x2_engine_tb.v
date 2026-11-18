@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-// bm_verif testbench: a host driving hardware/designs/x2_engine.v through its pins only.
+// x2c testbench: a host driving hardware/designs/x2_engine.v through its pins only.
 // Script (+SCRIPT=): "CFG ..." (ignored; X2 settings come from -P), "B mode row col pwm last all" (send a command),
 // "C" (clear accumulators), "P s" (input slice of the next pass), "W" (wait until idle for 8 clocks),
 // "A n" (read accumulators 0..n-1, one byte at a time).  Log (+LOG=): "ACC <index> <signed>", "DONE <commands> <reads> <cycles>".

@@ -18,7 +18,7 @@ from x2c.verification.fab_wrap import check_fab_wrapper, make_fab_wrapper, top_n
 from x2c.verification.rtl_check import OPS
 
 FLOW_SCRIPT = """#!/usr/bin/env bash
-# Runs ONE wrapped operator through the real FABulous flow (Ubuntu/WSL). Uses the demo project from docs/REAL_FABULOUS_FLOW.md.
+# Runs ONE wrapped operator through the real FABulous flow (Ubuntu/WSL). Uses the demo project from docs/chip.md.
 #   bash run_fab_flow.sh <op> [clock target in MHz]       (run from anywhere; results are copied back next to this script)
 # Without a clock target nextpnr uses its default (12 MHz) and stops with an error when a design is slower than that.
 # Three steps, because FABulous 2.2.0 does NOT connect the pins of a custom design: it leaves .io_in() .io_out() .io_oeb() empty and

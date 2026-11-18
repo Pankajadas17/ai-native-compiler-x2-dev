@@ -1,4 +1,4 @@
-// bm_verif flow step 4: the X2 engine configured for 4-bit cells (8 accumulators, two 4-bit input slices).
+// x2c: the one-block X2 engine configured for 4-bit cells (8 accumulators, two 4-bit input slices).
 // Built with x2_engine.v. Only its size and timing on the chip are checked: the chip's X2 commands can program
 // 1-bit cells only, so 4-bit cells cannot be simulated on the chip's X2 model.
 module x2_engine_4bit (

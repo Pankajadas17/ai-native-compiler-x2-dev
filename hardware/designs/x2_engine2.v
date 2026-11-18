@@ -1,4 +1,4 @@
-// bm_verif: TWO-BLOCK X2 engine. The flow-step-4 engine (x2_engine.v) on both RERAM_CIM_32x32 blocks of the chip, so one
+// x2c: TWO-BLOCK X2 engine. The one-block engine (x2_engine.v) on both RERAM_CIM_32x32 blocks of the chip, so one
 // block can be programmed while the other computes (the schedules compiler/x2_schedule.py found faster).
 //
 // Host pins (35 of 36): clk, rst, cmd_data[11:0], cmd_hi, cmd_strobe, cmd_ready[1:0], acc_clear, idle[1:0],

@@ -1,4 +1,4 @@
-"""Flow step 2 check: X2 counts -> eFPGA recombiner RTL -> layer outputs, compared with NumPy.
+"""Recombiner check: X2 counts -> eFPGA recombiner RTL -> layer outputs, compared with NumPy.
 
 Any terminal (Python model of the recombiner steps only):
     x2c sim recombine
@@ -7,7 +7,7 @@ Ubuntu terminal (also simulates hardware/designs/x2_recombiner.v in Icarus):
 
 Counts come from two sources:
   * 4-bit cells: MultiLevelX2 (the 4-bit decision model) running the packed command stream
-  * 1-bit cells: the BM Labs X2 behavioral model's own results (Icarus logs recorded in flow step 1,
+  * 1-bit cells: the BM Labs X2 behavioral model's own results (Icarus logs recorded by the packing check,
     tests/fixtures/x2_pack/), so this links the chip's X2 model to the recombiner RTL
 Writes only to chip_build/x2_recombine/.
 """

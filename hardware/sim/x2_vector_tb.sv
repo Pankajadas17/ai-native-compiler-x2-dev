@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 //------------------------------------------------------------------------------
-// bm_verif vector testbench for the BM Labs X2 behavioral model
+// x2c vector testbench for the BM Labs X2 behavioral model
 // (sky130_bmlabs_reram__cim32x32, read from the chip repo, never modified).
 //
 // Reads a vector file:

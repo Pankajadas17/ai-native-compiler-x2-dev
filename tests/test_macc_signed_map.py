@@ -89,11 +89,11 @@ def test_map_text():
 
 # ---------------------------------------------------------------- the override
 def test_override_is_in_the_generated_makefile():
-    mk = cf.MAKEFILE.format(name="d", top="d", rtl="rtl/d.v", multiplier_map="/x/bm_verif/chip/techmap/MACC_8x8_20_map_signed.v",
+    mk = cf.MAKEFILE.format(name="d", top="d", rtl="rtl/d.v", multiplier_map="/x/project/src/x2c/chip/techmap/MACC_8x8_20_map_signed.v",
                             multiplier_args="8 8 2 2 12")
     lines = mk.splitlines()
     fixed = lines.index("MULTIPLIER_MAP_PATH := $(call fix,$(MULTIPLIER_MAP_PATH))")
-    ours = lines.index("MULTIPLIER_MAP_PATH := -multiplier-map /x/bm_verif/chip/techmap/MACC_8x8_20_map_signed.v 8 8 2 2 12")
+    ours = lines.index("MULTIPLIER_MAP_PATH := -multiplier-map /x/project/src/x2c/chip/techmap/MACC_8x8_20_map_signed.v 8 8 2 2 12")
     assert ours > fixed > lines.index("include $(UD)/makefile.include")       # the later assignment wins
 
 

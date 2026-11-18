@@ -1,4 +1,4 @@
-// FORMAL ONLY (bm_verif): properties of x2_engine2, included inside the module when FORMAL is defined (SymbiYosys).
+// FORMAL ONLY (x2c): properties of x2_engine2, included inside the module when FORMAL is defined (SymbiYosys).
 // The chip flow and every simulation leave FORMAL undefined, so the engine they build is unchanged.
 // Host contract (assumed): start in reset; clear a bank only while that bank is idle (the host waits for idle[b]).
 // Proved (bounded, see hardware/formal/x2_engine2.sby):

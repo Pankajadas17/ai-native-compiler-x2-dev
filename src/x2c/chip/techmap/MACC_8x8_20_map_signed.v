@@ -1,4 +1,4 @@
-// bm_verif: corrected copy of fabulous-tiles primitives/MACC_8x8_20/yosys/techmap/MACC_8x8_20_map.v
+// x2c: corrected copy of fabulous-tiles primitives/MACC_8x8_20/yosys/techmap/MACC_8x8_20_map.v
 // (mole99/fabulous-tiles @ 0651993f, 2026-11-10). Neither chip repo is edited: chip/chip_flow.py passes this file to the
 // repo Makefile as  make MULTIPLIER_MAP_PATH="-multiplier-map <this file> 8 8 2 2 12"  (a command-line make variable
 // overrides the value in user_designs/makefile.include l.26).

@@ -1,5 +1,5 @@
 """
-Chip chain (flow step 5): one A2-verified operator through every stage on the BM Labs chip (sky130-reram-fpga), one verdict.
+Chip chain: one A2-verified operator through every stage on the BM Labs chip (sky130-reram-fpga), one verdict.
 
     rtl    A2's Verilog re-checked in Yosys against NumPy (the same stage as the demo chain)
     prep   the core is wrapped for the chip's pins (36 IOBUF sites, one is clk); the wrapper is checked in Yosys vs NumPy
@@ -80,7 +80,7 @@ echo "PREFLIGHT DONE"
 """
 
 STEP_SCRIPT = r"""#!/usr/bin/env bash
-# One chip-chain stage in Ubuntu: flow or sim. Written by x2c chain --target chip; reads/writes only bm_verif.
+# One chip-chain stage in Ubuntu: flow or sim. Written by x2c chain --target chip; reads/writes only the project folder.
 CAD="${{CHIP_CAD:-$HOME/tools/chip/oss-cad-suite}}"
 PY="${{CHIP_PY:-$(command -v python3)}}"
 export PATH="$(dirname "$PY"):$CAD/bin:$PATH" PYTHONDONTWRITEBYTECODE=1     # the project's Python first: the Makefile's python3 needs fasm
@@ -117,7 +117,7 @@ def chip_layout(op, pins=None):
         name = next(iter(s["inputs"]))
         return {"mode": "two_step", "pins": 1 + HALF + 1 + ow, "in_name": name, "in_width": in_bits, "half": HALF,
                 "out_name": on, "out_width": ow}
-    why = " (it runs inside hardware/designs/x2_engine.v, flow step 4)" if op == "x2_acc_step" else ""
+    why = " (it runs inside the X2 engine, hardware/designs/x2_engine.v)" if op == "x2_acc_step" else ""
     raise ValueError(f"{op} needs 1 clk + {in_bits} input + {ow} result pins = {1 + in_bits + ow}; the chip has {pins}{why}")
 
 
@@ -149,7 +149,7 @@ def make_chip_wrapper(op, core_verilog):
         regs = "\n".join(f"    reg  [{w - 1}:0] {n}_r;" for n, w in ins.items())
         loads = "\n".join(f"        {n}_r <= {n};" for n in ins)
         text = f"""`default_nettype none
-// bm_verif chip wrapper (direct): every operand has its own pins. Operands and result are registered on clk, so the core
+// x2c chip wrapper (direct): every operand has its own pins. Operands and result are registered on clk, so the core
 // sits between two registers and nextpnr times it (pin-to-register paths have no delay model). Result: 2 ticks after the operands.
 module {top} (
     input  wire clk,
@@ -181,7 +181,7 @@ endmodule
         h, w, n = lay["half"], lay["in_width"], lay["in_name"]
         hw = w - h
         text = f"""`default_nettype none
-// bm_verif chip wrapper (two-step load, ASSUMED protocol, ours): sel=0 stores d as the low {h} bits of {n},
+// x2c chip wrapper (two-step load, ASSUMED protocol, ours): sel=0 stores d as the low {h} bits of {n},
 // sel=1 stores d[{hw - 1}:0] as the high {hw} bits; the result of the stored value is on {on} after the next tick.
 module {top} (
     input  wire clk,
@@ -338,7 +338,7 @@ def netlist_tb(op):
             @(negedge clk) ;
             @(negedge clk) $fdisplay(f, "VEC %0d %b", i, {on});"""
     return f"""`timescale 1ns/1ps
-// bm_verif chip chain: drives the synthesized netlist of {top} through its pins only (generated, do not edit).
+// x2c chip chain: drives the synthesized netlist of {top} through its pins only (generated, do not edit).
 module chip_chain_tb;
     reg clk = 0;
     always #41.667 clk = ~clk;                 // 12 MHz, the repo's nextpnr target (timing is NOT simulated: zero-delay cells)

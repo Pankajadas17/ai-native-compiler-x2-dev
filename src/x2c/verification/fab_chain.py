@@ -52,7 +52,7 @@ echo "PREFLIGHT DONE"
 
 # ---------------------------------------------------------------- paths and commands
 def to_wsl_path(path):
-    """'E:\\vm\\KLOK\\bm_verif' -> '/mnt/e/vm/KLOK/bm_verif'. A path that is already POSIX is returned unchanged."""
+    """'E:\\work\\ai-native-compiler-x2' -> '/mnt/e/work/ai-native-compiler-x2'. A path that is already POSIX is returned unchanged."""
     p = str(path)
     m = re.match(r"^([A-Za-z]):(?:[\\/](.*))?$", p)
     if m:
@@ -69,7 +69,7 @@ def script_path(runner, abs_path):
     """Path of a script as the chosen runner will see it. For wsl the path is converted and must contain no spaces or shell characters."""
     p = to_wsl_path(abs_path) if runner == "wsl" else Path(abs_path).as_posix()
     if runner == "wsl" and not _WSL_SAFE.match(p):
-        raise ValueError(f"'{p}' has spaces or special characters that wsl.exe may split; move the project to a plain path such as E:\\vm\\KLOK\\bm_verif")
+        raise ValueError(f"'{p}' has spaces or special characters that wsl.exe may split; move the project to a plain path such as E:\\work\\ai-native-compiler-x2")
     return p
 
 
@@ -176,7 +176,7 @@ def explain_preflight(run, info, runner, distro):
         first = " ".join((run["output"] or "").split())[:200]
         return (f"Ubuntu did not answer the tool check ({first or 'no output'}). Check the distro name with: wsl -l -v "
                 f"(now using '{distro}'; change it with --distro)")
-    return ("Ubuntu is missing: " + ", ".join(info["missing"]) + ". Set up as in docs/REAL_FABULOUS_FLOW.md, then run again")
+    return ("Ubuntu is missing: " + ", ".join(info["missing"]) + ". Set up as in docs/chip.md, then run again")
 
 
 # ---------------------------------------------------------------- stale results

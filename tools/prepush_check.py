@@ -2,7 +2,7 @@
 prepush_check.py: run before every push. It reads what git WOULD commit and refuses when something must not go to
 GitHub. It changes nothing in the folder except, with --pin, specifications/external_repos.json.
 
-    git init                                 # once (VS Code terminal, inside bm_verif)
+    git init                                 # once (inside the project folder)
     python tools/prepush_check.py --pin      # records which commits of the two cloned repos this work was tested on
     python tools/prepush_check.py            # before every push: must end with "PRE-PUSH CHECK PASSED"
 
@@ -142,7 +142,7 @@ def main(argv=None):
     try:
         git("rev-parse", "--is-inside-work-tree")
     except (RuntimeError, FileNotFoundError):
-        print("not a git repository yet (or git is not installed): run  git init  inside bm_verif first")
+        print("not a git repository yet (or git is not installed): run  git init  inside the project folder first")
         return 1
     if a.pin:
         pin()

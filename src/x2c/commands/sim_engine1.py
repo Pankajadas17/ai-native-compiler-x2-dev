@@ -1,7 +1,7 @@
-"""Flow step 4 check: the X2 engine (bridge + on-fabric recombination) end to end.
+"""One-block engine check: the X2 engine (bridge + on-fabric recombination) end to end.
 
 A host drives hardware/designs/x2_engine.v through its pins only: it streams the packed command stream
-(flow step 1), sets the input slice of each COMPUTE pass, reads the finished partial outputs from the on-fabric
+(the packing), sets the input slice of each COMPUTE pass, reads the finished partial outputs from the on-fabric
 accumulators, and adds row folds. The X2 block is the BM Labs behavioral model wired like the chip
 (hardware/sim/RERAM_CIM_32x32_sim.v). 1-bit cells only: the chip's commands cannot program 4-bit cells.
 

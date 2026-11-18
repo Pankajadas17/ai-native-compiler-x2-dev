@@ -1,8 +1,8 @@
-"""Flow step 3: the X2 controller (host bridge) on the eFPGA.
+"""The X2 controller (host bridge) on the eFPGA.
 
 * the bridge connects every port of the chip's RERAM_CIM_32x32 primitive;
 * the simulation stand-in connects the BM Labs macro exactly like the chip's src/fabric_wrapper.sv;
-* bundled Icarus logs (host -> bridge pins -> X2 model) equal the X2 golden model, flow step 1's direct run, and NumPy.
+* bundled Icarus logs (host -> bridge pins -> X2 model) equal the X2 golden model, the direct X2 run, and NumPy.
 """
 import copy
 import re

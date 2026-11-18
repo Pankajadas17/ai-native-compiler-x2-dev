@@ -6,7 +6,7 @@ print("Python:", sys.version.split()[0])
 if (root / "bm_models").exists():
     print("PROBLEM: a local 'bm_models' folder exists next to this file. Rename/delete it."); sys.exit(1)
 if not (root / "BMsemi_Model" / "bm_models" / "core" / "pe.py").exists():
-    print("PROBLEM: BMsemi_Model folder not found inside bm_verif. Clone it (see README)."); sys.exit(1)
+    print("PROBLEM: BMsemi_Model folder not found inside the project folder. Clone it (see README)."); sys.exit(1)
 import numpy as np
 from x2c.bmsemi.x2_adapter import x2_matmul_report
 import BMsemi_Model.bm_models.core.pe as pe

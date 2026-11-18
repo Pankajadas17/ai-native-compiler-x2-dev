@@ -1,4 +1,4 @@
-// FORMAL ONLY (bm_verif): an UNCONSTRAINED stand-in for the chip's X2 block (RERAM_CIM_32x32), for SymbiYosys.
+// FORMAL ONLY (x2c): an UNCONSTRAINED stand-in for the chip's X2 block (RERAM_CIM_32x32), for SymbiYosys.
 // Instead of modelling what the X2 computes, it lets the solver choose every output in every clock, constrained only by
 // the handshake rules the engine relies on (the BM behavioral model keeps them):
 //   * no result while in reset;

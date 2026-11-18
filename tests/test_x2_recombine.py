@@ -1,4 +1,4 @@
-"""Flow step 2: the eFPGA recombiner (x2_acc_step operator + x2_recombiner design).
+"""The fabric recombiner (x2_acc_step operator + x2_recombiner design).
 
 * the operator passes rtl_check (Yosys eval vs NumPy) like the other A2 operators (also via test_rtl_agent.py);
 * rtl_check now reads Yosys' decimal result form (needed for 32-bit outputs);

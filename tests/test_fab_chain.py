@@ -20,7 +20,7 @@ PASS_LINE = "FAB_SIM RESULT: PASS vectors=500 numpy_mismatches=0 rtl_mismatches=
 
 # ------------------------------------------------------------ paths and commands
 def test_windows_path_becomes_a_mnt_path():
-    assert fc.to_wsl_path(r"E:\vm\KLOK\bm_verif") == "/mnt/e/vm/KLOK/bm_verif"
+    assert fc.to_wsl_path(r"E:\work\ai-native-compiler-x2") == "/mnt/e/work/ai-native-compiler-x2"
     assert fc.to_wsl_path("e:/vm/x/a.sh") == "/mnt/e/vm/x/a.sh"
     assert fc.to_wsl_path("E:\\") == "/mnt/e/"
     assert fc.to_wsl_path("/home/u/x") == "/home/u/x"
@@ -29,10 +29,10 @@ def test_windows_path_becomes_a_mnt_path():
 
 
 def test_wsl_refuses_paths_it_could_split():
-    assert fc.script_path("wsl", r"E:\vm\KLOK\bm_verif\reports\fab_jobs\add8_sat\run_fab_flow.sh") == \
-        "/mnt/e/vm/KLOK/bm_verif/reports/fab_jobs/add8_sat/run_fab_flow.sh"
+    assert fc.script_path("wsl", r"E:\work\ai-native-compiler-x2\reports\fab_jobs\add8_sat\run_fab_flow.sh") == \
+        "/mnt/e/work/ai-native-compiler-x2/reports/fab_jobs/add8_sat/run_fab_flow.sh"
     with pytest.raises(ValueError, match="spaces"):
-        fc.script_path("wsl", r"E:\my projects\bm_verif\run.sh")
+        fc.script_path("wsl", r"E:\my projects\ai-native-compiler-x2\run.sh")
     assert fc.script_path("native", "/home/u/my projects/run.sh") == "/home/u/my projects/run.sh"     # native uses an argument list: no splitting
 
 
@@ -42,7 +42,7 @@ def test_runner_choice():
 
 
 def test_commands_have_the_exact_shape_that_worked_by_hand():
-    s = "/mnt/e/vm/KLOK/bm_verif/reports/fab_jobs/add8_sat/run_fab_flow.sh"
+    s = "/mnt/e/work/ai-native-compiler-x2/reports/fab_jobs/add8_sat/run_fab_flow.sh"
     assert fc.build_command("wsl", s, ["add8_sat"], "Ubuntu") == ["wsl", "-d", "Ubuntu", "--", "bash", s, "add8_sat"]
     assert fc.build_command("native", s, ["add8_sat"]) == ["bash", s, "add8_sat"]
     with pytest.raises(ValueError):

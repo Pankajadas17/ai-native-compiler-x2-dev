@@ -50,7 +50,7 @@ FACTS = {
         "used_by": ["specifications/hardware_config.json x2.blocks"], "replace_when": "the fabric changes"},
     "cell_compute_4bit": {
         "value": None, "status": "missing", "unit": "how a 4-bit cell contributes to a column count",
-        "source": ("not modelled by the chip repo (its X2 counts a binary cell as on/off). bm_verif assumes count = sum of "
+        "source": ("not modelled by the chip repo (its X2 counts a binary cell as on/off). x2c assumes count = sum of "
                    "pwm * level, which is what compiler/x2_pack's 4-bit packing relies on; it cannot be checked in simulation"),
         "used_by": ["compiler/x2_pack (4-bit packing)", "hardware/designs/x2_engine*_4bit.v"],
         "replace_when": "the team gives the 4-bit cell transfer function or a 4-bit X2 model"},

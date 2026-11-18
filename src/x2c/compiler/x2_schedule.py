@@ -9,7 +9,7 @@ order in which the two blocks are programmed and used decides the latency:
   * ping-pong: no resident layer; while one block computes, the other is already programming the next tile;
   * anything in between that the validator accepts.
 
-Cost model, CALIBRATED on the four X2 engine simulations of flow step 4 (BM behavioral X2, 1-bit cells):
+Cost model, CALIBRATED on the four one-block X2 engine simulations (BM behavioral X2, 1-bit cells):
     cycles = PROGRAM_CMD * program commands + MVM * MVMs + BEAT * input beats      (max error 1.6 cycles over 4 runs)
   * program: every weight cell of a tile programmed once (SET or RESET): an UPPER bound (the real count depends on the
     values; the calibration runs used 21-29 % of it);

@@ -1,4 +1,4 @@
-// SIMULATION ONLY (bm_verif): stand-in for the chip's RERAM_CIM_32x32 fabric primitive.
+// SIMULATION ONLY (x2c): stand-in for the chip's RERAM_CIM_32x32 fabric primitive.
 // Connects the primitive's ports to the BM Labs X2 behavioral model exactly as the chip does in
 // sky130-reram-fpga src/fabric_wrapper.sv (fabric EXT_* pins l.259-312, macro instance l.566-624):
 // MODE0/1 -> i_mode, ROW_INDEX0..4 -> i_row_index, ..., RESULT_DATA0..20 <- o_result_data,

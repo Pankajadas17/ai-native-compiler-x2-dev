@@ -1,6 +1,6 @@
 """
 Two-block X2 engine (hardware/designs/x2_engine2.v): does using both X2 blocks really cut the latency the schedule
-predicts? Each layer of flow step 4 runs twice on the SAME design, with one command queue per block driven at once:
+predicts? Each layer of the one-block engine check runs twice on the SAME design, with one command queue per block driven at once:
   single:     every tile on block 0 (block 1 idle)                  -- what the one-block engine can do
   alternate:  tile i on block i % 2, so one block programs while the other computes
 Both runs must reproduce every accumulator (the engine rule) and NumPy exactly. The cycles are MEASURED in the BM behavioral
