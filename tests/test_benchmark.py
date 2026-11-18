@@ -6,9 +6,9 @@ import pytest
 from x2c.agents.debug_agent import run_debug_agent
 from x2c.agents.llm_client import Action, MockDebugLLM
 from x2c.agents.verification_agent import run_agent
-from x2c.emulators.x2_adapter import x2_vecmat
+from x2c.bmsemi.x2_adapter import x2_vecmat
 from x2c.inputs.bmsemi_source import ReadOnlyRepo
-from x2c.orchestration.benchmark import STAGE_STATUS, run_benchmark
+from x2c.bmsemi.benchmark import STAGE_STATUS, run_benchmark
 from x2c.verification import debug_tools, tools
 from tests import faults
 
@@ -98,7 +98,7 @@ def test_wrong_mapping_is_detected_as_a_dropped_fold():
 
 
 def test_compiler_tile_mismatch_would_be_reported(monkeypatch, tmp_path):
-    import x2c.orchestration.benchmark as b
+    import x2c.bmsemi.benchmark as b
     monkeypatch.setattr(b, "reproduce_compiler_tiles", lambda L, rows=64: 99)
     rep = b.run_benchmark(workload_ids=[CV2], report_path=str(tmp_path / "r.json"))
     bad = [r for r in rep["results"] if r["stage"] == "S04" and not r["passed"]]

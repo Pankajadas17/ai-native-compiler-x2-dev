@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from x2c.verification import tools
-from x2c.verification.test_generator import make_cases
+from x2c.verification.matmul_check import make_cases
 
 MAX_RESULT_CHARS = 6000
 LOG_PATH = "reports/agent_log.jsonl"

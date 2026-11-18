@@ -20,9 +20,9 @@ from x2c import paths
 
 import numpy as np
 
-from x2c.emulators.platform_ops import map_layer
-from x2c.emulators.x2_adapter import x2_vecmat
-from x2c.verification.comparator import compare
+from x2c.bmsemi.platform_ops import map_layer
+from x2c.bmsemi.x2_adapter import x2_vecmat
+from x2c.verification.matmul_check import compare
 from x2c.verification.workloads import conv_golden, conv_on_x2_tiled
 
 ROOT = paths.ROOT / "BMsemi_Model"

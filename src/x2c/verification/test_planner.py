@@ -107,7 +107,7 @@ def coverage_of(pairs):
 
 
 def fixed_suite_pairs():
-    from x2c.verification.test_generator import make_cases
+    from x2c.verification.matmul_check import make_cases
     return [(A, B) for _, A, B in make_cases()]
 
 

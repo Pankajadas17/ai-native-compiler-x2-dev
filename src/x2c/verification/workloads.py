@@ -11,9 +11,9 @@ New here: the executor, the independent golden convolution and the pass-count cr
 """
 import numpy as np
 
-from x2c.emulators.platform_ops import map_layer
-from x2c.emulators.x2_adapter import x2_vecmat
-from x2c.verification.comparator import compare
+from x2c.bmsemi.platform_ops import map_layer
+from x2c.bmsemi.x2_adapter import x2_vecmat
+from x2c.verification.matmul_check import compare
 
 MAX_PASSES = 3000   # keep every workload quick
 _ACTIVE = {"mapping_transform": None}

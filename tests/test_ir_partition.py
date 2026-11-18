@@ -133,7 +133,7 @@ def test_a_different_but_legal_justification_text_is_still_accepted(ir, hw):
 
 # ---------------------------------------------------------------- benchmark integration
 def test_benchmark_reports_ir_and_partition_stages(tmp_path):
-    from x2c.orchestration.benchmark import run_benchmark
+    from x2c.bmsemi.benchmark import run_benchmark
     rep = run_benchmark(workload_ids=["bm_compiler_v2_tiny_mobilenetv2"], report_path=str(tmp_path / "r.json"))
     by = {x["test"].split("/")[-1]: x for x in rep["results"]}
     assert by["ir"]["stage"] == "S03" and by["ir"]["passed"] and by["ir"]["details"]["nodes"] == 51
@@ -145,7 +145,7 @@ def test_a_corrupted_graph_fails_the_ir_and_graph_stages(tmp_path):
     import shutil
     from x2c.inputs.catalog import COMPILER_V2
     from x2c.inputs.graph_check import LAYERS
-    from x2c.orchestration.benchmark import run_benchmark
+    from x2c.bmsemi.benchmark import run_benchmark
     real = ReadOnlyRepo()
     for rel in ("catalog.json", GRAPH, LAYERS, f"{COMPILER_V2}/artifacts/maestro_schedule.json"):
         dst = tmp_path / rel; dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy(real.path(rel), dst)

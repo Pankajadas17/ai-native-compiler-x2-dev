@@ -9,8 +9,8 @@ of groups onto PE columns is NOT modelled); input size chosen so the OUTPUT is e
 """
 import numpy as np
 
-from x2c.emulators.platform_ops import map_layer
-from x2c.emulators.x2_adapter import x2_vecmat
+from x2c.bmsemi.platform_ops import map_layer
+from x2c.bmsemi.x2_adapter import x2_vecmat
 
 
 def input_hw(layer):

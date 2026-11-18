@@ -25,7 +25,7 @@ from x2c.compiler.ir import MATRIX_OPS
 import importlib.util
 
 if importlib.util.find_spec("BMsemi_Model") is not None:      # team checkout: the independent repo mapper, as before
-    from x2c.emulators.platform_ops import map_layer
+    from x2c.bmsemi.platform_ops import map_layer
     MAPPER_SOURCE = "BMsemi_Model core.map_layer (independent of this code)"
 else:                                                          # public clone without the private BMsemi_Model
     MAPPER_SOURCE = "tile formula ceil(K/cols)*ceil(C/groups*R*S/rows) (BMsemi_Model not present: repo-mapper cross-check skipped)"

@@ -40,7 +40,7 @@ def test_deepgate_fault_dropped_fold_points_at_first_layer():
 
 def test_deepgate_fault_sign_flipped_x2():
     def flipped(W, v):
-        from x2c.emulators.x2_adapter import x2_vecmat
+        from x2c.bmsemi.x2_adapter import x2_vecmat
         o, c = x2_vecmat(W, v); return -o, c
     r = mw.run_deepgate(0, vecmat=flipped)
     assert r["passed"] is False and r["first_failing_layer"] == 0

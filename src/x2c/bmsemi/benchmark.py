@@ -12,15 +12,15 @@ from pathlib import Path
 
 import numpy as np
 
-from x2c.emulators.platform_ops import map_layer
+from x2c.bmsemi.platform_ops import map_layer
 from x2c.compiler.ir_builder import build_ir_from_chain_workload, build_ir_from_compiler_graph
 from x2c.compiler.ir_validate import validate_ir
 from x2c.compiler.partition import load_hardware, propose_partition_baseline, validate_partition
-from x2c.emulators.x2_adapter import x2_vecmat
+from x2c.bmsemi.x2_adapter import x2_vecmat
 from x2c.inputs.bmsemi_source import ReadOnlyRepo
 from x2c.inputs.graph_check import validate_compiler_graph
 from x2c.inputs.normalize import all_workloads
-from x2c.verification.comparator import compare
+from x2c.verification.matmul_check import compare
 from x2c.verification.layer_exec import grouped_conv_golden, grouped_conv_on_x2, input_hw
 
 LEVEL = "python_behavioral_simulation (NOT RTL, NOT silicon)"
@@ -36,7 +36,7 @@ STAGE_STATUS = [
      "where": ["src/x2c/inputs/bmsemi_source.py", "src/x2c/inputs/normalize.py"]},
     {"id": "S02", "name": "golden math / PE validation", "status": "implemented",
      "how": "independent NumPy oracles vs the X2 behavioural simulator",
-     "where": ["src/x2c/verification/layer_exec.py", "src/x2c/emulators/x2_adapter.py"]},
+     "where": ["src/x2c/verification/layer_exec.py", "src/x2c/bmsemi/x2_adapter.py"]},
     {"id": "S03", "name": "typed IR / graph validation", "status": "partial",
      "how": "typed local IR + shape inference for the compiler V2 graph and sequential models",
      "missing": "module kinds are not recorded in the artifact (pool and the shape-preserving kinds are unknown)",

@@ -22,14 +22,15 @@ from x2c.chip.chip_repo import ChipRepo  # noqa: E402
 
 PROFILE = ROOT / "specifications" / "chip_profile.json"
 EX = ROOT / "hardware" / "designs"
+TEST = ROOT / "hardware" / "test_designs"      # small and deliberately broken designs for the flow tests
 # name -> (rtl source or list of sources, top, expected status, expected failure cause)
 EXAMPLES = {
     "repo_counter": ("REPO:user_designs/designs/classic/counter/counter.v", "counter", "ok", None),
-    "bitslice_acc_mux": (EX / "bitslice_acc_mux.v", "bitslice_acc_mux", "ok", None),
-    "bitslice_acc_parallel": (EX / "bitslice_acc_parallel.v", "bitslice_acc_parallel", "failed", "pin_budget_exceeded"),
-    "bitslice_acc_bad": (EX / "bitslice_acc_bad.v", "bitslice_acc_bad", "failed", "syntax_error"),
-    "missing_mod": (EX / "missing_mod.v", "missing_mod", "failed", "unknown_module"),
-    "macc_over": (EX / "macc_over.v", "macc_over", "failed", "over_capacity"),
+    "bitslice_acc_mux": (TEST / "bitslice_acc_mux.v", "bitslice_acc_mux", "ok", None),
+    "bitslice_acc_parallel": (TEST / "bitslice_acc_parallel.v", "bitslice_acc_parallel", "failed", "pin_budget_exceeded"),
+    "bitslice_acc_bad": (TEST / "bitslice_acc_bad.v", "bitslice_acc_bad", "failed", "syntax_error"),
+    "missing_mod": (TEST / "missing_mod.v", "missing_mod", "failed", "unknown_module"),
+    "macc_over": (TEST / "macc_over.v", "macc_over", "failed", "over_capacity"),
     "repo_reram_cim_32x32": ("REPO:user_designs/designs/classic/reram_cim_32x32/reram_cim_32x32.sv", "reram_cim_32x32", "ok", None),
     "repo_macc_8x8_20": ("REPO:user_designs/designs/classic/macc_8x8_20/macc_8x8_20.sv", "macc_8x8_20", "ok", None),
     "repo_ram_32x4_2r_1w": ("REPO:user_designs/designs/classic/ram_32x4_2r_1w/ram_32x4_2r_1w.sv", "ram_32x4_2r_1w", "ok", None),

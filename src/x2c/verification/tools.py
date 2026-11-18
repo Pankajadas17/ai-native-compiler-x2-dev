@@ -9,10 +9,10 @@ from pathlib import Path
 
 import numpy as np
 
-from x2c.emulators.x2_adapter import x2_matmul_report
+from x2c.bmsemi.x2_adapter import x2_matmul_report
 from x2c.commands.bmsemi_verify import run_all, run_one
 from x2c.verification.failure_classifier import classify_failure
-from x2c.verification.test_generator import make_cases
+from x2c.verification.matmul_check import make_cases
 
 DEFAULT_REPORT = "reports/report.json"
 WORKLOAD_REPORT = "reports/workload_report.json"
@@ -56,7 +56,7 @@ def run_case(name: str = None, A=None, B=None, x2_fn=None):
 def run_workloads(report_path: str = WORKLOAD_REPORT, mapping_transform=None):
     """Run conv-layer workloads executed in tiles on the X2 simulator vs an independent direct convolution."""
     from x2c.verification.workloads import run_workload_suite
-    from x2c.verification.report_generator import write_report
+    from x2c.verification.matmul_check import write_report
     s = write_report(run_workload_suite(mapping_transform), path=report_path)
     return {"level": s["level"], "total": s["total"], "passed": s["passed"],
             "failed": [r["test"] for r in s["results"] if not r["passed"]], "report_path": report_path}
@@ -66,8 +66,8 @@ def run_model_workloads(report_path: str = MODEL_WORKLOAD_REPORT, mapping_transf
     """Run workloads taken from real BMsemi_Model operations (MNIST edge filter, DeepGate INT8 autoencoder)
     on the X2 simulator and compare with the repository's own operation output."""
     from x2c.verification import model_workloads as mw
-    from x2c.verification.report_generator import write_report
-    from x2c.emulators.x2_adapter import x2_vecmat
+    from x2c.verification.matmul_check import write_report
+    from x2c.bmsemi.x2_adapter import x2_vecmat
     if not mw.data_available():
         return {"error": "BMsemi_Model example data not found (projects/2_building_blocks, projects/3_example_models)"}
     res = mw.run_model_workload_suite(mapping_transform=mapping_transform, vecmat=vecmat or x2_vecmat, full=full)
@@ -81,7 +81,7 @@ def list_workloads():
     from x2c.inputs.bmsemi_source import ReadOnlyRepo
     from x2c.inputs.catalog import discover
     from x2c.inputs.normalize import all_workloads
-    from x2c.orchestration.benchmark import STAGE_STATUS
+    from x2c.bmsemi.benchmark import STAGE_STATUS
     repo = ReadOnlyRepo()
     cat = discover(repo)
     return {"repo_commit": cat["repo_commit"], "operations": len(cat["operations"]), "assets": len(cat["assets"]),
@@ -93,8 +93,8 @@ def list_workloads():
 def run_benchmark(workload_id: str = None, report_path: str = BENCHMARK_REPORT, vecmat=None, mapping_transform=None):
     """Run real BMsemi workloads (read-only source) through the verification pipeline. workload_id: one id from
     list_workloads, or omit for all. Returns counts, failing test names, findings and the result digest."""
-    from x2c.orchestration.benchmark import run_benchmark as _run
-    from x2c.emulators.x2_adapter import x2_vecmat
+    from x2c.bmsemi.benchmark import run_benchmark as _run
+    from x2c.bmsemi.x2_adapter import x2_vecmat
     try:
         rep = _run(workload_ids=[workload_id] if workload_id else None, vecmat=vecmat or x2_vecmat,
                    mapping_transform=mapping_transform, report_path=report_path)
@@ -128,7 +128,7 @@ def run_generated_tests(specs=None, report_path: str = GENERATED_REPORT, x2_fn=N
     """Run proposed test specs. Code validates each spec and builds the matrices; the Python ORACLE computes the
     expected results (a spec cannot contain expected values). Returns pass/fail counts and remaining coverage gaps."""
     from x2c.verification import test_planner as tp
-    from x2c.verification.report_generator import write_report
+    from x2c.verification.matmul_check import write_report
     acc, rej = tp.validate_plan(specs)
     if not acc:
         return {"error": "no valid specs", "rejected": rej}

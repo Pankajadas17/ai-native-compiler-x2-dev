@@ -105,7 +105,7 @@ def show_list(only=None):
         for n in names:
             print(f"  {n:18s} {cmds[n][2]}{'  [Linux]' if cmds[n][1] == LINUX else ''}")
     print("\nx2c <command> --help for its options.   Repository upkeep: python tools/prepush_check.py "
-          "(before every push), tools/inventory.py, tools/cleanup_move.py")
+          "(before every push)")
     return 0
 
 

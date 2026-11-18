@@ -5,7 +5,7 @@ import argparse, json, sys
 from x2c.inputs.bmsemi_source import ReadOnlyRepo
 from x2c.inputs.catalog import discover
 from x2c.inputs.normalize import all_workloads
-from x2c.orchestration.benchmark import run_benchmark
+from x2c.bmsemi.benchmark import run_benchmark
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--list", action="store_true", help="only list what was discovered")

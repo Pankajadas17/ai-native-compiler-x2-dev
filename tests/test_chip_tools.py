@@ -70,7 +70,7 @@ def test_bad_layer_positions():
 
 # ---------------------------------------------------------------- registered tools and the agent (project machine)
 def test_tools_are_registered_and_guarded():
-    pytest.importorskip("x2c.emulators.x2_adapter")
+    pytest.importorskip("x2c.bmsemi.x2_adapter")
     from x2c.verification import tools
     assert {"chip_status", "chip_schedule", "run_chip_layers"} <= set(tools.TOOLS)
     assert {s["name"] for s in tools.TOOL_SCHEMAS} == set(tools.TOOLS)
@@ -80,7 +80,7 @@ def test_tools_are_registered_and_guarded():
 
 
 def test_agent_adds_chip_facts_recomputed_by_code(tmp_path):
-    pytest.importorskip("x2c.emulators.x2_adapter")
+    pytest.importorskip("x2c.bmsemi.x2_adapter")
     from x2c.agents.llm_client import Action
     from x2c.agents.verification_agent import run_agent
 
