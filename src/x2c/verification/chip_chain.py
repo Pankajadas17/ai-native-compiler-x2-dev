@@ -3,7 +3,7 @@ Chip chain (flow step 5): one A2-verified operator through every stage on the BM
 
     rtl    A2's Verilog re-checked in Yosys against NumPy (the same stage as the demo chain)
     prep   the core is wrapped for the chip's pins (36 IOBUF sites, one is clk); the wrapper is checked in Yosys vs NumPy
-    env    Ubuntu has the chip toolchain (OSS CAD Suite in ~/tools/chip, ~/chipenv with fasm + numpy, the chip repo)
+    env    Ubuntu has the chip toolchain (OSS CAD Suite in ~/tools/chip, fasm + numpy in the project environment (uv sync --all-extras), the chip repo)
     flow   x2c build in Ubuntu: Yosys (repo techmaps) -> nextpnr -> bitstream -> V0 audit, out of the chip repo
     sim    the SYNTHESIZED NETLIST (what nextpnr places) simulated in Icarus with the repo's FABULOUS_LC primitive models,
            driven through the chip-wrapper pins, every vector compared with NumPy
@@ -61,14 +61,14 @@ CHECK_FILES = ("chip_check.json",)
 PREFLIGHT_SCRIPT = r"""#!/usr/bin/env bash
 # Checks that Ubuntu has what the chip chain needs. Changes nothing. Written by x2c chain --target chip.
 CAD="${CHIP_CAD:-$HOME/tools/chip/oss-cad-suite}"
-PY="${CHIP_PY:-$HOME/chipenv/bin/python}"
-# chipenv first: the repo Makefile runs bit_gen.py with the first python3 on PATH, and OSS CAD Suite ships its own (no fasm)
+PY="${CHIP_PY:-$(command -v python3)}"
+# the project's Python first: the repo Makefile runs bit_gen.py with the first python3 on PATH, and OSS CAD Suite ships its own (no fasm)
 export PATH="$(dirname "$PY"):$CAD/bin:$PATH"
 for t in yosys nextpnr-generic iverilog vvp make; do
   if command -v "$t" >/dev/null 2>&1; then echo "FOUND $t"; else echo "MISSING $t"; fi
 done
-if [ -x "$PY" ]; then echo "FOUND chipenv"; else echo "MISSING chipenv python ($PY)"; fi
-if "$PY" -c "import fasm, numpy" 2>/dev/null; then echo "FOUND fasm+numpy"; else echo "MISSING fasm or numpy in $PY (pip install fasm numpy)"; fi
+if [ -x "$PY" ]; then echo "FOUND chip python"; else echo "MISSING chip python ($PY)"; fi
+if "$PY" -c "import fasm, numpy" 2>/dev/null; then echo "FOUND fasm+numpy"; else echo "MISSING fasm or numpy in $PY (uv sync --all-extras)"; fi
 if python3 -c "import fasm, numpy" 2>/dev/null; then echo "FOUND make python3"; else echo "MISSING fasm or numpy in the Makefile's python3 ($(command -v python3))"; fi
 cd "$1" 2>/dev/null || { echo "MISSING project folder $1"; echo "PREFLIGHT DONE"; exit 0; }
 if [ -f sky130-reram-fpga/user_designs/makefile.include ]; then echo "FOUND chip repo"; else echo "MISSING chip repo (sky130-reram-fpga with its submodules)"; fi
@@ -82,8 +82,8 @@ echo "PREFLIGHT DONE"
 STEP_SCRIPT = r"""#!/usr/bin/env bash
 # One chip-chain stage in Ubuntu: flow or sim. Written by x2c chain --target chip; reads/writes only bm_verif.
 CAD="${{CHIP_CAD:-$HOME/tools/chip/oss-cad-suite}}"
-PY="${{CHIP_PY:-$HOME/chipenv/bin/python}}"
-export PATH="$(dirname "$PY"):$CAD/bin:$PATH" PYTHONDONTWRITEBYTECODE=1     # chipenv first: the Makefile's python3 needs fasm
+PY="${{CHIP_PY:-$(command -v python3)}}"
+export PATH="$(dirname "$PY"):$CAD/bin:$PATH" PYTHONDONTWRITEBYTECODE=1     # the project's Python first: the Makefile's python3 needs fasm
 cd "{root}" || exit 2
 JOB="{job}"
 if [ "$1" = flow ]; then
@@ -537,7 +537,7 @@ def build_chip_steps(op, cfg, exec_fn, preflight, rtl_step, say=print):
             return "blocked", "Ubuntu is missing: " + ", ".join(info["missing"])
         short = fc.short_versions(info["versions"])
         return "pass", (f"Ubuntu has the chip toolchain (Yosys {short.get('yosys', '?')}, nextpnr {short.get('nextpnr-generic', '?')}, "
-                        f"Icarus {short.get('iverilog', '?')}), chipenv, the chip repo and profile"), {"tool_versions": info["versions"]}
+                        f"Icarus {short.get('iverilog', '?')}), the chip Python (fasm), the chip repo and profile"), {"tool_versions": info["versions"]}
 
     def flow():
         if not (job / "run_chip_step.sh").is_file():

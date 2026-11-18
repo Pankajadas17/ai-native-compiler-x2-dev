@@ -189,12 +189,12 @@ CHIP_MULTIPLIER_MAP = "MACC_8x8_20_map_signed.v"
 
 CHIP_CAUSES = {
     "chip_tools_missing": {
-        "suspect": "Ubuntu is missing part of the chip toolchain (OSS CAD Suite tools, ~/chipenv with fasm and numpy, the chip repo or profile)",
+        "suspect": "Ubuntu is missing part of the chip toolchain (OSS CAD Suite tools, fasm and numpy in the project environment, the chip repo or profile)",
         "fix": "install what the env stage lists as MISSING; tools elsewhere: set CHIP_CAD / CHIP_PY in Ubuntu; the profile: x2c chip profile",
         "seen": "real preflight output (bm_verif sandbox, 2026-11-13: chipenv without fasm)"},
     "chip_python_module_missing": {
         "suspect": "the repo Makefile ran bit_gen.py with a python3 that lacks fasm (the OSS CAD Suite one came first on PATH)",
-        "fix": "put ~/chipenv/bin first on PATH (the chain's stage scripts do since fix 1); by hand: activate ~/chipenv after the CAD suite export",
+        "fix": "run uv sync --all-extras (fasm in the project environment, whose python3 the chain puts first on PATH); or set CHIP_PY to a Python that has fasm",
         "seen": "real run (your machine, 2026-11-13): every operator failed at 'bitstream'; reproduced: ModuleNotFoundError: No module named 'fasm'"},
     "chip_multiplier_setting_changed": {
         "suspect": "the repo's MULTIPLIER_MAP_PATH line changed, so chip_flow refused to override it with the corrected signed-multiplier map",

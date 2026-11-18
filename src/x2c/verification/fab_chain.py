@@ -104,7 +104,9 @@ def run_command(cmd, timeout_s=1800, heartbeat_s=30, say=None):
     """Run a command, merge stderr into stdout, report a heartbeat while it runs, kill it at the timeout. Never raises on a bad command."""
     t0 = time.time()
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)   # no stdin: a tool that asks a question fails instead of hanging
+        import os
+        env = {**os.environ, "CHIP_PY": os.environ.get("CHIP_PY", sys.executable)}   # chip scripts use this Python (fasm)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)   # no stdin: a tool that asks a question fails instead of hanging
     except (FileNotFoundError, PermissionError, OSError) as e:
         return {"started": False, "returncode": None, "output": f"cannot start '{cmd[0]}': {e}", "seconds": 0.0, "timed_out": False}
     chunks, count = [], [0]

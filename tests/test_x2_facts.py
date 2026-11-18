@@ -97,7 +97,8 @@ def test_tool_env_puts_the_chip_toolchain_first(tmp_path):
     (tmp_path / "tools" / "chip" / "oss-cad-suite" / "bin").mkdir(parents=True)
     import os
     old_path = os.pathsep.join(["/home/u/tools/oss-cad-suite/bin", "/usr/bin"])
-    parts = cf.tool_env({"HOME": str(tmp_path), "PATH": old_path})["PATH"].split(os.pathsep)   # ';' on Windows (C:\...)
+    parts = cf.tool_env({"HOME": str(tmp_path), "PATH": old_path,
+                     "CHIP_PY": str(tmp_path / "chipenv" / "bin" / "python")})["PATH"].split(os.pathsep)   # ';' on Windows (C:\...)
     assert parts[:2] == [str(tmp_path / "chipenv" / "bin"), str(tmp_path / "tools" / "chip" / "oss-cad-suite" / "bin")]
     assert parts[2:] == old_path.split(os.pathsep)                                   # the old suite stays, but after ours
     assert cf.tool_env({"HOME": str(tmp_path / "nothing"), "PATH": "/usr/bin"})["PATH"].split(os.pathsep)[-1] == "/usr/bin"

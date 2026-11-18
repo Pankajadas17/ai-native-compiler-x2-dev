@@ -21,6 +21,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -211,13 +212,13 @@ MIN_YOSYS = (0, 70)          # the repo's synth options (-ff ...) need Yosys 0.7
 
 
 def tool_env(base=None):
-    """PATH with the chip toolchain first: $CHIP_PY's folder (default ~/chipenv/bin) and $CHIP_CAD/bin (default
+    """PATH with the chip toolchain first: $CHIP_PY's folder (default: the Python running x2c, i.e. the project's .venv) and $CHIP_CAD/bin (default
     ~/tools/chip/oss-cad-suite/bin), when they exist. Same order as the chain's stage scripts: the repo Makefile runs
     bit_gen.py with the first python3 (needs fasm), and an older Yosys elsewhere on PATH must not win."""
     import os
     env = dict(base if base is not None else os.environ)
     home = Path(env.get("HOME", str(Path.home())))
-    py = Path(env.get("CHIP_PY", home / "chipenv" / "bin" / "python"))
+    py = Path(env.get("CHIP_PY", sys.executable))          # the project environment has fasm (uv sync --all-extras)
     cad = Path(env.get("CHIP_CAD", home / "tools" / "chip" / "oss-cad-suite")) / "bin"
     first = [str(d) for d in (py.parent, cad) if d.is_dir()]
     env["PATH"] = os.pathsep.join(first + [env.get("PATH", "")])

@@ -13,6 +13,9 @@ agents = [
     "groq",
     "google-genai",
 ]
+chip = [              # the chip repo's bit_gen.py needs fasm
+    "fasm",
+]
 
 [dependency-groups]
 dev = [

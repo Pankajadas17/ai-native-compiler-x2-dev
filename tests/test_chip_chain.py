@@ -80,7 +80,7 @@ def test_testbench_uses_pins_only():
         assert f"DONE %0d\", {len(next(iter(cc.vectors_for(op).values())))}" in tb
 
 
-def test_scripts_put_chipenv_before_the_cad_suite():
+def test_scripts_put_the_chip_python_before_the_cad_suite():
     """The repo Makefile runs bit_gen.py with the first python3 on PATH; OSS CAD Suite ships one without fasm."""
     for text in (cc.PREFLIGHT_SCRIPT, cc.STEP_SCRIPT):
         assert 'export PATH="$(dirname "$PY"):$CAD/bin:$PATH' in text.replace("{{", "{").replace("}}", "}")
@@ -158,7 +158,7 @@ def cfg():
     return SimpleNamespace(runner="native", distro="Ubuntu", heartbeat_s=30, timeout_s=60, from_stage="rtl")
 
 
-PREFLIGHT_OK = "\n".join(["FOUND yosys", "FOUND nextpnr-generic", "FOUND iverilog", "FOUND vvp", "FOUND make", "FOUND chipenv",
+PREFLIGHT_OK = "\n".join(["FOUND yosys", "FOUND nextpnr-generic", "FOUND iverilog", "FOUND vvp", "FOUND make", "FOUND chip python",
                           "FOUND fasm+numpy", "FOUND make python3", "FOUND chip repo", "FOUND chip profile", "VERSION yosys Yosys 0.70+368 (git sha1 x)",
                           "VERSION nextpnr-generic \"nextpnr-generic\" -- (Version nextpnr-0.11.1-89-gabc)",
                           "VERSION iverilog Icarus Verilog version 14.0 (devel)", "PREFLIGHT DONE"])
@@ -222,9 +222,9 @@ def test_stale_report_is_never_this_runs(work):
 
 @needs_yosys
 def test_missing_tools_block(work):
-    r = chain(FakeUbuntu("relu8", preflight=PREFLIGHT_OK.replace("FOUND chipenv", "MISSING chipenv python (/home/u/chipenv/bin/python)")))
+    r = chain(FakeUbuntu("relu8", preflight=PREFLIGHT_OK.replace("FOUND chip python", "MISSING chip python (/home/u/.venv/bin/python)")))
     rows = {x["stage"]: x for x in r["stages"]}
-    assert r["verdict"] == "NOT RUN" and rows["env"]["status"] == "blocked" and "chipenv" in rows["env"]["detail"]
+    assert r["verdict"] == "NOT RUN" and rows["env"]["status"] == "blocked" and "chip python" in rows["env"]["detail"]
 
 
 @needs_yosys
@@ -250,8 +250,9 @@ def test_plan_through_run_fab_chain(capsys):
 def test_live_chain(tmp_path):
     import os
     tools = all(shutil.which(t) for t in ("yosys", "nextpnr-generic", "iverilog", "vvp", "make"))
-    chipenv = Path(os.environ.get("CHIP_PY", Path.home() / "chipenv" / "bin" / "python")).is_file()
-    if not (tools and chipenv) or sys.platform.startswith("win"):
+    import importlib.util
+    fasm = importlib.util.find_spec("fasm") is not None                     # uv sync --all-extras
+    if not (tools and fasm) or sys.platform.startswith("win"):
         pytest.skip("live chip chain runs in Ubuntu: x2c chain --op relu8 --target chip --runner native")
     import x2c.commands.chain as run_fab_chain
     assert run_fab_chain.main(["--op", "relu8", "--target", "chip", "--runner", "native"]) == 0
