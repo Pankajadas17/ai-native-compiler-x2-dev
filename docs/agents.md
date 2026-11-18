@@ -2,9 +2,34 @@
 
 A1 (mapping and schedule), A3 (failure diagnosis) and A4 (verification) on the chip. The LLM proposes; code decides.
 
+- [How the agents run](#how-the-agents-run)
 - [A1: the X2 schedule](#a1-the-x2-schedule)
 - [A3: chip failures](#a3-chip-failures)
 - [A4: the verification agent on the chip](#a4-the-verification-agent-on-the-chip)
+
+## How the agents run
+
+The agents run on Google's agent harness, the [Antigravity SDK](https://pypi.org/project/google-antigravity/).
+`src/x2c/agents/harness.py` is the only file that imports it.
+- The SDK runs the loop (model, tool calls, model ...). Each agent gives it a system prompt, its tools (plain Python
+  functions) and an **end-of-turn check**.
+- Only the agent's own tools are offered: the SDK's file, shell and web tools are switched off.
+- **End-of-turn check:** when the agent says it is done, a hook runs code that decides whether it may stop. If not, the
+  agent gets the reason and must continue (at most twice). A3's check: it read the evidence first, answered with one
+  JSON object with every key, and chose a cause from the menu. Whether that cause is supported by the evidence is still
+  decided by code after the run.
+- Models: `BM_LLM_MODEL` (default `gemini-3.5-flash`), then `BM_LLM_FALLBACKS` (default `gemini-3.8-flash`). The next
+  model is tried when one is busy (503), out of quota (429) or not available (404); a model whose daily quota is used up,
+  or that does not exist, is skipped for the rest of the run. With no model left, the rules answer. A wrong or missing
+  key is raised, not hidden.
+- The free tier is small: 20 requests per model per day (seen 2026-11-18), reset at midnight Pacific time (13:30 in India).
+  One agent task takes about 2 to 5 requests, so a full `x2c eval a3 --llm gemini --unseen --holdout` (12 bugs) needs
+  both models' daily quota.
+- Key: `GEMINI_API_KEY` in your environment, never in a project file. A free key: https://aistudio.google.com/apikey.
+- Install: `uv sync --extra agents`. The tests use an offline stand-in model (`tests/fake_model.py`): no key needed.
+
+On the harness so far: A3 (`x2c agent a3 --llm gemini`, `x2c eval a3 --llm gemini`). `--llm mock` needs no key and is
+not a real model.
 
 ## A1: the X2 schedule
 
