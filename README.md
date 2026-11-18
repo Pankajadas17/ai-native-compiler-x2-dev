@@ -143,8 +143,8 @@ python3 -m pytest -q
 ```
 agents/         A1-A4 and the LLM client          compiler/   IR, partition, X2 packing, schedule, INT8 network
 chip/           chip flow, X2 model, audits        verification/  checkers, chain runner, formal, debug rules
-examples/       engine and bridge Verilog          formal/     X2 stand-in and engine properties
-sim/            testbenches                        tests/      ~900 tests and fixtures
+examples/       engine and bridge Verilog          hardware/formal/     X2 stand-in and engine properties
+hardware/sim/            testbenches                        tests/      ~900 tests and fixtures
 x2c           one entry point                    x2c pipeline  the whole pipeline
 ```
 

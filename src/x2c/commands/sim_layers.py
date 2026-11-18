@@ -4,7 +4,7 @@ Real tiny-MobileNetV2 layers end to end on the chip's X2: IR layer -> pack -> tw
 For every chosen matrix layer of the BMsemi compiler graph (shapes from the IR):
   4-bit (the project's cells per weight): packed and run in Python with the ASSUMED 4-bit cell rule (count = sum pwm * level;
          chip/x2_facts.py 'cell_compute_4bit' is missing because the chip's X2 model has no 4-bit cells) -> exact vs NumPy?
-  1-bit (what the chip's X2 model computes): simulated in Icarus on examples/chip_designs/x2_engine2.v with tiles alternating
+  1-bit (what the chip's X2 model computes): simulated in Icarus on hardware/designs/x2_engine2.v with tiles alternating
          over both blocks and with all tiles on one block -> every output exact vs NumPy? measured vs predicted cycles?
 Weights: random INT8, seeded by the layer name (the compiler artifact gives shapes, not trained weights);
          --weights FILE.npz with arrays named like the layers replaces them later. Inputs: random UINT8 patches.

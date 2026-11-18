@@ -1,7 +1,7 @@
 # Flow step 4: the X2 engine (bridge + on-fabric recombination)
 
 Step 3 sent every X2 COMPUTE result back to the host and the host did the shift/sign/add. Step 4 does that on the
-fabric. `examples/chip_designs/x2_engine.v` takes the packed command stream (step 1) through the same 12-bit host
+fabric. `hardware/designs/x2_engine.v` takes the packed command stream (step 1) through the same 12-bit host
 port as the bridge, and every COMPUTE count goes straight into an on-fabric 32-bit accumulator (`acc +/- count << shift`,
 the step-2 `x2_acc_step` arithmetic). The host only reads finished partial outputs. Only row folds (layers with more
 than 32 inputs per output) are still added on the host.
@@ -50,12 +50,12 @@ on the chip: the chip's X2 commands only SET/RESET 1-bit cells.
 ## Finding: clock-to-output race in simulation
 The BM behavioral model updates its outputs with blocking assignments at the rising edge. Fabric logic that samples
 at the same edge raced it and sometimes missed a result (the pw layer failed). The real macro has a clock-to-output
-delay, so `sim/RERAM_CIM_32x32_sim.v` now passes all 32 outputs through `assign #1`. Bridge results are unchanged
+delay, so `hardware/sim/RERAM_CIM_32x32_sim.v` now passes all 32 outputs through `assign #1`. Bridge results are unchanged
 (identical R lines to the step-3 fixtures).
 
 ## Exact changes to existing files
 
-### sim/RERAM_CIM_32x32_sim.v
+### hardware/sim/RERAM_CIM_32x32_sim.v
 From (each output assigned directly, e.g.)
 ```verilog
     assign RESULT_DATA0 = rd[0];
@@ -98,6 +98,6 @@ After `(work / "rtl").mkdir(parents=True)` two lines are added, so a crashed run
 Same as the file you edited: OUT is `chip_build/x2_bridge_sim`; the docstring now says so too.
 
 ## New files
-examples/chip_designs/x2_engine.v, examples/chip_designs/x2_engine_4bit.v, sim/x2_engine_tb.v,
+hardware/designs/x2_engine.v, hardware/designs/x2_engine_4bit.v, hardware/sim/x2_engine_tb.v,
 x2c sim engine1, tests/test_x2_engine.py, tests/fixtures/x2_engine/engine_{conv,dw,pw,fc}.log.
 Full diff: docs/flow4_engine.diff.

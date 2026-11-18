@@ -1,4 +1,4 @@
-"""Two-block X2 engine (examples/chip_designs/x2_engine2.v): both blocks used at once, measured in simulation.
+"""Two-block X2 engine (hardware/designs/x2_engine2.v): both blocks used at once, measured in simulation.
 
 * recorded Icarus runs (host -> engine pins -> two chip-wired BM X2 models), both layouts, all 4 layers: every accumulator
   equals the engine rule and every output equals NumPy;
@@ -69,7 +69,7 @@ def test_a_lost_result_is_caught(runs):
 
 
 def test_rtl_states_its_pins_arbiter_and_forwarding():
-    rtl = (ROOT / "examples" / "chip_designs" / "x2_engine2.v").read_text()
+    rtl = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text()
     ports = re.findall(r"^\s*(input|output)\s+wire\s*(\[(\d+):0\])?\s*(\w+)", rtl, re.M)
     assert sum(int(w) + 1 if w else 1 for _, _, w, _ in ports) == 35
     for frag in ("wire        g0 = rv[0] && (!rv[1] || last_g1);", ".RESULT_READY(g0)", ".RESULT_READY(g1)",

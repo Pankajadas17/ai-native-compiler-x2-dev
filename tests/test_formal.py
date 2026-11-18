@@ -44,8 +44,8 @@ def test_strip_pads_turns_pad_cells_into_wires():
 def test_specs_mutants_and_engine_hooks_match_the_sources():
     for op in F.OPS:
         assert f"module {op}_spec(" in F.SPECS[op]
-        assert F.MUTANTS[op][0] in (ROOT / "reports" / "rtl" / f"{op}.v").read_text()
-    eng = (ROOT / "examples" / "chip_designs" / "x2_engine2.v").read_text()
+        assert F.MUTANTS[op][0] in (ROOT / "hardware" / "operators" / f"{op}.v").read_text()
+    eng = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text()
     assert F.ENGINE_MUTANT[0] in eng and '`ifdef FORMAL\n`include "x2_engine2_props.vh"\n`endif' in eng
     props = (F.FORMAL_DIR / "x2_engine2_props.vh").read_text()
     assert all(f"// {p}" in props for p in ("P1", "P2", "P3"))

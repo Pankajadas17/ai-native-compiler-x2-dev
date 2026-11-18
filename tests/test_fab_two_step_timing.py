@@ -139,9 +139,9 @@ def test_summary_shows_timing_when_nextpnr_reported_it():
 
 
 def test_main_records_the_clock_target_and_names_the_cause(proj, capsys):
-    (proj / "reports" / "rtl").mkdir(parents=True, exist_ok=True)
+    (proj / "hardware" / "operators").mkdir(parents=True, exist_ok=True)
     from x2c.agents.rtl_agent import REFERENCE_VERILOG
-    (proj / "reports" / "rtl" / "requant_i32_i8.v").write_text(REFERENCE_VERILOG["requant_i32_i8"])
+    (proj / "hardware" / "operators" / "requant_i32_i8.v").write_text(REFERENCE_VERILOG["requant_i32_i8"])
     rc = run_main(["--op", "requant_i32_i8"], Flow())
     out = capsys.readouterr().out
     assert rc == 1 and "wrapper check (requant_i32_i8_fab): PASS at function | 485 vectors" in out and "40 flip-flop bits" in out
@@ -169,8 +169,8 @@ def test_flow_script_passes_the_clock_target_to_nextpnr_only_when_given(tmp_path
     root = tmp_path / "proj"
     job = root / "reports" / "fab_jobs" / "add8_sat"
     job.mkdir(parents=True)
-    (root / "tools").mkdir()
-    (root / "tools" / "fab_connect.py").write_text("print('fab_connect: ok')\n")
+    (root / "src" / "x2c" / "verification").mkdir(parents=True)
+    (root / "src" / "x2c" / "verification" / "fab_connect.py").write_text("print('fab_connect: ok')\n")
     (job / "run_fab_flow.sh").write_text(FLOW_SCRIPT, newline="\n")
     (job / "add8_sat_fab.v").write_text("module add8_sat_fab; endmodule\n")
     env = {**os.environ, "HOME": str(home)}

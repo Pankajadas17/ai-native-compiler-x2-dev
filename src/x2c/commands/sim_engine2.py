@@ -1,5 +1,5 @@
 """
-Two-block X2 engine (examples/chip_designs/x2_engine2.v): does using both X2 blocks really cut the latency the schedule
+Two-block X2 engine (hardware/designs/x2_engine2.v): does using both X2 blocks really cut the latency the schedule
 predicts? Each layer of flow step 4 runs twice on the SAME design, with one command queue per block driven at once:
   single:     every tile on block 0 (block 1 idle)                  -- what the one-block engine can do
   alternate:  tile i on block i % 2, so one block programs while the other computes
@@ -30,8 +30,8 @@ from x2c.compiler import x2_schedule as xs  # noqa: E402
 from x2c.compiler.partition import load_hardware  # noqa: E402
 
 OUT = ROOT / "chip_build" / "x2_engine2_sim"
-SOURCES = [ROOT / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "examples" / "chip_designs" / "x2_engine2.v",
-           ROOT / "sim" / "x2_engine2_tb.v"]
+SOURCES = [ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "hardware" / "designs" / "x2_engine2.v",
+           ROOT / "hardware" / "sim" / "x2_engine2_tb.v"]
 LAYOUTS = {"single": lambda ti: 0, "alternate": lambda ti: ti % 2}
 
 

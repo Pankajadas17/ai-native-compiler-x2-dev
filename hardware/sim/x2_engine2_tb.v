@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-// bm_verif testbench: a host driving examples/chip_designs/x2_engine2.v through its pins only, with ONE COMMAND QUEUE PER
+// bm_verif testbench: a host driving hardware/designs/x2_engine2.v through its pins only, with ONE COMMAND QUEUE PER
 // BLOCK running at the same time (so block 1 can be programmed while block 0 computes). The queues share the host port
 // (cmd_data / strobes / acc_sel / byte_sel) through a lock; each waits on its own cmd_ready[b] and idle[b].
 // Scripts (+SCRIPT0= +SCRIPT1=; an empty file = an idle block), one op per line:

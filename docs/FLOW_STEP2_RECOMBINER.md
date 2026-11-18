@@ -8,7 +8,7 @@ The X2 returns 14-bit column counts. To get a layer's real output, the eFPGA add
 | Piece | File | Check |
 |---|---|---|
 | operator `x2_acc_step` (one step, combinational) | `verification/rtl_check.py` OPS, reference in `agents/rtl_agent.py` | Yosys eval vs NumPy, 636 vectors (edges incl. 32-bit wrap); A2 can be asked to write it |
-| design `x2_recombiner` (clocked, 32-bit acc, read 1 byte at a time) | `examples/chip_designs/x2_recombiner.v` | Icarus: X2 counts -> outputs == NumPy for conv, depthwise, pointwise, linear |
+| design `x2_recombiner` (clocked, 32-bit acc, read 1 byte at a time) | `hardware/designs/x2_recombiner.v` | Icarus: X2 counts -> outputs == NumPy for conv, depthwise, pointwise, linear |
 | on the chip | `x2c build --example x2_recombiner` | 32/36 pins, 227/2160 logic cells, V0 audit exact (5392/5392 bits); nextpnr estimate 21-26 MHz (delay model, not silicon) |
 
 The 1-bit cases use counts produced by the BM Labs X2 behavioral model (flow step 1 logs), so

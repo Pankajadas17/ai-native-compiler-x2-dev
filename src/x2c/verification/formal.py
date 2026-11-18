@@ -1,14 +1,14 @@
 """
 Formal checks and lint (review item 4): proofs over ALL inputs / all behaviours instead of chosen test vectors.
 
-  spec      each A2 operator (reports/rtl/<op>.v) == an independently written Verilog spec, for EVERY input (Yosys SAT);
+  spec      each A2 operator (hardware/operators/<op>.v) == an independently written Verilog spec, for EVERY input (Yosys SAT);
             a deliberately broken copy must give a counterexample (shows the check has teeth)
   netlist   the operator synthesized by the CHIP's own synthesis (repo techmaps + our signed multiplier map) is equivalent
             to its RTL for EVERY input, using the repo's primitive models (LUTs, carry, MACC). The same with the repo's
             original multiplier map must give a counterexample for requant_i32_i8 (the bug the override fixes)
   lint      Verilator -Wall on our Verilog: no errors and none of the serious warning classes
-  engine    SymbiYosys bounded model check of examples/chip_designs/x2_engine2.v against an unconstrained X2
-            (formal/RERAM_CIM_32x32_formal.v) with properties formal/x2_engine2_props.vh; a copy without the pipeline's
+  engine    SymbiYosys bounded model check of hardware/designs/x2_engine2.v against an unconstrained X2
+            (hardware/formal/RERAM_CIM_32x32_formal.v) with properties hardware/formal/x2_engine2_props.vh; a copy without the pipeline's
             forwarding must fail
 Runs in Ubuntu (Yosys 0.70+, SymbiYosys, Verilator, a solver: all in the chip OSS CAD Suite).
 """
@@ -22,7 +22,7 @@ from pathlib import Path
 from x2c import paths
 
 ROOT = paths.ROOT
-FORMAL_DIR = ROOT / "formal"
+FORMAL_DIR = ROOT / "hardware" / "formal"
 EVIDENCE = ("formal: Yosys SAT over all inputs (operators, RTL and chip-synthesized netlist with the repo's primitive models) "
             "+ SymbiYosys BOUNDED model check of the engine + Verilator lint; NOT the configured fabric, NOT silicon")
 OPS = ("relu8", "add8_sat", "requant_i32_i8")
@@ -47,12 +47,12 @@ endmodule""",
 MUTANTS = {"relu8": ("x[7]", "x[6]"), "add8_sat": ("8'sd127 :", "8'sd126 :"), "requant_i32_i8": ("48'sd19", "48'sd18")}
 ENGINE_MUTANT = ("(s2_writes && s2_idx == s1_idx) ? nxt_full : acc[s1_idx]", "acc[s1_idx]")      # forwarding removed
 LINT_DESIGNS = {             # top -> files (ours); the X2 primitive declaration comes from the chip repo, read-only
-    "relu8": ["reports/rtl/relu8.v"], "add8_sat": ["reports/rtl/add8_sat.v"], "requant_i32_i8": ["reports/rtl/requant_i32_i8.v"],
-    "x2_recombiner": ["examples/chip_designs/x2_recombiner.v"],
-    "x2_bridge": ["examples/chip_designs/x2_bridge.v"],
-    "x2_engine_4bit": ["examples/chip_designs/x2_engine_4bit.v", "examples/chip_designs/x2_engine.v"],
-    "x2_engine2_4bit": ["examples/chip_designs/x2_engine2_4bit.v", "examples/chip_designs/x2_engine2.v"],
-    "x2_vendor_cfg": ["examples/chip_designs/x2_vendor_cfg.sv"],
+    "relu8": ["hardware/operators/relu8.v"], "add8_sat": ["hardware/operators/add8_sat.v"], "requant_i32_i8": ["hardware/operators/requant_i32_i8.v"],
+    "x2_recombiner": ["hardware/designs/x2_recombiner.v"],
+    "x2_bridge": ["hardware/designs/x2_bridge.v"],
+    "x2_engine_4bit": ["hardware/designs/x2_engine_4bit.v", "hardware/designs/x2_engine.v"],
+    "x2_engine2_4bit": ["hardware/designs/x2_engine2_4bit.v", "hardware/designs/x2_engine2.v"],
+    "x2_vendor_cfg": ["hardware/designs/x2_vendor_cfg.sv"],
 }
 SERIOUS = {"UNDRIVEN", "MULTIDRIVEN", "LATCH", "COMBDLY", "BLKSEQ", "BLKANDNBLK", "CASEINCOMPLETE", "CASEX", "IMPLICIT",
            "SELRANGE", "ALWCOMBORDER", "INITIALDLY", "SYNCASYNCNET", "UNOPTFLAT", "MULTIDRIVEN", "PINMISSING"}
@@ -213,7 +213,7 @@ def engine_bmc(cell_bits, depth, work, env, mutate=False, solver="bitwuzla", tim
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    src = (ROOT / "examples" / "chip_designs" / "x2_engine2.v").read_text(encoding="utf-8")
+    src = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text(encoding="utf-8")
     if mutate:
         if ENGINE_MUTANT[0] not in src:
             raise RuntimeError("the engine's forwarding expression changed: update ENGINE_MUTANT")

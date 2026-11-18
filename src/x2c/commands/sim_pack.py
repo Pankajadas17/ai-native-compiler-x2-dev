@@ -31,7 +31,7 @@ from x2c.compiler import x2_pack as xp  # noqa: E402
 from x2c.compiler.partition import load_hardware  # noqa: E402
 
 OUT = ROOT / "chip_build" / "x2_pack"
-TB = ROOT / "sim" / "x2_vector_tb.sv"
+TB = ROOT / "hardware" / "sim" / "x2_vector_tb.sv"
 LAYERS = {  # name: (K, C, R, S, groups)  -- the synthetic tiny-MobileNetV2 shapes used by tests/test_chip_partition.py
     "conv": (8, 3, 3, 3, 1), "dw": (8, 8, 3, 3, 8), "pw": (16, 8, 1, 1, 1), "fc": (10, 16, 1, 1, 1)}
 

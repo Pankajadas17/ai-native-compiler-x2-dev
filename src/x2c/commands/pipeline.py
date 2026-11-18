@@ -137,7 +137,7 @@ def st_formal(ctx):
 
 def st_engine(ctx):
     d = ROOT / "chip_build" / "x2_engine2_4bit"
-    srcs = {"x2_engine2.v": ROOT / "examples/chip_designs/x2_engine2.v", "x2_engine2_4bit.v": ROOT / "examples/chip_designs/x2_engine2_4bit.v"}
+    srcs = {"x2_engine2.v": ROOT / "hardware/designs/x2_engine2.v", "x2_engine2_4bit.v": ROOT / "hardware/designs/x2_engine2_4bit.v"}
     rep = _json("chip_build/x2_engine2_4bit/flow_report.json") or {}
     same = rep.get("status") == "ok" and all((d / "rtl" / n).is_file() and _strip_formal((d / "rtl" / n).read_text()) ==
                                              _strip_formal(p.read_text()) for n, p in srcs.items())

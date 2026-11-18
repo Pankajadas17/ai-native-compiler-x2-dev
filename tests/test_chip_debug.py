@@ -81,7 +81,7 @@ def test_undefined_outputs_are_not_the_multiplier(root):
     ("rtl", "fail", "Yosys vs NumPy: 3/256 vectors differ", "rtl_not_verified"),
     ("rtl", "blocked", "GROQ_API_KEY is not set in this window", "llm_key_missing"),
     ("rtl", "fail", "RuntimeError: Yosys not found: pip install yowasp-yosys (or install OSS CAD Suite)", "yosys_missing"),   # real run
-    ("prep", "fail", "no verified core reports/rtl/relu8.v (the rtl stage writes it)", "rtl_not_verified"),
+    ("prep", "fail", "no verified core hardware/operators/relu8.v (the rtl stage writes it)", "rtl_not_verified"),
     ("prep", "fail", "wrapper check function: 3/256 vectors differ from NumPy through the chip pins", "chip_wrapper_check_failed"),
     ("env", "blocked", "Ubuntu (WSL) did not answer within 180 s", "ubuntu_not_answering"),
     ("flow", "blocked", "wsl.exe could not start Ubuntu", "ubuntu_not_answering"),

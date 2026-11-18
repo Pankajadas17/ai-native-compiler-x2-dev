@@ -1,6 +1,6 @@
 """Scenarios, vector files and comparison for checking X2Golden against the BM Labs model.
 
-Vector file (read by sim/x2_vector_tb.sv):
+Vector file (read by hardware/sim/x2_vector_tb.sv):
     CFG <8 parameters in X2Config order>
     B <mode> <row> <col> <pwm> <compute_last> <compute_all_columns>
 Expected file / simulator log:

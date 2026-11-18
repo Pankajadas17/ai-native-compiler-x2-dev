@@ -109,7 +109,7 @@ def build_steps(op, cfg, exec_fn=fc.run_command, preflight=None):
         return cfg.host_reader() if getattr(cfg, "check_memory", False) else None
 
     def rtl():
-        path = Path("reports/rtl") / f"{op}.v"
+        path = Path("hardware/operators") / f"{op}.v"
         note = ""
         if path.exists() and not cfg.regen_rtl:
             res = check_rtl(op, path.read_text(encoding="utf-8"))
@@ -174,7 +174,7 @@ def build_steps(op, cfg, exec_fn=fc.run_command, preflight=None):
         if code is None:
             return "fail", f"the flow script did not finish (no exit_code.txt). Last output: {_tail(run['output'])}"
         if code == 97:
-            return "fail", "FABulous could not connect the pins of the wrapper (tools/fab_connect.py refused); see flow_console.log"
+            return "fail", "FABulous could not connect the pins of the wrapper (src/x2c/verification/fab_connect.py refused); see flow_console.log"
         timing = timing_failure(job / f"{op}_fab_npnr_log.txt")
         if code != 0 and timing:
             return "fail", (f"timing not met: nextpnr's delay model gives at most {timing['fmax_mhz']:g} MHz for clock '{timing['clock']}', the target is "
@@ -345,7 +345,7 @@ def main(argv=None, exec_fn=fc.run_command, host_reader=wp.read_host_memory):
     ap.add_argument("--distro", default="Ubuntu")
     ap.add_argument("--llm", choices=["mock", "groq", "gemini"], default="mock")
     ap.add_argument("--model", default=None)
-    ap.add_argument("--regen-rtl", action="store_true", help="ask A2 for new Verilog even if reports/rtl/<op>.v already passes")
+    ap.add_argument("--regen-rtl", action="store_true", help="ask A2 for new Verilog even if hardware/operators/<op>.v already passes")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds allowed for each Ubuntu stage")
     ap.add_argument("--heartbeat", type=int, default=30, help="seconds between 'still running' lines")
     ap.add_argument("--plan", action="store_true", help="show the stages and exact commands, run nothing")

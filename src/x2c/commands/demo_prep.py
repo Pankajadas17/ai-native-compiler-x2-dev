@@ -1,7 +1,7 @@
 """
 Prepare an A2-verified operator for the real FABulous flow (Ubuntu), and read the result back.
 
-    x2c demo prep --op add8_sat            # needs reports/rtl/add8_sat.v (run: x2c agent a2 first)
+    x2c demo prep --op add8_sat            # needs hardware/operators/add8_sat.v (run: x2c agent a2 first)
     # then in Ubuntu:  bash reports/fab_jobs/add8_sat/run_fab_flow.sh add8_sat   and   bash reports/fab_jobs/add8_sat/run_fab_sim.sh add8_sat
     x2c demo flow-check --job reports/fab_jobs/add8_sat
 
@@ -22,7 +22,7 @@ FLOW_SCRIPT = """#!/usr/bin/env bash
 #   bash run_fab_flow.sh <op> [clock target in MHz]       (run from anywhere; results are copied back next to this script)
 # Without a clock target nextpnr uses its default (12 MHz) and stops with an error when a design is slower than that.
 # Three steps, because FABulous 2.2.0 does NOT connect the pins of a custom design: it leaves .io_in() .io_out() .io_oeb() empty and
-# Yosys then removes all the logic. tools/fab_connect.py writes the connections between "generate wrapper" and "compile".
+# Yosys then removes all the logic. src/x2c/verification/fab_connect.py writes the connections between "generate wrapper" and "compile".
 set -uo pipefail
 OP="${1:?usage: run_fab_flow.sh <op> [clock target in MHz]}"
 FREQ="${2:-}"
@@ -40,7 +40,7 @@ PROJ="$(basename "$DEMO")"
 rm -f "$DEMO/user_design/${OP}_fab.bin" "$DEMO/user_design/${OP}_fab.fasm" "$DEMO/user_design/${OP}_fab_npnr_log.txt"
 : > "$HERE/flow_console.log"
 FABulous -p "$PROJ" run "load_fabric; run_FABulous_fabric; gen_user_design_wrapper user_design/${OP}_fab.v user_design/top_wrapper.v; exit" 2>&1 | tee -a "$HERE/flow_console.log"
-python3 "$ROOT/tools/fab_connect.py" "$DEMO/user_design/top_wrapper.v" "${OP}_fab" 2>&1 | tee -a "$HERE/flow_console.log"
+python3 "$ROOT/src/x2c/verification/fab_connect.py" "$DEMO/user_design/top_wrapper.v" "${OP}_fab" 2>&1 | tee -a "$HERE/flow_console.log"
 if [ "${PIPESTATUS[0]}" != "0" ]; then echo 97 > "$HERE/exit_code.txt"; echo "could not connect the pins: see above"; exit 1; fi
 FABulous -p "$PROJ" run "load_fabric; compile_design ./user_design/${OP}_fab.v${EXTRA}; exit" 2>&1 | tee -a "$HERE/flow_console.log"
 echo "${PIPESTATUS[0]}" > "$HERE/exit_code.txt"
@@ -90,7 +90,7 @@ def main(argv=None):
         wrapper_layout(a.op)
     except ValueError as e:
         sys.exit(f"cannot wrap {a.op}: {e}. Only a single wide input can be loaded in two steps; several inputs that do not fit are not built yet.")
-    src = Path("reports/rtl") / f"{a.op}.v"
+    src = Path("hardware/operators") / f"{a.op}.v"
     if not src.exists():
         sys.exit(f"{src} not found: run  x2c agent a2 --op {a.op}  first (only A2-verified Verilog is wrapped)")
     text = make_fab_wrapper(a.op, src.read_text(encoding="utf-8"))

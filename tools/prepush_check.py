@@ -26,7 +26,7 @@ _HERE = Path(__file__).resolve().parent
 ROOT = _HERE.parent if _HERE.name == "tools" else _HERE
 CLONES = ("BMsemi_Model", "sky130-reram-fpga")
 FORBIDDEN = CLONES + ("venv", ".venv", "env", "chip_build", "deploy", "__pycache__", ".pytest_cache")
-REPORTS_ALLOWED = ("reports/rtl/",)                   # A2's verified operators are kept; other reports are generated
+REPORTS_ALLOWED = ()                                  # reports/ is generated output only (A2's operators: hardware/operators/)
 BINARY_EXT = {".bit", ".bin", ".npz", ".npy", ".png", ".jpg", ".pdf", ".docx", ".zip", ".vvp", ".pyc"}
 SECRETS = [
     ("Groq API key", re.compile(r"gsk_[A-Za-z0-9]{20,}")),
@@ -57,7 +57,7 @@ def forbidden(p):
     if any(x in FORBIDDEN for x in parts) or any(x.endswith("_to_delete") for x in parts):
         return "cloned repo / environment / generated folder"
     if parts[0] == "reports" and not p.startswith(REPORTS_ALLOWED):
-        return "generated report (only reports/rtl/ is kept)"
+        return "generated report"
     if parts[-1] == ".env" or parts[-1].endswith(".env"):
         return "environment file (holds keys)"
     if parts[-1] in ("inventory.json", "inventory_report.txt"):

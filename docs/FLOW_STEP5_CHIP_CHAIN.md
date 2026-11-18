@@ -55,7 +55,7 @@ The chain's `sim` stage catches it and names the cause (`explain_mismatch`, a ru
 `primitives/IOBUF/yosys/primitives/IOBUF.v` drives the pad when `EN=0`. The techmap ties `EN=1` on outputs, and the chip
 passes EN out as `fabric_io_oe_o` with `gpio_oeb = ~oe` (`src/double_wide_openframe_project_wrapper.v` l.122). So on
 the chip, `EN=1` drives. With the repo model every output of a synthesized design floats.
-`sim/IOBUF_chip_sim.v` has the chip's polarity; the repo is not edited.
+`hardware/sim/IOBUF_chip_sim.v` has the chip's polarity; the repo is not edited.
 
 ## Finding 3: `prims.v` LUTFF_SSE uses an undeclared `R` (l.173)
 Icarus treats every unused module as a top and stops on it. The chain selects the testbench with `-s`, so that cell
@@ -112,7 +112,7 @@ Your demo chain tests give identical results with the old and new file. Full dif
 
 ## New files
 - verification/chip_chain.py
-- sim/IOBUF_chip_sim.v
+- hardware/sim/IOBUF_chip_sim.v
 - tests/test_chip_chain.py
 - tests/fixtures/chip_chain/ (recorded netlist simulations, flow report, nextpnr timing lines)
 

@@ -5,7 +5,7 @@ RTL agent (A2): an LLM writes Verilog for an eFPGA-side operator; Yosys + a NumP
     x2c agent a2 --llm groq --op relu8 # a real LLM (GROQ_API_KEY must be set in this window)
     x2c agent a2 --list
 
-Verilog is saved to reports/rtl/<op>.v ONLY after the checker passes. Op conventions are ASSUMED (see verification/rtl_check.py).
+Verilog is saved to hardware/operators/<op>.v ONLY after the checker passes. Op conventions are ASSUMED (see verification/rtl_check.py).
 Evidence level: Yosys RTL evaluation vs NumPy golden (NOT nextpnr, NOT bitstream, NOT silicon).
 """
 import argparse

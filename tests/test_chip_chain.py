@@ -94,7 +94,7 @@ def test_missing_fasm_is_named():
 
 
 def test_iobuf_stand_in_has_chip_polarity():
-    text = (ROOT / "sim" / "IOBUF_chip_sim.v").read_text()
+    text = (ROOT / "hardware" / "sim" / "IOBUF_chip_sim.v").read_text()
     assert "assign PAD = EN_mux ? IN_mux : 1'bz;" in text and "module IOBUF" in text
 
 
@@ -187,8 +187,8 @@ class FakeUbuntu:
 @pytest.fixture
 def work(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "reports" / "rtl").mkdir(parents=True)
-    (tmp_path / "reports" / "rtl" / "relu8.v").write_text(reference("relu8"))
+    (tmp_path / "hardware" / "operators").mkdir(parents=True)
+    (tmp_path / "hardware" / "operators" / "relu8.v").write_text(reference("relu8"))
     return tmp_path
 
 

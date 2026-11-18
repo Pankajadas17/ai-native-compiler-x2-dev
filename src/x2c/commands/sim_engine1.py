@@ -1,9 +1,9 @@
 """Flow step 4 check: the X2 engine (bridge + on-fabric recombination) end to end.
 
-A host drives examples/chip_designs/x2_engine.v through its pins only: it streams the packed command stream
+A host drives hardware/designs/x2_engine.v through its pins only: it streams the packed command stream
 (flow step 1), sets the input slice of each COMPUTE pass, reads the finished partial outputs from the on-fabric
 accumulators, and adds row folds. The X2 block is the BM Labs behavioral model wired like the chip
-(sim/RERAM_CIM_32x32_sim.v). 1-bit cells only: the chip's commands cannot program 4-bit cells.
+(hardware/sim/RERAM_CIM_32x32_sim.v). 1-bit cells only: the chip's commands cannot program 4-bit cells.
 
 Ubuntu terminal:   x2c sim engine1 --sim
 Any terminal:      x2c sim engine1           (re-checks logs already in chip_build/x2_engine_sim/)
@@ -31,8 +31,8 @@ from x2c.compiler import x2_pack as xp  # noqa: E402
 from x2c.compiler.partition import load_hardware  # noqa: E402
 
 OUT = ROOT / "chip_build" / "x2_engine_sim"
-SOURCES = [ROOT / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "examples" / "chip_designs" / "x2_engine.v",
-           ROOT / "sim" / "x2_engine_tb.v"]
+SOURCES = [ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "hardware" / "designs" / "x2_engine.v",
+           ROOT / "hardware" / "sim" / "x2_engine_tb.v"]
 PARAMS = ("TARGET_SET1", "TARGET_SET2", "TARGET_RESET1", "TARGET_RESET2", "NO_OF_CLK_CYCLES", "COUNTER_VALUE",
           "TDC_TIME_OUT", "TDC_DEAD_TIME")
 

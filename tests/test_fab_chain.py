@@ -302,9 +302,9 @@ class FakeUbuntu:
 @pytest.fixture
 def proj(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "reports" / "rtl").mkdir(parents=True)
+    (tmp_path / "hardware" / "operators").mkdir(parents=True)
     for op in ("add8_sat", "relu8"):
-        (tmp_path / "reports" / "rtl" / f"{op}.v").write_text(REFERENCE_VERILOG[op])
+        (tmp_path / "hardware" / "operators" / f"{op}.v").write_text(REFERENCE_VERILOG[op])
     return tmp_path
 
 
@@ -401,14 +401,14 @@ def test_asking_for_an_operator_that_cannot_be_wrapped_is_refused(proj):
 
 
 def test_a_bad_existing_verilog_file_is_not_trusted(proj, capsys):
-    (proj / "reports" / "rtl" / "relu8.v").write_text("module relu8(input signed [7:0] x, output signed [7:0] y); assign y = x; endmodule\n")
+    (proj / "hardware" / "operators" / "relu8.v").write_text("module relu8(input signed [7:0] x, output signed [7:0] y); assign y = x; endmodule\n")
     assert run_main(["--op", "relu8"], FakeUbuntu()) == 0              # re-check failed -> A2 (mock) wrote the reference again
     assert "existing file failed its re-check" in capsys.readouterr().out
 
 
 def test_real_llm_without_a_key_is_blocked_not_run(proj, capsys, monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    (proj / "reports" / "rtl" / "relu8.v").unlink()
+    (proj / "hardware" / "operators" / "relu8.v").unlink()
     assert run_main(["--op", "relu8", "--llm", "groq"], FakeUbuntu()) == 1
     out = capsys.readouterr().out
     assert "GROQ_API_KEY is not set" in out and "NOT RUN" in out

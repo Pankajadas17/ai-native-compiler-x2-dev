@@ -28,3 +28,8 @@ packages = ["src/x2c"]
 
 [project.scripts]
 x2c = "x2c.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "src"]
+markers = ['slow: heavier tests (real-model workloads); skip with -m "not slow"']

@@ -2,7 +2,7 @@
 
 Any terminal (Python model of the recombiner steps only):
     x2c sim recombine
-Ubuntu terminal (also simulates examples/chip_designs/x2_recombiner.v in Icarus):
+Ubuntu terminal (also simulates hardware/designs/x2_recombiner.v in Icarus):
     x2c sim recombine --sim
 
 Counts come from two sources:
@@ -31,8 +31,8 @@ from x2c.compiler.partition import load_hardware  # noqa: E402
 from x2c.verification.rtl_check import golden_x2_acc_step  # noqa: E402
 
 OUT = ROOT / "chip_build" / "x2_recombine"
-RTL = ROOT / "examples" / "chip_designs" / "x2_recombiner.v"
-TB = ROOT / "sim" / "x2_recombiner_tb.v"
+RTL = ROOT / "hardware" / "designs" / "x2_recombiner.v"
+TB = ROOT / "hardware" / "sim" / "x2_recombiner_tb.v"
 PACK_FIX = ROOT / "tests" / "fixtures" / "x2_pack"
 
 

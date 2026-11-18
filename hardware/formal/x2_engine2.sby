@@ -1,4 +1,4 @@
-# Manual run (Ubuntu):  cd formal && sby -f x2_engine2.sby bit4     (python3 run_formal.py --part engine does the same, plus a broken copy)
+# Manual run (Ubuntu):  cd hardware/formal && sby -f x2_engine2.sby bit4     (x2c formal --part engine does the same, plus a broken copy)
 [tasks]
 bit4
 bit1
@@ -20,4 +20,4 @@ prep -top x2_engine2
 [files]
 RERAM_CIM_32x32_formal.v
 x2_engine2_props.vh
-../examples/chip_designs/x2_engine2.v
+../designs/x2_engine2.v

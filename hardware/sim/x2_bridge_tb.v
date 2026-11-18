@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
-// bm_verif testbench: a host driving examples/chip_designs/x2_bridge.v through its pins only.
-// Reads the same vector file as sim/x2_vector_tb.sv ("CFG ..." line, then "B mode row col pwm last all").
+// bm_verif testbench: a host driving hardware/designs/x2_bridge.v through its pins only.
+// Reads the same vector file as hardware/sim/x2_vector_tb.sv ("CFG ..." line, then "B mode row col pwm last all").
 // The X2 parameters are the bridge's parameters (set with iverilog -P). Log: "R mode col count last", "DONE beats results cycles".
 module x2_bridge_tb;
   parameter [15:0] TARGET_SET1 = 0, TARGET_SET2 = 0, TARGET_RESET1 = 0, TARGET_RESET2 = 0;

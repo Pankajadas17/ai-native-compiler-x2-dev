@@ -15,7 +15,7 @@ Cost model, CALIBRATED on the four X2 engine simulations of flow step 4 (BM beha
     values; the calibration runs used 21-29 % of it);
   * compute per MVM: MVM + BEAT * rows used in the tile (every row is driven).
 Not modelled (stated in every result): eFPGA operators between X2 layers (0 cycles), host transfers, reprogramming
-between inferences. Using both blocks at once is BUILT and MEASURED: examples/chip_designs/x2_engine2.v (35/36 pins, both X2
+between inferences. Using both blocks at once is BUILT and MEASURED: hardware/designs/x2_engine2.v (35/36 pins, both X2
 sites; 16.7 MHz 1-bit, 14.5 MHz 4-bit) cut the latency of the 4 engine layers by 43-54 %, and simulate() predicted every
 run within 0.05 % (x2c sim engine2). The one-block x2_engine.v runs only schedules that use a single block.
 """

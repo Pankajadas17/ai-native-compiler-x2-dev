@@ -50,7 +50,7 @@ def _connections(text, instance_marker):
 def test_bridge_connects_every_primitive_port(repo):
     prim = set(re.findall(r"(?:input|output)\s+wire\s+([A-Z_0-9]+)", repo.read_text(PRIM)))
     assert len(prim) == 58
-    bridge = (ROOT / "examples" / "chip_designs" / "x2_bridge.v").read_text()
+    bridge = (ROOT / "hardware" / "designs" / "x2_bridge.v").read_text()
     conns = _connections(bridge, ") x2 (")
     assert prim == conns
 
@@ -58,7 +58,7 @@ def test_bridge_connects_every_primitive_port(repo):
 def test_sim_stand_in_wires_the_macro_like_the_chip(repo):
     chip = repo.read_text("src/fabric_wrapper.sv")
     want = _connections(chip, "sky130_bmlabs_reram__cim32x32 reram_0 (")
-    stand_in = (ROOT / "sim" / "RERAM_CIM_32x32_sim.v").read_text()
+    stand_in = (ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v").read_text()
     got = _connections(stand_in, "sky130_bmlabs_reram__cim32x32 macro (")
     assert got == want and len(want) == 44
 

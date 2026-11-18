@@ -89,7 +89,7 @@ def test_memory_block_and_dead_simulation(jobs):
 
 
 def test_flow_env_and_rtl_causes(jobs):
-    assert cands(jobs, result("flow", "fail", "FABulous could not connect the pins of the wrapper (tools/fab_connect.py refused); see flow_console.log")) == ["pins_not_connected"]
+    assert cands(jobs, result("flow", "fail", "FABulous could not connect the pins of the wrapper (src/x2c/verification/fab_connect.py refused); see flow_console.log")) == ["pins_not_connected"]
     (jobs / "exit_code.txt").write_text("97\n")
     assert cands(jobs, result("flow", "fail", "something else")) == ["pins_not_connected"]
     (jobs / "exit_code.txt").write_text("1\n")

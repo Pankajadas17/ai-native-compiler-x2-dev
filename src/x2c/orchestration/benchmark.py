@@ -50,7 +50,7 @@ STAGE_STATUS = [
      "how": ("A2 (rtl_agent) writes Verilog for relu8, add8_sat, requant_i32_i8 and x2_acc_step; the X2 bridge / "
              "recombiner / engine are hand-written chip designs"),
      "missing": "Verilog is not generated from a BMsemi workload's IR; operators are a fixed list",
-     "where": ["src/x2c/agents/rtl_agent.py", "examples/chip_designs/x2_engine.v"]},
+     "where": ["src/x2c/agents/rtl_agent.py", "hardware/designs/x2_engine.v"]},
     {"id": "S06", "name": "lint / assertions / equivalence", "status": "partial",
      "how": ("Yosys parse + check, every operator evaluated against NumPy on all/sampled vectors; chip wrappers checked "
              "the same way; synthesized netlists simulated against NumPy"),

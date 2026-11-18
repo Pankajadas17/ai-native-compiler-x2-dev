@@ -41,7 +41,7 @@ CAUSES = {
         "seen": "real runs: Ubuntu stopped answering after a crash"},
     "pins_not_connected": {
         "suspect": "the design's pins were not connected in FABulous' top wrapper, so the logic was removed or the flow stopped",
-        "fix": "check that the wrapper module is the FIRST module in <op>_fab.v and that tools/fab_connect.py ran (see flow_console.log)",
+        "fix": "check that the wrapper module is the FIRST module in <op>_fab.v and that src/x2c/verification/fab_connect.py ran (see flow_console.log)",
         "seen": "real run: FABulous 2.2.0 left .io_in() empty and Yosys deleted all logic (0 logic cells)"},
     "timing_not_met": {
         "suspect": "the design is slower than the clock target: nextpnr's delay model gives a lower maximum frequency, so it wrote no bitstream",
@@ -236,7 +236,7 @@ CHIP_CAUSES = {
         "seen": "real run (your machine, 2026-11-13): requant_i32_i8 219/485 wrong, all with negative inputs, 4 MACC blocks"},
     "chip_netlist_outputs_undefined": {
         "suspect": "the synthesized netlist drove no defined value on the result pins (x/z): a pin is undriven or a simulation model is wrong",
-        "fix": "check the IOBUF model in use (sim/IOBUF_chip_sim.v, chip polarity: EN=1 drives) and that the result pins are outputs in the netlist",
+        "fix": "check the IOBUF model in use (hardware/sim/IOBUF_chip_sim.v, chip polarity: EN=1 drives) and that the result pins are outputs in the netlist",
         "seen": "bm_verif sandbox: with the repo's IOBUF sim model every output floated"},
     "chip_netlist_differs": {
         "suspect": "the synthesized netlist computes defined but wrong values: synthesis did not preserve the design",

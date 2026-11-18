@@ -8,7 +8,7 @@ Yosys then deletes all user logic as unused: 0 logic cells, empty FASM, all-zero
 This tool writes the same connections FABulous itself uses for its demo design:
     .io_in(IO_1_bidirectional_frame_config_pass_O), .io_out(..._I), .io_oeb(..._T)
 
-    python3 tools/fab_connect.py <top_wrapper.v> <user_top_module>
+    python3 src/x2c/verification/fab_connect.py <top_wrapper.v> <user_top_module>
 Exit code 0 = connected (or already connected); non-zero = could not connect (the flow must not be run).
 """
 import re

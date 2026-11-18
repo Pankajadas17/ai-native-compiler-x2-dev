@@ -68,14 +68,14 @@ def test_a_missed_result_is_caught(hws):
 
 
 def test_stand_in_delays_every_output():
-    text = (ROOT / "sim" / "RERAM_CIM_32x32_sim.v").read_text()
+    text = (ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v").read_text()
     outs = set(re.findall(r"output\s+wire\s+([A-Z_0-9]+)", text))
     delayed = set(re.findall(r"assign\s+#1\s+([A-Z_0-9]+)\s*=", text))
     assert len(outs) == 32 and outs == delayed     # 21 data + 11 status/handshake
 
 
 def test_engine_rtl_states_the_same_rule():
-    rtl = (ROOT / "examples" / "chip_designs" / "x2_engine.v").read_text()
+    rtl = (ROOT / "hardware" / "designs" / "x2_engine.v").read_text()
     for frag in ("CPW   = 2 * ((8 + CELL_BITS - 1) / CELL_BITS)", "slot    = r_col % CPW", "r_neg   = (slot >= HALF)",
                  "r_shift = (slot % HALF) * CELL_BITS + (slice ? SPLIT : 0)", "r_acc   = r_col / CPW"):
         assert frag in rtl, frag

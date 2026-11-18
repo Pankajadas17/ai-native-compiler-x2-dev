@@ -26,7 +26,7 @@ Two real tool behaviours found while calibrating:
 * Over capacity shows up both in the utilisation table (`MACC_8x8_20: 20/18`) and as
   `no BELs remaining to implement cell type ...`.
 
-## Examples (`examples/chip_designs/`, `--examples` checks each gives the expected result)
+## Examples (`hardware/designs/`, `--examples` checks each gives the expected result)
 | Example | Expected | Why |
 |---|---|---|
 | repo_counter (counter.v from the repo) | ok | 11 pins, 9 logic cells |

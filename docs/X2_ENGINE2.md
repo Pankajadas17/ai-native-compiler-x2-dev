@@ -1,7 +1,7 @@
 # Two-block X2 engine: both X2 blocks at once, measured
 
 A1's fastest schedules program one X2 block while the other computes, but the flow-step-4 engine drove only one block.
-`examples/chip_designs/x2_engine2.v` drives both. It has the same column rule, the same command format, and per-block
+`hardware/designs/x2_engine2.v` drives both. It has the same column rule, the same command format, and per-block
 accumulator banks.
 
 ## Pins (35 of 36)
@@ -46,8 +46,8 @@ stage with forwarding fixed it. 4-bit is size- and timing-checked only, because 
 
 ## Changes
 - **New:**
-  - examples/chip_designs/x2_engine2.v and x2_engine2_4bit.v
-  - sim/x2_engine2_tb.v (one command queue per block, sharing the host port)
+  - hardware/designs/x2_engine2.v and x2_engine2_4bit.v
+  - hardware/sim/x2_engine2_tb.v (one command queue per block, sharing the host port)
   - x2c sim engine2
   - tests/test_x2_engine2.py and tests/fixtures/x2_engine2/
 - `x2c build`: two EXAMPLES lines after `x2_engine_4bit`:

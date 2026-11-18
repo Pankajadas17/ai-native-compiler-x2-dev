@@ -1,7 +1,7 @@
 """Flow step 3 check: the X2 controller (host bridge) on the eFPGA.
 
-A host drives examples/chip_designs/x2_bridge.v through its 30 pins only; the bridge feeds the chip's X2 primitive,
-simulated by sim/RERAM_CIM_32x32_sim.v = the BM Labs X2 behavioral model wired exactly as src/fabric_wrapper.sv does.
+A host drives hardware/designs/x2_bridge.v through its 30 pins only; the bridge feeds the chip's X2 primitive,
+simulated by hardware/sim/RERAM_CIM_32x32_sim.v = the BM Labs X2 behavioral model wired exactly as src/fabric_wrapper.sv does.
 The command streams are flow step 1's packed layers (1-bit cells: the only cells the chip's X2 commands can program).
 
 Ubuntu terminal:   x2c sim bridge --sim
@@ -30,8 +30,8 @@ from x2c.compiler import x2_pack as xp  # noqa: E402
 from x2c.compiler.partition import load_hardware  # noqa: E402
 
 OUT = ROOT / "chip_build" / "x2_bridge_sim"
-SOURCES = [ROOT / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "examples" / "chip_designs" / "x2_bridge.v",
-           ROOT / "sim" / "x2_bridge_tb.v"]
+SOURCES = [ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "hardware" / "designs" / "x2_bridge.v",
+           ROOT / "hardware" / "sim" / "x2_bridge_tb.v"]
 DIRECT = ROOT / "tests" / "fixtures" / "x2_pack"
 PARAMS = ("TARGET_SET1", "TARGET_SET2", "TARGET_RESET1", "TARGET_RESET2", "NO_OF_CLK_CYCLES", "COUNTER_VALUE",
           "TDC_TIME_OUT", "TDC_DEAD_TIME")

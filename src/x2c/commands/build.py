@@ -21,7 +21,7 @@ from x2c.chip.chip_flow import DEFAULT_OUT, run_flow  # noqa: E402
 from x2c.chip.chip_repo import ChipRepo  # noqa: E402
 
 PROFILE = ROOT / "specifications" / "chip_profile.json"
-EX = ROOT / "examples" / "chip_designs"
+EX = ROOT / "hardware" / "designs"
 # name -> (rtl source or list of sources, top, expected status, expected failure cause)
 EXAMPLES = {
     "repo_counter": ("REPO:user_designs/designs/classic/counter/counter.v", "counter", "ok", None),

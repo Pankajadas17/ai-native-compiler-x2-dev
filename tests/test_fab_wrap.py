@@ -143,8 +143,8 @@ def test_prep_refuses_unverified_or_unwrappable(tmp_path, monkeypatch):
 
 def test_prep_writes_the_job_folder(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "reports" / "rtl").mkdir(parents=True)
-    (tmp_path / "reports" / "rtl" / "add8_sat.v").write_text(REFERENCE_VERILOG["add8_sat"])
+    (tmp_path / "hardware" / "operators").mkdir(parents=True)
+    (tmp_path / "hardware" / "operators" / "add8_sat.v").write_text(REFERENCE_VERILOG["add8_sat"])
     assert prep_main(["--op", "add8_sat"]) == 0
     job = tmp_path / "reports" / "fab_jobs" / "add8_sat"
     assert (job / "add8_sat_fab.v").exists() and (job / "run_fab_flow.sh").read_text() == FLOW_SCRIPT

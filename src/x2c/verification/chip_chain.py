@@ -20,7 +20,7 @@ the remaining unchecked link is nextpnr's FASM writer and the silicon.
 Two repo issues found and handled here WITHOUT editing the repo:
   * primitives/IOBUF/yosys/primitives/IOBUF.v drives the pad when EN=0, but the techmap (IOBUF_map.v) ties EN=1 on
     outputs, and the chip passes EN out as fabric_io_oe_o with gpio_oeb = ~oe (src/double_wide_openframe_project_wrapper.v
-    l.122): on the chip EN=1 drives. Simulated with the repo model, every output floats. sim/IOBUF_chip_sim.v has the
+    l.122): on the chip EN=1 drives. Simulated with the repo model, every output floats. hardware/sim/IOBUF_chip_sim.v has the
     chip's polarity.
   * primitives/FABULOUS_LC/yosys/primitives/prims.v LUTFF_SSE uses an undeclared R (l.173). Icarus elaborates every
     unused module as a top, so the testbench is selected with -s and the broken cell is never elaborated.
@@ -48,9 +48,9 @@ HALF, PIN_FALLBACK = 16, 36
 EVIDENCE_LEVEL = ("yosys_rtl_evaluation + real_chip_flow(repo techmaps, nextpnr, bitstream, V0 audit) + "
                   "synthesized_netlist_simulation_vs_numpy (NOT configured fabric, NOT timing-annotated, NOT silicon)")
 ALWAYS_NOT_CHECKED = ("the configured fabric (tile RTL + bitstream) in simulation", "timing-annotated simulation", "silicon")
-SIM_SRC = ROOT / "sim" / "IOBUF_chip_sim.v"
+SIM_SRC = ROOT / "hardware" / "sim" / "IOBUF_chip_sim.v"
 PRIMS = ("ip/fabulous-tiles/primitives/FABULOUS_LC/yosys/primitives/prims.v",          # every model the repo's synth uses,
-         "ip/fabulous-tiles/primitives/GBUF/yosys/primitives/GBUF.v",                    # except IOBUF (sim/IOBUF_chip_sim.v)
+         "ip/fabulous-tiles/primitives/GBUF/yosys/primitives/GBUF.v",                    # except IOBUF (hardware/sim/IOBUF_chip_sim.v)
          "ip/fabulous-tiles/primitives/MACC_8x8_20/yosys/primitives/MACC_8x8_20.v",
          "ip/fabulous-tiles/primitives/RAM_32x4_2R_1W/yosys/primitives/RAM_32x4_2R_1W.v")
 
@@ -117,7 +117,7 @@ def chip_layout(op, pins=None):
         name = next(iter(s["inputs"]))
         return {"mode": "two_step", "pins": 1 + HALF + 1 + ow, "in_name": name, "in_width": in_bits, "half": HALF,
                 "out_name": on, "out_width": ow}
-    why = " (it runs inside examples/chip_designs/x2_engine.v, flow step 4)" if op == "x2_acc_step" else ""
+    why = " (it runs inside hardware/designs/x2_engine.v, flow step 4)" if op == "x2_acc_step" else ""
     raise ValueError(f"{op} needs 1 clk + {in_bits} input + {ow} result pins = {1 + in_bits + ow}; the chip has {pins}{why}")
 
 
@@ -414,7 +414,7 @@ def run_netlist_sim(op, repo=None):
     if r.returncode:
         raise SystemExit("yosys could not write the netlist:\n" + r.stderr[-1500:])
     tb = job / f"{top}_tb.v"
-    srcs = [repo.path(INPUT_FILES["x2_behavioral"]), ROOT / "sim" / "RERAM_CIM_32x32_sim.v", SIM_SRC,
+    srcs = [repo.path(INPUT_FILES["x2_behavioral"]), ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", SIM_SRC,
             *[repo.path(p) for p in PRIMS], job / "netlist.v", tb]
     r = subprocess.run(["iverilog", "-g2012", "-s", "chip_chain_tb", "-o", str(job / "netlist.vvp"), *map(str, srcs)],
                        capture_output=True, text=True)
@@ -504,7 +504,7 @@ def build_chip_steps(op, cfg, exec_fn, preflight, rtl_step, say=print):
         return exec_fn(fc.build_command(cfg.runner, sp, args, cfg.distro), timeout, cfg.heartbeat_s, say)
 
     def prep():
-        core = Path("reports/rtl") / f"{op}.v"
+        core = Path("hardware/operators") / f"{op}.v"
         if not core.is_file():
             return "fail", f"no verified core {core.as_posix()} (the rtl stage writes it)"
         job.mkdir(parents=True, exist_ok=True)

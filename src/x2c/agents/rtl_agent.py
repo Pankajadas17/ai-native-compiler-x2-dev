@@ -122,7 +122,7 @@ def _converse(llm, session, max_steps, log):
     return (action.text, "finished", steps) if action.kind == "final" else ("", "step_limit_reached", steps)
 
 
-def run_rtl_agent(llm, op, out_dir="reports/rtl", max_steps=10, log_path="reports/rtl_agent_log.jsonl"):
+def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path="reports/rtl_agent_log.jsonl"):
     if op not in OPS:
         raise ValueError(f"unknown op '{op}'; known: {sorted(OPS)}")
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)

@@ -23,7 +23,7 @@ ROOT = paths.ROOT
 from x2c.chip.chip_repo import INPUT_FILES, ChipRepo  # noqa: E402
 from x2c.chip.x2_check import all_scenarios, compare, write_results, write_vectors  # noqa: E402
 
-TB = ROOT / "sim" / "x2_vector_tb.sv"
+TB = ROOT / "hardware" / "sim" / "x2_vector_tb.sv"
 OUT = ROOT / "chip_build" / "x2_check"
 
 

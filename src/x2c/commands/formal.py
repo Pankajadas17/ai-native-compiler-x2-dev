@@ -61,7 +61,7 @@ def main(argv=None):
     if "spec" in parts:
         print("SPEC: A2 operators vs independent specs, every input (Yosys SAT)")
         for op in F.OPS:
-            rtl = (ROOT / "reports" / "rtl" / f"{op}.v").read_text(encoding="utf-8")
+            rtl = (ROOT / "hardware" / "operators" / f"{op}.v").read_text(encoding="utf-8")
             r = F.prove_spec(op, rtl, WORK / "spec" / op, env)
             rows.append(row(f"spec {op}", "proved", r["result"], f"{r['seconds']} s"))
             old, new = F.MUTANTS[op]
@@ -71,14 +71,14 @@ def main(argv=None):
     if "netlist" in parts:
         print("NETLIST: chip synthesis of each operator vs its RTL, every input (repo primitive models)")
         for op in F.OPS:
-            rtl = ROOT / "reports" / "rtl" / f"{op}.v"
+            rtl = ROOT / "hardware" / "operators" / f"{op}.v"
             net = F.synth_core(op, rtl, WORK / "netlist" / op / "synth", env, repo)
             r = F.prove_netlist(op, rtl, net, WORK / "netlist" / op / "prove", env, repo)
             rows.append(row(f"netlist {op} (signed multiplier map)", "proved", r["result"], f"{r['seconds']} s"))
         op = "requant_i32_i8"
-        net = F.synth_core(op, ROOT / "reports" / "rtl" / f"{op}.v", WORK / "netlist" / "repo_map" / "synth", env, repo,
+        net = F.synth_core(op, ROOT / "hardware" / "operators" / f"{op}.v", WORK / "netlist" / "repo_map" / "synth", env, repo,
                            multiplier=(str(repo.path(F.REPO_MULTIPLIER)), "8 8 2 2 12"))
-        r = F.prove_netlist(op, ROOT / "reports" / "rtl" / f"{op}.v", net, WORK / "netlist" / "repo_map" / "prove", env, repo)
+        r = F.prove_netlist(op, ROOT / "hardware" / "operators" / f"{op}.v", net, WORK / "netlist" / "repo_map" / "prove", env, repo)
         rows.append(row(f"netlist {op} (the REPO's multiplier map)", "counterexample", r["result"], json.dumps(r.get("values", {}))))
     if "lint" in parts:
         print("LINT: Verilator -Wall")
