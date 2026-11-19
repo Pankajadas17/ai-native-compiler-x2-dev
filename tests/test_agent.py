@@ -235,3 +235,46 @@ def test_agent_reports_workload_facts(tmp_path):
     out = run_agent(Two(), "verify", log_path=str(tmp_path / "l.jsonl"))
     assert out["steps"] == 2 and out["verified_workload_facts"]["total"] == 5
     assert out["verified_workload_facts"]["failed"] == 0 and out["warnings"] == []
+
+
+# ------------------------------------------------------------ the agent on Google's harness (stand-in model, no key)
+def _scripted(steps):
+    from tests.fake_model import calls_so_far
+    def s(messages, request):
+        n = sum(1 for m in messages if m.get("role") == "assistant")
+        kind, value = steps[min(n, len(steps) - 1)]
+        return ("text", value) if kind == "say" else ("tool", kind, value)
+    return s
+
+
+@pytest.fixture
+def harness_sdk():
+    pytest.importorskip("google.antigravity", reason="the agent harness is an optional extra: uv sync --extra agents")
+    from tests.fake_model import FakeModel
+    from x2c.agents import harness
+    harness.reset_skipped()
+    return FakeModel, harness
+
+
+def test_on_the_harness_nothing_verified_and_reduced_coverage_are_sent_back(tmp_path, harness_sdk):
+    FakeModel, harness = harness_sdk
+    steps = [("say", "Everything passes."), ("run_suite", {"n_random": 1}), ("say", "Suite passed."),
+             ("run_suite", {}), ("say", "The full suite passed.")]
+    with FakeModel(_scripted(steps)) as fm:
+        out = run_agent(harness.Gemini(model="fake", base_url=fm.url), "verify", log_path=str(tmp_path / "log.jsonl"))
+    told = " ".join(str(m.get("content")) for r in fm.requests for m in r["messages"])
+    assert "Nothing has been verified yet" in told and "standard tests" in told
+    assert out["end_of_turn_sendbacks"] == 2 and out["model"] == "fake" and not out["warnings"]
+    facts = out["verified_facts_from_report"]
+    assert facts["failed"] == 0 and facts["coverage"]["tests_run"] == facts["coverage"]["full_suite_size"]
+    assert "run_suite" in fm.tools_offered() and "get_failures" in fm.tools_offered()
+
+
+def test_on_the_harness_a_failing_suite_must_be_diagnosed(tmp_path, harness_sdk):
+    FakeModel, harness = harness_sdk
+    tools.set_x2_backend(faults.sign_flip)
+    steps = [("run_suite", {}), ("say", "Some tests failed."), ("get_failures", {}), ("say", "The output sign is inverted.")]
+    with FakeModel(_scripted(steps)) as fm:
+        out = run_agent(harness.Gemini(model="fake", base_url=fm.url), "verify", log_path=str(tmp_path / "log.jsonl"))
+    assert out["end_of_turn_sendbacks"] == 1
+    assert out["verified_facts_from_report"]["failed"] > 0 and "sign_inverted" in out["verified_facts_from_report"]["failure_categories"]

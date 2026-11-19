@@ -23,6 +23,10 @@ The agents run on Google's agent harness, the [Antigravity SDK](https://pypi.org
   - A1: the validator accepted its last assignment (`validate_partition`) and, on the chip, its last schedule
     (`validate_schedule`) (at most 2 send-backs). Code still keeps the LLM's plan only if it is legal, and its schedule
     only if it is at least as fast as code's best.
+  - A4 (verification agent): the full standard suite ran (default arguments, never fewer tests) and, if it failed,
+    `get_failures` was read (at most 2 send-backs). The facts in the result are still recomputed from the reports.
+  - A4 (test planner): `coverage_gaps` was called first, at least one spec was accepted and no coverage class is left
+    open (at most 2 send-backs). The Python oracle and the replay against every bug are code, as before.
 - Models: `BM_LLM_MODEL` (default `gemini-3.5-flash`), then `BM_LLM_FALLBACKS` (default `gemini-3.8-flash`). The next
   model is tried when one is busy (503), out of quota (429) or not available (404); a model whose daily quota is used up,
   or that does not exist, is skipped for the rest of the run. With no model left, the rules answer. A wrong or missing
@@ -34,7 +38,7 @@ The agents run on Google's agent harness, the [Antigravity SDK](https://pypi.org
 - Install: `uv sync --extra agents`. The tests use an offline stand-in model (`tests/fake_model.py`): no key needed.
 
 On the harness so far: A3 (`x2c agent a3 --llm gemini`, `x2c eval a3 --llm gemini`), A2 (`x2c agent a2 --llm gemini`)
-and A1 (`x2c agent a1 --llm gemini`).
+A1 (`x2c agent a1 --llm gemini`) and A4 (`x2c agent a4 --llm gemini`, `x2c eval a4 --llm gemini`).
 `--llm mock` needs no key and is not a real model.
 
 ## A1: the X2 schedule

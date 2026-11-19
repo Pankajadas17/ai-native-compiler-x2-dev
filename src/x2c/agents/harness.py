@@ -217,6 +217,78 @@ def _recording(fn, state, log):
     return wrapper
 
 
+_SIMPLE = {"string": str, "integer": int, "number": float, "boolean": bool}
+
+
+def _py_type(prop):
+    """JSON-schema property -> (Python annotation, takes_json). Gemini tool schemas hold simple values and arrays of them;
+    an object, or an array of objects, is passed as a JSON string and parsed back here."""
+    kind = prop.get("type")
+    if kind in _SIMPLE:
+        return _SIMPLE[kind], False
+    if kind == "array":
+        item = prop.get("items") or {}
+        if item.get("type") in _SIMPLE:
+            return list[_SIMPLE[item["type"]]], False
+        inner = item.get("items") or {}
+        if item.get("type") == "array" and inner.get("type") in _SIMPLE:
+            return list[list[_SIMPLE[inner["type"]]]], False
+    return str, True
+
+
+def _json_hint(prop):
+    item = prop.get("items") or {}
+    fields = ", ".join((item.get("properties") or prop.get("properties") or {}).keys())
+    shape = "a JSON array of objects" if prop.get("type") == "array" else "a JSON object"
+    return f"Pass {shape}" + (f" with the fields {fields}." if fields else ".")
+
+
+def tools_from_schemas(schemas, call):
+    """Plain functions for the harness from our existing JSON tool schemas ({name, description, input_schema}).
+    Each function calls call(name, args) with only the arguments the model gave, so the existing argument checks run.
+    Every argument is optional unless the schema requires it."""
+    import inspect
+    fns = []
+    for s in schemas:
+        props = s.get("input_schema", {}).get("properties", {}) or {}
+        required = set(s.get("input_schema", {}).get("required") or [])
+        params, json_args, doc_args = [], set(), []
+        for name, prop in props.items():
+            ann, takes_json = _py_type(prop)
+            if takes_json:
+                json_args.add(name)
+            optional = name not in required
+            params.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=None if optional else inspect.Parameter.empty,
+                                            annotation=(ann | None) if optional else ann))
+            desc = prop.get("description", "")
+            if takes_json:
+                desc = (desc + " " if desc else "") + _json_hint(prop)
+            doc_args.append(f"    {name}: {desc or name.replace('_', ' ')}")
+
+        def make(tool_name, jargs):
+            def fn(**kwargs):
+                args = {}
+                for k, v in kwargs.items():
+                    if v is None:
+                        continue
+                    if k in jargs and isinstance(v, str):
+                        try:
+                            v = json.loads(v)
+                        except ValueError as e:
+                            return json.dumps({"error": f"{k} is not valid JSON: {e}"})
+                    args[k] = v
+                out = call(tool_name, args)
+                return out if isinstance(out, str) else json.dumps(out, default=str)
+            return fn
+        fn = make(s["name"], json_args)
+        fn.__name__ = fn.__qualname__ = s["name"]
+        fn.__doc__ = s.get("description", s["name"]) + ("\n\nArgs:\n" + "\n".join(doc_args) if doc_args else "")
+        fn.__signature__ = inspect.Signature(params, return_annotation=str)
+        fn.__annotations__ = {p.name: p.annotation for p in params} | {"return": str}
+        fns.append(fn)
+    return fns
+
+
 def parse_json_object(text):
     """The first {...} object in a reply, or None."""
     m = re.search(r"\{.*\}", text or "", re.S)

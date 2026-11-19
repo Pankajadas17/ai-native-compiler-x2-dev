@@ -62,6 +62,26 @@ def test_model_order(monkeypatch):
     assert h.Gemini(model="a", fallbacks=("b",)).models() == ["a", "b"]
 
 
+def test_tools_from_schemas():
+    """Our JSON tool schemas -> plain functions for the harness; objects travel as JSON strings (Gemini tool schemas
+    cannot hold a free-form object); the arguments the model gave reach our existing call() unchanged."""
+    import inspect
+    calls = []
+    schemas = [{"name": "t1", "description": "A tool.", "input_schema": {"type": "object", "required": ["n"], "properties": {
+        "n": {"type": "integer"}, "xs": {"type": "array", "items": {"type": "string"}},
+        "specs": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "integer"}}}}}}}]
+    (f,) = h.tools_from_schemas(schemas, lambda name, args: calls.append((name, args)) or {"ok": True})
+    sig = inspect.signature(f)
+    assert f.__name__ == "t1" and list(sig.parameters) == ["n", "xs", "specs"]
+    assert sig.parameters["n"].default is inspect.Parameter.empty and sig.parameters["xs"].default is None
+    assert "JSON array of objects with the fields a" in f.__doc__
+    assert json.loads(f(n=1, specs='[{"a": 2}]')) == {"ok": True} and calls[-1] == ("t1", {"n": 1, "specs": [{"a": 2}]})
+    assert "not valid JSON" in f(n=1, specs="[oops") and len(calls) == 1
+    gt = pytest.importorskip("google.genai.types")
+    props = gt.FunctionDeclaration.from_callable_with_api_option(callable=f, api_option="GEMINI_API").parameters.properties
+    assert props["specs"].type == "STRING" and props["xs"].type == "ARRAY" and props["n"].type == "INTEGER"
+
+
 # ------------------------------------------------------------------ the real harness with a stand-in model
 sdk = pytest.importorskip("google.antigravity", reason="the agent harness is an optional extra: uv sync --extra agents")
 

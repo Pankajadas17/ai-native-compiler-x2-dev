@@ -29,29 +29,56 @@ def call_planner_tool(name, arguments):
     return tools.call_tool(name, arguments)
 
 
+def end_check(tools_used):
+    """A4's end-of-turn check (the test planner): it looked at the coverage gaps first, at least one spec was accepted,
+    and no coverage class is left open (at most 2 send-backs). The oracle and the replay are code, as before."""
+    from x2c.verification import test_planner as tp
+    if "coverage_gaps" not in tools_used:
+        return "Call coverage_gaps first; it lists the classes the fixed suite misses and the spec format."
+    specs = tools.get_generated_specs()
+    if not specs:
+        return "No spec has been accepted yet. Call run_generated_tests with specs aimed at the missing classes."
+    missing = tp.coverage_gaps(specs)["missing"]
+    if missing:
+        return (f"These classes are still uncovered: {', '.join(map(str, missing[:10]))}. Call run_generated_tests again "
+                "with specs aimed at them.")
+    return None
+
+
 def plan_tests(llm, max_steps=5, log_path="reports/test_agent_log.jsonl"):
+    """llm: harness.Gemini(...) runs on Google's harness with the end-of-turn check; objects with start /
+    send_tool_results (the offline stand-ins) use the plain loop."""
+    from x2c.agents import harness
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     tools.reset_generated()
     schemas = [s for s in tools.TOOL_SCHEMAS if s["name"] in PLANNER_TOOLS]
-    log = open(log_path, "w", encoding="utf-8")
-    action = llm.start("Plan independent tests to close the coverage gaps.", schemas, system_prompt=TEST_PROMPT)
-    final_text, stopped = "", "finished"
-    for step in range(1, max_steps + 1):
-        if action.kind == "final":
-            final_text = action.text; break
-        results = []
-        for name, args in action.calls:
-            res = call_planner_tool(name, args)
-            log.write(json.dumps({"step": step, "tool": name, "ok": "error" not in res, "t": time.strftime("%H:%M:%S")}) + "\n")
-            results.append((name, res))
-        action = llm.send_tool_results(results)
+    final_text, stopped, extra = "", "finished", {}
+    if isinstance(llm, harness.Gemini):
+        log = harness.jsonl_logger(log_path)
+        run = harness.converse(llm, TEST_PROMPT, "Plan independent tests to close the coverage gaps.",
+                               harness.tools_from_schemas(schemas, call_planner_tool), end_check=lambda reply, used: end_check(used),
+                               max_model_calls=2 * max_steps + 4, log=log)
+        final_text, stopped = run["text"], run["stopped"]
+        extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"], "llm_error": run["llm_error"]}
     else:
-        if action.kind == "final":
-            final_text = action.text
+        log = open(log_path, "w", encoding="utf-8")
+        action = llm.start("Plan independent tests to close the coverage gaps.", schemas, system_prompt=TEST_PROMPT)
+        for step in range(1, max_steps + 1):
+            if action.kind == "final":
+                final_text = action.text; break
+            results = []
+            for name, args in action.calls:
+                res = call_planner_tool(name, args)
+                log.write(json.dumps({"step": step, "tool": name, "ok": "error" not in res, "t": time.strftime("%H:%M:%S")}) + "\n")
+                results.append((name, res))
+            action = llm.send_tool_results(results)
         else:
-            stopped = "step_limit_reached"
-    log.close()
+            if action.kind == "final":
+                final_text = action.text
+            else:
+                stopped = "step_limit_reached"
+        log.close()
     from x2c.verification import test_planner as tp
     specs = tools.get_generated_specs()
     return {"stopped": stopped, "summary": final_text, "specs": specs, "num_specs": len(specs),
-            "coverage_still_missing": tp.coverage_gaps(specs)["missing"], "audit_log": log_path}
+            "coverage_still_missing": tp.coverage_gaps(specs)["missing"], "audit_log": log_path, **extra}
