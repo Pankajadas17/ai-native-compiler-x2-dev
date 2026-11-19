@@ -228,3 +228,69 @@ def test_when_no_model_is_left_the_rules_answer(xx):
         d = run_chain_debug_agent(h.Gemini(model="a", fallbacks=("b",), base_url=fm.url, api_retries=0), "add8_sat", r, jd)
     assert d["stopped"] == "llm_unavailable" and "daily free quota used up" in d["llm_error"]
     assert d["final_cause"] == "bitstream_not_loaded" and d["final_cause_source"] == "rules_fallback (llm unavailable)"
+
+
+# ------------------------------------------------------------------ the small fallback loop and Groq as the last resort
+class _Replying:
+    """A stand-in for Groq in plain_loop: asks for the evidence, then gives the scripted replies; it can take the
+    end-of-turn check's reply (send_text), like GroqLLM."""
+    model_used = "groq-test"
+
+    def __init__(self, replies):
+        self.replies, self.texts_received = list(replies), []
+
+    def start(self, goal, schemas, system_prompt=None):
+        from x2c.agents.llm_client import Action
+        return Action("tool_calls", calls=[("chain_evidence", {"op": "add8_sat"})])
+
+    def send_tool_results(self, results, force_final=False):
+        return self._next()
+
+    def send_text(self, text):
+        self.texts_received.append(text)
+        return self._next()
+
+    def _next(self):
+        from x2c.agents.llm_client import Action
+        return Action("final", text=self.replies.pop(0) if len(self.replies) > 1 else self.replies[0])
+
+
+def test_plain_loop_applies_the_same_end_of_turn_check(xx):
+    r, jd = xx
+    groq = _Replying(["no idea", answer("bitstream_not_loaded")])
+    d = run_chain_debug_agent(groq, "add8_sat", r, jd)
+    assert d["end_of_turn_sendbacks"] == 1 and "ONLY one JSON object" in groq.texts_received[0]
+    assert d["final_cause_source"] == "llm_validated" and d["model"] == "groq-test"
+
+
+def test_the_no_model_stand_ins_behave_as_before(xx):
+    from x2c.agents.chain_debug_agent import MockChainDebugLLM
+    r, jd = xx
+    d = run_chain_debug_agent(MockChainDebugLLM(), "add8_sat", r, jd)
+    assert d["end_of_turn_sendbacks"] == 0 and d["model"] is None and d["final_cause"] == "bitstream_not_loaded"
+
+
+def test_groq_is_the_last_resort_when_every_gemini_model_is_out(xx, monkeypatch):
+    from x2c.agents import llm_client
+    r, jd = xx
+    monkeypatch.setenv("GROQ_API_KEY", "test")
+    monkeypatch.setattr(llm_client, "GroqLLM", lambda *a, **k: _Replying([answer("bitstream_not_loaded")]))
+    with FakeModel(failing(chain([answer("bitstream_not_loaded")]), {"a", "b"}, 429, REAL_429)) as fm:
+        d = run_chain_debug_agent(h.Gemini(model="a", fallbacks=("b",), base_url=fm.url, api_retries=0), "add8_sat", r, jd)
+    assert d["model"] == "groq:groq-test" and d["final_cause_source"] == "llm_validated" and d["llm_error"] is None
+
+
+@pytest.mark.parametrize("why", ["no_groq_key", "groq_fallback_off"])
+def test_without_groq_the_rules_answer(xx, monkeypatch, why):
+    from x2c.agents import llm_client
+    r, jd = xx
+    if why == "no_groq_key":
+        monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("GROQ_API_KEY", "test")
+    monkeypatch.setattr(llm_client, "GroqLLM", lambda *a, **k: pytest.fail("Groq must not be used"))
+    with FakeModel(failing(chain([answer("bitstream_not_loaded")]), {"a"}, 429, REAL_429)) as fm:
+        spec = h.Gemini(model="a", fallbacks=(), base_url=fm.url, api_retries=0, groq_fallback=(why != "groq_fallback_off"))
+        spec.fallbacks = ("a",)                       # only one model
+        d = run_chain_debug_agent(spec, "add8_sat", r, jd)
+    assert d["stopped"] == "llm_unavailable" and d["final_cause_source"] == "rules_fallback (llm unavailable)"

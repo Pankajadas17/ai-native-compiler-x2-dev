@@ -6,11 +6,9 @@ It never edits code or re-runs flows by itself: it proposes, humans/other tools 
 """
 import json
 import re
-import time
 from pathlib import Path
 
 from x2c.agents import harness
-from x2c.agents.llm_client import LLMUnavailable, is_provider_error
 from x2c.verification import debug_tools
 from x2c.verification.knowledge_base import CAUSES, CAUSE_IDS, rule_based_candidates
 
@@ -86,55 +84,18 @@ def _sdk_tools():
 
 
 def run_debug_agent(llm, report_path, max_steps=6, log_path="reports/debug_agent_log.jsonl"):
-    """llm: harness.Gemini(...) runs the agent on Google's harness with the end-of-turn check; an object with
-    start/send_tool_results (the offline stand-ins) uses the plain loop below."""
+    """llm: harness.Gemini(...) (Google's harness, then Groq if every Gemini model is out), or an object with start /
+    send_tool_results (the no-model stand-in MockDebugLLM, GroqLLM, test doubles). Code validates the answer either way."""
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     goal = f"Diagnose the failures in the verification report. report_path={report_path}"
-    if isinstance(llm, harness.Gemini):
-        run = harness.converse(llm, DEBUG_PROMPT, goal, _sdk_tools(),
-                               end_check=lambda text, used: check_answer(text, used, "diagnose_report", CAUSE_IDS),
-                               max_model_calls=max_steps + 6, log=harness.jsonl_logger(log_path))
-        out = _finish(run["text"], run["stopped"], run["steps"], llm, report_path, log_path, run["llm_error"])
-        return {**out, "end_of_turn_sendbacks": run["continues"], "model": run["model"]}
-    log, steps = open(log_path, "w", encoding="utf-8"), 0
-    final_text, stopped, llm_error = "", "finished", None
-    try:
-        final_text, stopped, steps = _converse(llm, goal, max_steps, log)
-    except LLMUnavailable as e:        # the LLM service is down: the deterministic part must still answer
-        llm_error, stopped = str(e)[:400], "llm_unavailable"
-    except Exception as e:  # noqa: BLE001
-        if not is_provider_error(e):   # programming errors and auth problems (401/403) must still raise
-            raise
-        llm_error, stopped = f"{type(e).__name__}: {str(e)[:350]}", "llm_error"
-    log.close()
-    return _finish(final_text, stopped, steps, llm, report_path, log_path, llm_error)
-
-
-def _converse(llm, goal, max_steps, log):
-    steps = 0
-    action = llm.start(goal, debug_tools.DEBUG_TOOL_SCHEMAS, system_prompt=DEBUG_PROMPT)
-    final_text, stopped = "", "finished"
-    for step in range(1, max_steps + 1):
-        if action.kind == "final":
-            final_text = action.text; break
-        results = []
-        for name, args in action.calls:
-            res = debug_tools.call_debug_tool(name, args)
-            steps += 1
-            log.write(json.dumps({"step": step, "tool": name, "args": args, "ok": "error" not in res,
-                                  "t": time.strftime("%H:%M:%S")}) + "\n"); log.flush()
-            results.append((name, res))
-        last = step == max_steps          # last allowed tool round: the next turn must be a final answer
-        if last and getattr(llm, "supports_force_final", False):
-            action = llm.send_tool_results(results, force_final=True)
-        else:
-            action = llm.send_tool_results(results)
-    else:
-        if action.kind == "final":
-            final_text = action.text
-        else:
-            stopped = "step_limit_reached"
-    return final_text, stopped, steps
+    log = harness.jsonl_logger(log_path)
+    run = harness.run(llm, DEBUG_PROMPT, goal, sdk_tools=_sdk_tools(), max_steps=max_steps, max_model_calls=max_steps + 6,
+                      end_check=lambda text, used: check_answer(text, used, "diagnose_report", CAUSE_IDS), log=log,
+                      legacy=dict(schemas=debug_tools.DEBUG_TOOL_SCHEMAS, call=debug_tools.call_debug_tool,
+                                  on_tool=lambda step, name, args, res: log("tool", step=step, tool=name, args=args,
+                                                                            ok="error" not in res)))
+    out = _finish(run["text"], run["stopped"], run["steps"], llm, report_path, log_path, run["llm_error"])
+    return {**out, "end_of_turn_sendbacks": run["continues"], "model": run["model"]}
 
 
 def _finish(final_text, stopped, steps, llm, report_path, log_path, llm_error):

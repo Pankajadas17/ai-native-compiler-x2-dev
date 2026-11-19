@@ -28,7 +28,6 @@ dependencies = [
 [package.optional-dependencies]
 agents = [
     { name = "google-antigravity" },
-    { name = "google-genai" },
     { name = "groq" },
 ]
 chip = [
@@ -44,7 +43,6 @@ dev = [
 requires-dist = [
     { name = "fasm", marker = "extra == 'chip'" },
     { name = "google-antigravity", marker = "extra == 'agents'", specifier = ">=0.1.23,<0.2" },
-    { name = "google-genai", marker = "extra == 'agents'" },
     { name = "groq", marker = "extra == 'agents'" },
     { name = "numpy" },
 ]

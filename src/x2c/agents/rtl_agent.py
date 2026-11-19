@@ -6,11 +6,10 @@ Rule: only a checker 'pass' counts. Nothing the LLM says about its own code is e
 Evidence level: Yosys RTL evaluation vs NumPy golden (NOT nextpnr, NOT bitstream, NOT silicon).
 """
 import json
-import time
 from pathlib import Path
 
 from x2c.agents import harness
-from x2c.agents.llm_client import Action, LLMUnavailable, is_provider_error
+from x2c.agents.llm_client import Action
 from x2c.verification.rtl_check import EVIDENCE_LEVEL, OPS, check_rtl, describe_op
 
 MAX_SUBMISSIONS = 4
@@ -103,26 +102,6 @@ class _Session:
             return {"error": f"{type(e).__name__}: {e}"}
 
 
-def _converse(llm, session, max_steps, log):
-    steps = 0
-    action = llm.start(f"Write Verilog for operator '{session.op}'.", RTL_TOOL_SCHEMAS, system_prompt=RTL_PROMPT)
-    for step in range(1, max_steps + 1):
-        if action.kind == "final":
-            return action.text, "finished", steps
-        results = []
-        for name, args in action.calls:
-            res = session.call(name, args)
-            steps += 1
-            log.write(json.dumps({"step": step, "tool": name, "status": res.get("status"), "stage": res.get("stage"),
-                                  "t": time.strftime("%H:%M:%S")}) + "\n"); log.flush()
-            results.append((name, res))
-        if step == max_steps and getattr(llm, "supports_force_final", False):
-            action = llm.send_tool_results(results, force_final=True)
-        else:
-            action = llm.send_tool_results(results)
-    return (action.text, "finished", steps) if action.kind == "final" else ("", "step_limit_reached", steps)
-
-
 def end_check(session, tools_used):
     """A2's end-of-turn check: the agent may stop only when the CHECKER passed one of its submissions (or no submission
     is left). What the model says about its own Verilog is never evidence. Returns the send-back reason or None."""
@@ -156,28 +135,21 @@ def _sdk_tools(session):
 
 
 def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path="reports/rtl_agent_log.jsonl"):
-    """llm: harness.Gemini(...) runs on Google's harness with the end-of-turn check; objects with start /
-    send_tool_results (the offline stand-ins) use the plain loop."""
+    """llm: harness.Gemini(...) (Google's harness, then Groq if every Gemini model is out), or an object with start /
+    send_tool_results (the stand-in MockRTLLLM the pipeline uses, GroqLLM, test doubles). Only a checker pass is saved."""
     if op not in OPS:
         raise ValueError(f"unknown op '{op}'; known: {sorted(OPS)}")
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-    session, text, stopped, steps, llm_error, extra = _Session(op), "", "finished", 0, None, {}
-    if isinstance(llm, harness.Gemini):
-        run = harness.converse(llm, RTL_PROMPT, f"Write Verilog for operator '{op}'.", _sdk_tools(session),
-                               end_check=lambda reply, used: end_check(session, used), max_model_calls=max_steps + 4,
-                               max_continues=MAX_SUBMISSIONS - 1, log=harness.jsonl_logger(log_path))
-        text, stopped, steps, llm_error = run["text"], run["stopped"], run["steps"], run["llm_error"]
-        extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"]}
-    else:
-        with open(log_path, "w", encoding="utf-8") as log:
-            try:
-                text, stopped, steps = _converse(llm, session, max_steps, log)
-            except LLMUnavailable as e:
-                llm_error, stopped = str(e)[:400], "llm_unavailable"
-            except Exception as e:  # noqa: BLE001
-                if not is_provider_error(e):
-                    raise
-                llm_error, stopped = f"{type(e).__name__}: {str(e)[:350]}", "llm_error"
+    session = _Session(op)
+    log = harness.jsonl_logger(log_path)
+    run = harness.run(llm, RTL_PROMPT, f"Write Verilog for operator '{op}'.", sdk_tools=_sdk_tools(session), max_steps=max_steps,
+                      max_model_calls=max_steps + 4, max_continues=MAX_SUBMISSIONS - 1, log=log,
+                      end_check=lambda reply, used: end_check(session, used),
+                      legacy=dict(schemas=RTL_TOOL_SCHEMAS, call=session.call,
+                                  on_tool=lambda step, name, args, res: log("tool", step=step, tool=name, status=res.get("status"),
+                                                                            stage=res.get("stage"))))
+    text, stopped, steps, llm_error = run["text"], run["stopped"], run["steps"], run["llm_error"]
+    extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"]}
     ok = session.best_pass is not None
     path = None
     if ok:

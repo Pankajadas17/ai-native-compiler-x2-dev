@@ -4,9 +4,9 @@ Guard rails: step limit, validated tool calls, bounded tool output, full JSONL a
 and a final block of facts recomputed from the report by code (not by the LLM).
 """
 import json
-import time
 from pathlib import Path
 
+from x2c.agents.llm_client import SYSTEM_PROMPT
 from x2c.verification import tools
 from x2c.verification.matmul_check import make_cases
 
@@ -57,19 +57,17 @@ def end_check(state, full_size):
 
 
 def run_agent(llm, goal, max_steps=6, log_path=LOG_PATH):
-    """llm: harness.Gemini(...) runs on Google's harness with the end-of-turn check; objects with start /
-    send_tool_results (the offline stand-ins) use the plain loop."""
+    """llm: harness.Gemini(...) (Google's harness, then Groq if every Gemini model is out), or an object with start /
+    send_tool_results (the stand-in MockLLM, GroqLLM, test doubles). The facts are recomputed from the reports by code."""
     from x2c.agents import harness
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     log = harness.jsonl_logger(log_path)
-    state = {"steps": [], "reports": {}, "tools": [], "chip_used": False, "step": 0}
+    state = {"steps": [], "reports": {}, "tools": [], "chip_used": False}
 
     def call(name, args):
         res = tools.call_tool(name, args)
-        entry = {"step": state["step"], "tool": name, "args": args, "ok": "error" not in res}
-        state["steps"].append(entry)
+        state["steps"].append({"tool": name, "args": args, "ok": "error" not in res})
         state["tools"].append(name)
-        log("tool", **entry)
         if name in REPORT_KEYS and "report_path" in res:
             state["reports"][REPORT_KEYS[name]] = res["report_path"]
         if name in ("chip_status", "chip_schedule", "run_chip_layers") and "error" not in res:
@@ -77,27 +75,14 @@ def run_agent(llm, goal, max_steps=6, log_path=LOG_PATH):
         return _compact(res)
 
     full = len(make_cases())
-    final_text, stopped, llm_error, extra = "", "finished", None, {}
-    if isinstance(llm, harness.Gemini):
-        from x2c.agents.llm_client import SYSTEM_PROMPT
-        run = harness.converse(llm, SYSTEM_PROMPT, goal, harness.tools_from_schemas(tools.TOOL_SCHEMAS, call),
-                               end_check=lambda reply, used: end_check(state, full), max_model_calls=2 * max_steps + 6, log=log)
-        final_text, stopped, llm_error = run["text"], run["stopped"], run["llm_error"]
-        extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"], "llm_error": llm_error}
-    else:
-        action = llm.start(goal, tools.TOOL_SCHEMAS)
-        for step in range(1, max_steps + 1):
-            state["step"] = step
-            if action.kind == "final":
-                final_text = action.text
-                break
-            results = [(name, call(name, args)) for name, args in action.calls]
-            action = llm.send_tool_results(results)
-        else:
-            if action.kind == "final":
-                final_text = action.text
-            else:
-                stopped = "step_limit_reached"
+    run = harness.run(llm, SYSTEM_PROMPT, goal, sdk_tools=harness.tools_from_schemas(tools.TOOL_SCHEMAS, call),
+                      max_steps=max_steps, max_model_calls=2 * max_steps + 6, log=log, catch_llm_errors=False,
+                      end_check=lambda reply, used: end_check(state, full),
+                      legacy=dict(schemas=tools.TOOL_SCHEMAS, call=call, system=None, force_final=False,
+                                  on_tool=lambda step, name, args, res: log("tool", step=step, tool=name, args=args,
+                                                                            ok="error" not in res)))
+    final_text, stopped, llm_error = run["text"], run["stopped"], run["llm_error"]
+    extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"], "llm_error": llm_error}
     last_report, last_workload = state["reports"].get("suite"), state["reports"].get("workloads")
     last_bench, last_gen, last_model = state["reports"].get("benchmark"), state["reports"].get("generated"), state["reports"].get("model")
     steps, chip_used = state["steps"], state["chip_used"]

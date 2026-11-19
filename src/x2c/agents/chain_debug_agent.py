@@ -9,7 +9,7 @@ import json
 import re
 
 from x2c.agents import harness
-from x2c.agents.llm_client import Action, LLMUnavailable, is_provider_error
+from x2c.agents.llm_client import Action
 from x2c.verification import chain_debug as cd
 
 MENU = "\n".join(f"   - {k}: {v['suspect']}" for k, v in cd.CAUSES.items()) + "\n   - unknown: none of the above fits the evidence"
@@ -69,31 +69,6 @@ class MockChainDebugLLM:
                                                 "proposed_fix": cd.cause_info(cause).get("fix", "none known"), "next_check": "run the chain again"}))
 
 
-def _converse(llm, op, prompt, tool, max_steps):
-    """The plain loop, for the offline stand-ins (objects with start / send_tool_results)."""
-    final_text, stopped, steps, llm_error = "", "finished", 0, None
-    try:
-        action = llm.start(f"Diagnose why the chain run did not pass. op={op}", TOOL_SCHEMAS, system_prompt=prompt)
-        for step in range(1, max_steps + 1):
-            if action.kind == "final":
-                break
-            results = [(name, tool(name, args)) for name, args in action.calls]
-            steps += len(results)
-            last = step == max_steps
-            action = llm.send_tool_results(results, force_final=True) if last and getattr(llm, "supports_force_final", False) else llm.send_tool_results(results)
-        if action.kind == "final":
-            final_text = action.text
-        else:
-            stopped = "step_limit_reached"
-    except LLMUnavailable as e:
-        llm_error, stopped = str(e)[:400], "llm_unavailable"
-    except Exception as e:  # noqa: BLE001
-        if not is_provider_error(e):          # programming errors and auth problems must still raise
-            raise
-        llm_error, stopped = f"{type(e).__name__}: {str(e)[:350]}", "llm_error"
-    return final_text, stopped, steps, llm_error
-
-
 def run_chain_debug_agent(llm, op, result, jobs_dir=None, max_steps=3, blind=False, target="demo", build_dir=None):
     """result: one entry of fab_chain_report.json["results"] (target "chip": chip_chain_report.json). blind=True hides the rule candidates
     from the LLM (to measure the LLM itself)."""
@@ -111,24 +86,21 @@ def run_chain_debug_agent(llm, op, result, jobs_dir=None, max_steps=3, blind=Fal
             return {"error": f"this run is about op '{op}' only; allowed argument: op"}
         return {**ev, **({} if blind else {"rule_based_candidates": cands})}
 
-    final_text, stopped, steps, llm_error, extra = "", "finished", 0, None, {}
-    if isinstance(llm, harness.Gemini):            # Google's harness, with the end-of-turn check
-        def chain_evidence(op: str = op) -> str:
-            """Facts about the failed chain run of one operator: stage results, bitstream size, simulation result and first mismatch lines.
+    def chain_evidence(op: str = op) -> str:
+        """Facts about the failed chain run of one operator: stage results, bitstream size, simulation result and first mismatch lines.
 
-            Args:
-                op: The operator named in the task.
-            """
-            return json.dumps(tool("chain_evidence", {"op": op}), default=str)
-        menu = (set(cd.chip_menu_ids()) if target == "chip" else set(cd.CAUSES)) | {"unknown"}
-        run = harness.converse(llm, prompt, f"Diagnose why the chain run did not pass. op={op}", [chain_evidence],
-                               end_check=lambda text, used: harness.check_json_answer(
-                                   text, used, first_tool="chain_evidence", keys=ANSWER_KEYS, field_name="cause_id", allowed=menu),
-                               max_model_calls=max_steps + 5)
-        final_text, stopped, steps, llm_error = run["text"], run["stopped"], run["steps"], run["llm_error"]
-        extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"]}
-    else:
-        final_text, stopped, steps, llm_error = _converse(llm, op, prompt, tool, max_steps)
+        Args:
+            op: The operator named in the task.
+        """
+        return json.dumps(tool("chain_evidence", {"op": op}), default=str)
+
+    menu = (set(cd.chip_menu_ids()) if target == "chip" else set(cd.CAUSES)) | {"unknown"}
+    run = harness.run(llm, prompt, f"Diagnose why the chain run did not pass. op={op}", sdk_tools=[chain_evidence],
+                      max_steps=max_steps, max_model_calls=max_steps + 5, legacy=dict(schemas=TOOL_SCHEMAS, call=tool),
+                      end_check=lambda text, used: harness.check_json_answer(
+                          text, used, first_tool="chain_evidence", keys=ANSWER_KEYS, field_name="cause_id", allowed=menu))
+    final_text, stopped, steps, llm_error = run["text"], run["stopped"], run["steps"], run["llm_error"]
+    extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"]}
     parsed = _parse_json(final_text)
     cause, source, checks = cd.decide(parsed, cands, llm_error)
     info = cd.cause_info(cause)

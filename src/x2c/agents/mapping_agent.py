@@ -14,11 +14,9 @@ The system keeps the LLM's schedule only if it is legal and at least as fast as 
 """
 import copy
 import json
-import time
 from pathlib import Path
 
 from x2c.agents import harness
-from x2c.agents.llm_client import LLMUnavailable, is_provider_error
 from x2c.compiler import x2_schedule as xs
 from x2c.compiler.partition import (allowed_targets, chip_view, has_chip, load_hardware, plan_from_targets,
                                 propose_partition_baseline, search_space_size, validate_partition)
@@ -139,27 +137,6 @@ class _Session:
             return {"error": f"{type(e).__name__}: {e}"}
 
 
-def _converse(llm, session, max_steps, log):
-    steps = 0
-    goal = f"Choose a target for every node of graph {session.g.name}." + (" Then choose the X2 schedule." if has_chip(session.hw) else "")
-    action = llm.start(goal, MAPPING_TOOL_SCHEMAS, system_prompt=MAPPING_PROMPT + (SCHEDULE_PROMPT if has_chip(session.hw) else ""))
-    for step in range(1, max_steps + 1):
-        if action.kind == "final":
-            return action.text, "finished", steps
-        results = []
-        for name, args in action.calls:
-            res = session.call(name, args)
-            steps += 1
-            log.write(json.dumps({"step": step, "tool": name, "ok": "error" not in res, "legal": res.get("legal"),
-                                  "t": time.strftime("%H:%M:%S")}) + "\n"); log.flush()
-            results.append((name, res))
-        if step == max_steps and getattr(llm, "supports_force_final", False):
-            action = llm.send_tool_results(results, force_final=True)
-        else:
-            action = llm.send_tool_results(results)
-    return (action.text, "finished", steps) if action.kind == "final" else ("", "step_limit_reached", steps)
-
-
 def end_check(session, tools_used):
     """A1's end-of-turn check: the agent may stop only with a plan the VALIDATOR accepts (validate_partition) and, on the
     chip, a schedule it accepts (validate_schedule). Which plan and schedule the system keeps is still decided after the
@@ -278,29 +255,21 @@ def choose_schedule(g, hw, plan, session):
 
 
 def run_mapping_agent(llm, g, hw=None, max_steps=5, log_path="reports/mapping_agent_log.jsonl"):
-    """llm: harness.Gemini(...) runs on Google's harness with the end-of-turn check; objects with start /
-    send_tool_results (the offline stand-ins) use the plain loop."""
+    """llm: harness.Gemini(...) (Google's harness, then Groq if every Gemini model is out), or an object with start /
+    send_tool_results (the stand-in MockMappingLLM the deploy stage uses, GroqLLM, test doubles). Code decides the plan."""
     hw = hw or load_hardware()
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-    session, text, stopped, steps, llm_error, extra = _Session(g, hw), "", "finished", 0, None, {}
-    if isinstance(llm, harness.Gemini):
-        chip = has_chip(hw)
-        goal = f"Choose a target for every node of graph {g.name}." + (" Then choose the X2 schedule." if chip else "")
-        run = harness.converse(llm, MAPPING_PROMPT + (SCHEDULE_PROMPT if chip else ""), goal, _sdk_tools(session),
-                               end_check=lambda reply, used: end_check(session, used), max_model_calls=max_steps + 7,
-                               log=harness.jsonl_logger(log_path))
-        text, stopped, steps, llm_error = run["text"], run["stopped"], run["steps"], run["llm_error"]
-        extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"]}
-    else:
-        with open(log_path, "w", encoding="utf-8") as log:
-            try:
-                text, stopped, steps = _converse(llm, session, max_steps, log)
-            except LLMUnavailable as e:
-                llm_error, stopped = str(e)[:400], "llm_unavailable"
-            except Exception as e:  # noqa: BLE001
-                if not is_provider_error(e):            # programming errors and auth problems (401/403) must still raise
-                    raise
-                llm_error, stopped = f"{type(e).__name__}: {str(e)[:350]}", "llm_error"
+    session, chip = _Session(g, hw), has_chip(hw)
+    goal = f"Choose a target for every node of graph {g.name}." + (" Then choose the X2 schedule." if chip else "")
+    log = harness.jsonl_logger(log_path)
+    run = harness.run(llm, MAPPING_PROMPT + (SCHEDULE_PROMPT if chip else ""), goal, sdk_tools=_sdk_tools(session),
+                      max_steps=max_steps, max_model_calls=max_steps + 7, log=log,
+                      end_check=lambda reply, used: end_check(session, used),
+                      legacy=dict(schemas=MAPPING_TOOL_SCHEMAS, call=session.call,
+                                  on_tool=lambda step, name, args, res: log("tool", step=step, tool=name, ok="error" not in res,
+                                                                            legal=res.get("legal"))))
+    text, stopped, steps, llm_error = run["text"], run["stopped"], run["steps"], run["llm_error"]
+    extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"]}
 
     baseline = propose_partition_baseline(g, hw)
     baseline_errors = validate_partition(g, baseline, hw)

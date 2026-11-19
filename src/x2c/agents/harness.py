@@ -10,10 +10,15 @@ reason; with a reason the agent must continue (at most max_continues times). The
     run["text"], run["stopped"], run["tools_used"], run["continues"], run["llm_error"]
 
 Only our tools exist for the agent: the SDK's own file / shell / web tools are switched off.
-Models: BM_LLM_MODEL (default gemini-3.5-flash), then BM_LLM_FALLBACKS (default gemini-3.8-flash). The next model is tried
-when one is busy (503), out of quota (429) or not available (404). A model whose DAILY free quota is used up, or that does
-not exist, is skipped for the rest of the run (no wasted requests). When no model is left the agent returns
-llm_unavailable and the agent's code answers from its rules. A wrong or missing key is NOT that: it raises.
+Models: BM_LLM_MODEL (default gemini-3.5-flash), then BM_LLM_FALLBACKS (default gemini-3.8-flash, gemini-3.5-flash-lite).
+The next model is tried when one is busy (503), out of quota (429) or not available (404). A model whose DAILY free quota
+is used up, or that does not exist, is skipped for the rest of the run (no wasted requests). When no Gemini model is left
+and GROQ_API_KEY is set, the task runs once more on Groq through plain_loop (our small fallback loop, same tools, same
+end-of-turn check). With no model at all the agent returns llm_unavailable and its code decides (rules, baseline, or
+"not verified"). A wrong or missing key is NOT that: it raises.
+
+run(...) is what the agents call: a Gemini(...) spec goes to Google's harness; any object with start / send_tool_results
+(the no-model stand-ins the pipeline uses, Groq, test doubles) goes to plain_loop.
 Key: GEMINI_API_KEY in the environment (never in a file of this project).
 """
 import asyncio
@@ -28,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_MODEL = "gemini-3.5-flash"
-DEFAULT_FALLBACKS = ("gemini-3.8-flash",)
+DEFAULT_FALLBACKS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
 AUTH = re.compile(r"\b(401|403)\b|PERMISSION_DENIED|UNAUTHENTICATED|API key not valid|API_KEY_INVALID|invalid API key", re.I)
 QUOTA = re.compile(r"\b429\b|RESOURCE_EXHAUSTED|quota|rate.?limit", re.I)
 DAILY = re.compile(r"per ?day|PerDay", re.I)
@@ -71,6 +76,7 @@ class Gemini:
     fallbacks: tuple = ()
     base_url: str | None = None
     api_retries: int = 2
+    groq_fallback: bool = True          # last resort when every Gemini model is out: Groq through plain_loop
     extra: dict = field(default_factory=dict)
 
     def models(self):
@@ -122,7 +128,7 @@ def converse(spec, system, task, tools, end_check=None, *, max_model_calls=12, m
             errors.append(f"{model}: {WHY[kind]}")
             log("model_unavailable", model=model, why=kind, error=msg[:300])
             rest = [m for m in candidates[candidates.index(model) + 1:] if m not in _SKIP]
-            print(f"({model}: {WHY[kind]}{'; trying ' + rest[0] if rest else '; no model left: the rules answer'})",
+            print(f"({model}: {WHY[kind]}{'; trying ' + rest[0] if rest else '; no Gemini model left'})",
                   end=" ", file=sys.stderr, flush=True)
             continue
         stopped = "step_limit_reached" if "EXCEEDED" in str(state["stop_reason"] or "") else "finished"
@@ -130,6 +136,82 @@ def converse(spec, system, task, tools, end_check=None, *, max_model_calls=12, m
                 "continues": state["continues"], "llm_error": None, "model": model}
     return {"text": "", "stopped": "llm_unavailable", "steps": 0, "tools_used": [], "continues": 0,
             "llm_error": "no model available: " + " | ".join(errors), "model": None}
+
+
+def plain_loop(llm, task, schemas, call, *, system=None, end_check=None, max_steps=6, max_continues=2, force_final=True,
+               on_tool=None, catch_llm_errors=True):
+    """The small loop for objects with start / send_tool_results: the no-model stand-ins the pipeline uses, Groq, and
+    test doubles. The same end-of-turn check is applied when the object can take a reply (send_text, e.g. Groq); the
+    stand-ins cannot and behave exactly as before. Returns the same fields as converse."""
+    from x2c.agents.llm_client import LLMUnavailable, is_provider_error
+    used, steps, continues, step = [], 0, 0, 0
+    text, stopped, llm_error = "", "finished", None
+    try:
+        action = llm.start(task, schemas) if system is None else llm.start(task, schemas, system_prompt=system)
+        while True:
+            if action.kind == "final":
+                reason = None
+                if end_check is not None and callable(getattr(llm, "send_text", None)) and continues < max_continues:
+                    reason = end_check(action.text or "", list(used))
+                if reason:
+                    continues += 1
+                    action = llm.send_text(reason)
+                    continue
+                text = action.text
+                break
+            step += 1
+            if step > max_steps:
+                stopped = "step_limit_reached"
+                break
+            results = []
+            for name, args in action.calls:
+                res = call(name, args)
+                steps += 1
+                used.append(name)
+                if on_tool:
+                    on_tool(step, name, args, res)
+                results.append((name, res))
+            if step == max_steps and force_final and getattr(llm, "supports_force_final", False):
+                action = llm.send_tool_results(results, force_final=True)     # the last tool round: answer now
+            else:
+                action = llm.send_tool_results(results)
+    except LLMUnavailable as e:
+        if not catch_llm_errors:
+            raise
+        llm_error, stopped = str(e)[:400], "llm_unavailable"
+    except Exception as e:  # noqa: BLE001
+        if not catch_llm_errors or not is_provider_error(e):     # programming errors and auth problems must still raise
+            raise
+        llm_error, stopped = f"{type(e).__name__}: {str(e)[:350]}", "llm_error"
+    return {"text": text, "stopped": stopped, "steps": steps, "tools_used": used, "continues": continues,
+            "llm_error": llm_error, "model": getattr(llm, "model_used", None)}
+
+
+def run(llm, system, task, *, sdk_tools, legacy, end_check=None, max_steps=6, max_continues=2, max_model_calls=None,
+        log=None, catch_llm_errors=True):
+    """One agent task, whatever the model. legacy = dict(schemas, call, system (may differ: None = the model's default),
+    force_final, on_tool) for plain_loop; sdk_tools are the same tools as plain functions for Google's harness."""
+    loop_args = dict(system=legacy.get("system", system), end_check=end_check, max_steps=max_steps, max_continues=max_continues,
+                     force_final=legacy.get("force_final", True), on_tool=legacy.get("on_tool"))
+    if not isinstance(llm, Gemini):
+        return plain_loop(llm, task, legacy["schemas"], legacy["call"], catch_llm_errors=catch_llm_errors, **loop_args)
+    out = converse(llm, system, task, sdk_tools, end_check, max_model_calls=max_model_calls or 2 * max_steps + 4,
+                   max_continues=max_continues, log=log)
+    if out["stopped"] != "llm_unavailable" or not llm.groq_fallback or not os.environ.get("GROQ_API_KEY"):
+        return out
+    try:
+        from x2c.agents.llm_client import GroqLLM
+        groq = GroqLLM()
+    except Exception as e:  # noqa: BLE001  (groq not installed or misconfigured: report it, the agent's code still decides)
+        out["llm_error"] += f" | groq fallback not available: {type(e).__name__}: {str(e)[:120]}"
+        return out
+    print("(trying Groq)", end=" ", file=sys.stderr, flush=True)
+    (log or (lambda *a, **k: None))("groq_fallback", reason=out["llm_error"][:300])
+    g = plain_loop(groq, task, legacy["schemas"], legacy["call"], catch_llm_errors=True, **loop_args)
+    g["model"] = f"groq:{g['model']}"
+    if g["llm_error"]:
+        g["llm_error"] = f"{out['llm_error']} | groq: {g['llm_error']}"
+    return g
 
 
 class _QuietSDK(logging.Filter):

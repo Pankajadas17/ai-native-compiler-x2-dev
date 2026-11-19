@@ -27,10 +27,17 @@ The agents run on Google's agent harness, the [Antigravity SDK](https://pypi.org
     `get_failures` was read (at most 2 send-backs). The facts in the result are still recomputed from the reports.
   - A4 (test planner): `coverage_gaps` was called first, at least one spec was accepted and no coverage class is left
     open (at most 2 send-backs). The Python oracle and the replay against every bug are code, as before.
-- Models: `BM_LLM_MODEL` (default `gemini-3.5-flash`), then `BM_LLM_FALLBACKS` (default `gemini-3.8-flash`). The next
-  model is tried when one is busy (503), out of quota (429) or not available (404); a model whose daily quota is used up,
-  or that does not exist, is skipped for the rest of the run. With no model left, the rules answer. A wrong or missing
-  key is raised, not hidden.
+- Models: `BM_LLM_MODEL` (default `gemini-3.5-flash`), then `BM_LLM_FALLBACKS` (default `gemini-3.8-flash`,
+  `gemini-3.5-flash-lite`). The next model is tried when one is busy (503), out of quota (429) or not available (404); a
+  model whose daily quota is used up, or that does not exist, is skipped for the rest of the run. A wrong or missing key
+  is raised, not hidden.
+- **Last fallback, Groq:** when no Gemini model is left and `GROQ_API_KEY` is set, the task runs once more on Groq
+  (`BM_GROQ_MODEL`, default `openai/gpt-oss-120b`) through `harness.plain_loop`, a small loop of ours with the same
+  tools and the same end-of-turn check. With no model at all, the agent's code decides alone (A3 rules, A1 baseline,
+  A2 "not verified", A4 facts from the reports).
+- **No-model stand-ins:** `--llm mock` (and the pipeline) use fixed, rule-based behaviour per agent (`MockRTLLLM`
+  submits the reference Verilog through the checker, `MockMappingLLM` proposes the baseline plan, ...). They are not
+  models and are labelled as such; they also run through `plain_loop`.
 - The free tier is small: 20 requests per model per day (seen 2026-11-18), reset at midnight Pacific time (13:30 in India).
   One agent task takes about 2 to 5 requests, so a full `x2c eval a3 --llm gemini --unseen --holdout` (12 bugs) needs
   both models' daily quota.
