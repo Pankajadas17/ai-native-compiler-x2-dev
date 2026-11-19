@@ -57,7 +57,7 @@ def end_check(state, full_size):
 
 
 def run_agent(llm, goal, max_steps=6, log_path=LOG_PATH):
-    """llm: harness.GPT(...) (OpenAI's Agents SDK, then Groq if no GPT model is left), or an object with start /
+    """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockLLM, GroqLLM, test doubles). The facts are recomputed from the reports by code."""
     from x2c.agents import harness
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)

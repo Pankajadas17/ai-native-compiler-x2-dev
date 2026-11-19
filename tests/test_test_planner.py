@@ -137,7 +137,7 @@ def test_on_the_harness_the_planner_must_look_first_and_close_every_gap(tmp_path
         return ("text", value) if kind == "say" else ("tool", kind, value)
 
     with FakeModel(script) as fm:
-        out = plan_tests(harness.GPT(model="fake", base_url=fm.url), log_path=str(tmp_path / "l.jsonl"))
+        out = plan_tests(harness.OpenRouter(model="fake", base_url=fm.url), log_path=str(tmp_path / "l.jsonl"))
     told = " ".join(str(m.get("content")) for m in fm.all_chat())
     assert fm.tools_offered() == ["coverage_gaps", "run_generated_tests"]
     assert "Call coverage_gaps first" in told and "still uncovered" in told

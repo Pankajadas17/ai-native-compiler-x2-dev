@@ -185,7 +185,7 @@ def test_on_the_harness_a_rejected_design_is_sent_back_until_the_checker_passes(
     bad = REFERENCE_VERILOG["relu8"].replace("x[7]", "x[6]")
     with FakeModel(_a2_model([("submit", bad), ("say", "Done, relu8 is correct."), ("submit", REFERENCE_VERILOG["relu8"]),
                               ("say", "relu8 passed the checker.")])) as fm:
-        r = run_rtl_agent(harness.GPT(model="fake", base_url=fm.url), "relu8", **out)
+        r = run_rtl_agent(harness.OpenRouter(model="fake", base_url=fm.url), "relu8", **out)
     assert fm.tools_offered() == ["get_spec", "submit_verilog"]
     assert r["verified"] and r["attempts"] == 2 and r["end_of_turn_sendbacks"] == 1 and r["model"] == "fake"
     assert (tmp_path / "rtl" / "relu8.v").read_text() == REFERENCE_VERILOG["relu8"]
@@ -197,7 +197,7 @@ def test_on_the_harness_claiming_a_pass_never_saves_a_failed_design(out, tmp_pat
     FakeModel, harness = harness_sdk
     bad = REFERENCE_VERILOG["relu8"].replace("x[7]", "x[6]")
     with FakeModel(_a2_model([("submit", bad), ("say", "It passes every test, I am sure.")])) as fm:
-        r = run_rtl_agent(harness.GPT(model="fake", base_url=fm.url), "relu8", **out)
+        r = run_rtl_agent(harness.OpenRouter(model="fake", base_url=fm.url), "relu8", **out)
     assert not r["verified"] and r["verilog_path"] is None and not (tmp_path / "rtl" / "relu8.v").exists()
     assert r["end_of_turn_sendbacks"] == 3 and r["attempts"] == 1
 
@@ -206,6 +206,6 @@ def test_on_the_harness_an_agent_that_never_submits_is_told_to(out, harness_sdk)
     FakeModel, harness = harness_sdk
     with FakeModel(_a2_model([("say", "Here is the module: module relu8 ..."), ("submit", REFERENCE_VERILOG["relu8"]),
                               ("say", "done")])) as fm:
-        r = run_rtl_agent(harness.GPT(model="fake", base_url=fm.url), "relu8", **out)
+        r = run_rtl_agent(harness.OpenRouter(model="fake", base_url=fm.url), "relu8", **out)
     told = [m for m in fm.all_chat() if "have not submitted any Verilog" in str(m.get("content"))]
     assert told and r["verified"] and r["end_of_turn_sendbacks"] == 1

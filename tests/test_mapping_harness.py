@@ -1,4 +1,4 @@
-"""A1 (mapping + chip schedule) on OpenAI's Agents SDK with a stand-in model (no key, no BMsemi_Model): the
+"""A1 (mapping + chip schedule) on OpenAI's Agents SDK with a stand-in for OpenRouter (no key, no BMsemi_Model): the
 end-of-turn check sends the agent back until the VALIDATOR accepts its plan and, on the chip, its schedule; the system's
 plan and schedule are still decided by code afterwards. Graph: tests/x2_schedule_graphs.mini() with the chip config."""
 import json
@@ -57,7 +57,7 @@ def test_an_illegal_plan_and_a_missing_schedule_are_sent_back(g_hw, tmp_path):
              ("propose_assignment", {"targets": entries(g, hw)}), ("say", "Legal plan."),
              ("describe_schedule", {}), ("propose_schedule", {"resident": [], "policy": "earliest_free"}), ("say", "Done.")]
     with FakeModel(script_for(steps)) as fm:
-        out = run_mapping_agent(h.GPT(model="fake", base_url=fm.url), g, hw, log_path=str(tmp_path / "l.jsonl"))
+        out = run_mapping_agent(h.OpenRouter(model="fake", base_url=fm.url), g, hw, log_path=str(tmp_path / "l.jsonl"))
     assert fm.tools_offered() == ["describe_graph", "describe_schedule", "propose_assignment", "propose_schedule"]
     assert out["end_of_turn_sendbacks"] == 2 and out["model"] == "fake"
     assert out["llm_plan_legal"] and out["final_source"] == "llm_validated" and out["proposals"] == 2
@@ -72,7 +72,7 @@ def test_malformed_arguments_are_answered_by_the_tool(g_hw, tmp_path):
              ("describe_schedule", {}), ("propose_schedule", {"resident": [], "tiles": "[[not a list"}),
              ("propose_schedule", {"resident": []}), ("say", "Done.")]
     with FakeModel(script_for(steps)) as fm:
-        out = run_mapping_agent(h.GPT(model="fake", base_url=fm.url), g, hw, log_path=str(tmp_path / "l.jsonl"))
+        out = run_mapping_agent(h.OpenRouter(model="fake", base_url=fm.url), g, hw, log_path=str(tmp_path / "l.jsonl"))
     tool_results = " ".join(str(m.get("content")) for m in fm.all_chat() if m.get("role") == "tool")
     assert "targets must be an object" in tool_results and '"legal": false' in tool_results    # the validator answers
     assert out["final_source"] == "llm_validated" and out["end_of_turn_sendbacks"] == 0

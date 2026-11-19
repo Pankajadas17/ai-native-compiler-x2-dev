@@ -202,7 +202,7 @@ def choose_schedule(g, hw, plan, session):
 
 
 def run_mapping_agent(llm, g, hw=None, max_steps=5, log_path="reports/mapping_agent_log.jsonl"):
-    """llm: harness.GPT(...) (OpenAI's Agents SDK, then Groq if no GPT model is left), or an object with start /
+    """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockMappingLLM the deploy stage uses, GroqLLM, test doubles). Code decides the plan."""
     hw = hw or load_hardware()
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)

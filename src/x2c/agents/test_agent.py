@@ -44,7 +44,7 @@ def end_check(tools_used):
 
 
 def plan_tests(llm, max_steps=5, log_path="reports/test_agent_log.jsonl"):
-    """llm: harness.GPT(...) (OpenAI's Agents SDK, then Groq if no GPT model is left), or an object with start /
+    """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockPlannerLLM, GroqLLM, test doubles). The oracle and the replay are code."""
     from x2c.agents import harness
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)

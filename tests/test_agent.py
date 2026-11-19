@@ -178,7 +178,7 @@ def test_on_the_harness_nothing_verified_and_reduced_coverage_are_sent_back(tmp_
     steps = [("say", "Everything passes."), ("run_suite", {"n_random": 1}), ("say", "Suite passed."),
              ("run_suite", {}), ("say", "The full suite passed.")]
     with FakeModel(_scripted(steps)) as fm:
-        out = run_agent(harness.GPT(model="fake", base_url=fm.url), "verify", log_path=str(tmp_path / "log.jsonl"))
+        out = run_agent(harness.OpenRouter(model="fake", base_url=fm.url), "verify", log_path=str(tmp_path / "log.jsonl"))
     told = " ".join(str(m.get("content")) for m in fm.all_chat())
     assert "Nothing has been verified yet" in told and "standard tests" in told
     assert out["end_of_turn_sendbacks"] == 2 and out["model"] == "fake" and not out["warnings"]
@@ -192,7 +192,7 @@ def test_on_the_harness_a_failing_suite_must_be_diagnosed(tmp_path, harness_sdk)
     tools.set_x2_backend(faults.sign_flip)
     steps = [("run_suite", {}), ("say", "Some tests failed."), ("get_failures", {}), ("say", "The output sign is inverted.")]
     with FakeModel(_scripted(steps)) as fm:
-        out = run_agent(harness.GPT(model="fake", base_url=fm.url), "verify", log_path=str(tmp_path / "log.jsonl"))
+        out = run_agent(harness.OpenRouter(model="fake", base_url=fm.url), "verify", log_path=str(tmp_path / "log.jsonl"))
     assert out["end_of_turn_sendbacks"] == 1
     assert out["verified_facts_from_report"]["failed"] > 0 and "sign_inverted" in out["verified_facts_from_report"]["failure_categories"]
 

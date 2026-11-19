@@ -1,5 +1,6 @@
 """
-The agents' harness: OpenAI's Agents SDK (the agent loop for GPT models), wrapped in ONE function.
+The agents' harness: OpenAI's Agents SDK (the agent loop for GPT models), wrapped in ONE function. The models are
+reached through OpenRouter (one key, OpenAI-compatible API, many models).
 
 This is the only file that imports the SDK. An agent gives it a system prompt, a task, its tools (our JSON tool schemas
 and the function that runs them) and an END-OF-TURN CHECK. The SDK runs the loop (model call -> tool calls -> model
@@ -7,21 +8,23 @@ call ...). When the agent ends its turn with a final answer, the check runs: it 
 reason; with a reason the conversation continues with that reason as the next message (at most max_continues times).
 The check is code, not the model's choice.
 
-    run = converse(GPT(), system, task, schemas, call, end_check=check)
+    run = converse(OpenRouter(), system, task, schemas, call, end_check=check)
     run["text"], run["stopped"], run["tools_used"], run["continues"], run["llm_error"], run["cost_usd"]
 
 Only our tools exist for the agent, and the SDK's tracing (which would send the run to OpenAI's trace dashboard) is off.
-Models: BM_LLM_MODEL (default gpt-5.6-luna), then BM_LLM_FALLBACKS (none by default). The next model is tried when one
-is busy (5xx) or rate limited (429); a model that does not exist (404) is skipped for the rest of the run. When the
-OpenAI credit is used up, or no GPT model is left, and GROQ_API_KEY is set, the task runs once more on Groq through
+Models: BM_LLM_MODEL (default openai/gpt-5.6-luna, OpenRouter's name for it), then BM_LLM_FALLBACKS (none by default).
+The next model is tried when one is busy (5xx) or rate limited (429); a model that does not exist (404) is skipped for
+the rest of the run. Every request asks for at most BM_LLM_MAX_TOKENS output tokens (default 8000): OpenRouter reserves
+credit for the maximum, so an unset limit could refuse a request on a small balance. When the OpenRouter credit is used
+up, or no model is left, and GROQ_API_KEY is set, the task runs once more on Groq through
 plain_loop (our small fallback loop, same tools, same end-of-turn check). With no model at all the agent returns
 llm_unavailable and its code decides (rules, baseline, or "not verified"). A wrong or missing key is NOT that: it raises.
 Each task has a spending cap: BM_LLM_MAX_USD (default 1.00 US dollar), checked after every model call from the tokens
-the provider reports and the list prices below (an estimate; the exact amount is on the OpenAI Usage page).
+the provider reports and the list prices below (an estimate; the exact amount is on openrouter.ai/activity).
 
-run(...) is what the agents call: a GPT(...) spec goes to the Agents SDK; any object with start / send_tool_results
-(the no-model stand-ins the pipeline uses, Groq, test doubles) goes to plain_loop.
-Key: OPENAI_API_KEY in the environment (never in a file of this project).
+run(...) is what the agents call: an OpenRouter(...) spec goes to the Agents SDK; any object with start /
+send_tool_results (the no-model stand-ins the pipeline uses, Groq, test doubles) goes to plain_loop.
+Key: OPENROUTER_API_KEY in the environment (never in a file of this project).
 """
 import asyncio
 import json
@@ -33,10 +36,13 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_MODEL = "gpt-5.6-luna"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+DEFAULT_MODEL = "openai/gpt-5.6-luna"
 DEFAULT_FALLBACKS = ()
 DEFAULT_MAX_USD = 1.00
-PRICES = {"gpt-5.6-luna": (0.20, 1.20), "gpt-5.6-terra": (2.00, 12.00), "gpt-5.6-sol": (5.00, 30.00)}   # US$ per 1M tokens in/out
+DEFAULT_MAX_TOKENS = 8000
+PRICES = {"openai/gpt-5.6-luna": (0.20, 1.20), "openai/gpt-5.6-terra": (2.00, 12.00),     # US$ per 1M tokens in / out
+          "openai/gpt-5.6-sol": (5.00, 30.00)}
 _SKIP = {}                                   # model -> why it is skipped for the rest of this run (not available)
 
 
@@ -47,13 +53,14 @@ def reset_skipped():
 
 def estimate_usd(model, input_tokens, output_tokens):
     """List-price estimate for a model in PRICES, else None (unknown model: only the tokens are reported)."""
-    price = PRICES.get(model)
+    price = PRICES.get(model) or PRICES.get(f"openai/{model}")
     return None if price is None else (input_tokens * price[0] + output_tokens * price[1]) / 1e6
 
 
 def classify(status, code=""):
-    """auth | billing | quota | missing | busy | other, from the HTTP status and OpenAI's error code.
-    auth and other are raised; billing ends GPT for this run; quota and busy try the next model; missing skips it."""
+    """auth | billing | quota | missing | busy | other, from the HTTP status and the error code.
+    auth and other are raised; billing (402: no credit left) ends the run on OpenRouter; quota and busy try the next
+    model; missing skips it."""
     if status in (401, 403):
         return "auth"
     if code == "insufficient_quota" or status == 402:
@@ -67,7 +74,7 @@ def classify(status, code=""):
     return "other"
 
 
-WHY = {"billing": "OpenAI credit used up", "quota": "rate limit (429)", "missing": "not available (404)",
+WHY = {"billing": "OpenRouter credit used up", "quota": "rate limit (429)", "missing": "not available (404)",
        "busy": "busy or not reachable"}
 
 
@@ -80,14 +87,16 @@ class BudgetReached(RuntimeError):
 
 
 @dataclass
-class GPT:
-    """Which model(s) to use. base_url: an offline stand-in for the OpenAI API (tests only; no key needed)."""
+class OpenRouter:
+    """Which model(s) to use (OpenRouter names, e.g. openai/gpt-5.6-luna). base_url: an offline stand-in for OpenRouter
+    (tests only; no key needed)."""
     model: str | None = None
     fallbacks: tuple = ()
     base_url: str | None = None
     api_retries: int = 2
     max_usd: float | None = None
-    groq_fallback: bool = True          # last resort when no GPT model is left: Groq through plain_loop
+    max_tokens: int | None = None
+    groq_fallback: bool = True          # last resort when no model is left: Groq through plain_loop
     extra: dict = field(default_factory=dict)
 
     def models(self):
@@ -99,9 +108,12 @@ class GPT:
     def budget(self):
         return float(self.max_usd if self.max_usd is not None else os.environ.get("BM_LLM_MAX_USD", DEFAULT_MAX_USD))
 
+    def output_limit(self):
+        return int(self.max_tokens or os.environ.get("BM_LLM_MAX_TOKENS", DEFAULT_MAX_TOKENS))
+
     def describe(self):
-        return {"harness": "openai-agents", "models": self.models(), "max_usd_per_task": self.budget(),
-                **({"base_url": self.base_url} if self.base_url else {})}
+        return {"harness": "openai-agents via OpenRouter", "models": self.models(), "max_usd_per_task": self.budget(),
+                "max_output_tokens": self.output_limit(), **({"base_url": self.base_url} if self.base_url else {})}
 
 
 def _sdk():
@@ -121,8 +133,8 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
     step_limit_reached | budget_reached | llm_unavailable. Raises on a missing/wrong key and on programming errors."""
     sdk, AsyncOpenAI = _sdk()
     log = log or (lambda kind, **data: None)
-    if not spec.base_url and not os.environ.get("OPENAI_API_KEY"):
-        raise RuntimeError("OPENAI_API_KEY is not set in this terminal (see docs/agents.md)")
+    if not spec.base_url and not os.environ.get("OPENROUTER_API_KEY"):
+        raise RuntimeError("OPENROUTER_API_KEY is not set in this terminal (see docs/agents.md)")
     errors, tokens = [], {"input": 0, "output": 0}
     cost = 0.0
     candidates = spec.models()
@@ -147,12 +159,12 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
             log("model_unavailable", model=model, why=why, error=f"{type(e).__name__}: {str(e)[:300]}")
             errors.append(f"{model}: {WHY[why]}")
             if why == "billing":
-                print(f"({WHY[why]}: add credit on platform.openai.com)", end=" ", file=sys.stderr, flush=True)
-                break                                             # every GPT model draws on the same credit
+                print(f"({WHY[why]}: add credit on openrouter.ai/credits)", end=" ", file=sys.stderr, flush=True)
+                break                                             # every model draws on the same credit
             if why == "missing":
                 _SKIP[model] = WHY[why]
             rest = [m for m in candidates[candidates.index(model) + 1:] if m not in _SKIP]
-            print(f"({model}: {WHY[why]}{'; trying ' + rest[0] if rest else '; no GPT model left'})",
+            print(f"({model}: {WHY[why]}{'; trying ' + rest[0] if rest else '; no model left'})",
                   end=" ", file=sys.stderr, flush=True)
             continue
         _add(tokens, state["tokens"])
@@ -176,10 +188,11 @@ def _is_connection_error(e):
 
 async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, end_check, state, max_model_calls,
                    max_continues, log, on_tool):
-    client = AsyncOpenAI(base_url=spec.base_url, api_key=os.environ.get("OPENAI_API_KEY") or "test",
+    client = AsyncOpenAI(base_url=spec.base_url or OPENROUTER_URL, api_key=os.environ.get("OPENROUTER_API_KEY") or "test",
                          max_retries=spec.api_retries)
     agent = sdk.Agent(name="x2c", instructions=system, tools=[_sdk_tool(sdk, s, call, state, log, on_tool) for s in schemas],
-                      model=sdk.OpenAIResponsesModel(model, openai_client=client), **spec.extra)
+                      model=sdk.OpenAIChatCompletionsModel(model, openai_client=client),      # OpenRouter: chat completions
+                      model_settings=sdk.ModelSettings(max_tokens=spec.output_limit()), **spec.extra)
     budget, calls = spec.budget(), [0]
 
     class Meter(sdk.RunHooks):
@@ -308,7 +321,7 @@ def run(llm, system, task, *, tools, end_check=None, max_steps=6, max_continues=
     default), force_final, on_tool). The same tools and end-of-turn check are used on every path."""
     loop_args = dict(system=tools.get("system", system), end_check=end_check, max_steps=max_steps, max_continues=max_continues,
                      force_final=tools.get("force_final", True), on_tool=tools.get("on_tool"))
-    if not isinstance(llm, GPT):
+    if not isinstance(llm, OpenRouter):
         return plain_loop(llm, task, tools["schemas"], tools["call"], catch_llm_errors=catch_llm_errors, **loop_args)
     out = converse(llm, system, task, tools["schemas"], tools["call"], end_check,
                    max_model_calls=max_model_calls or 2 * max_steps + 4, max_continues=max_continues, log=log,

@@ -51,7 +51,7 @@ def check_answer(text, tools_used, first_tool, menu_ids):
 
 
 def run_debug_agent(llm, report_path, max_steps=6, log_path="reports/debug_agent_log.jsonl"):
-    """llm: harness.GPT(...) (OpenAI's Agents SDK, then Groq if no GPT model is left), or an object with start /
+    """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the no-model stand-in MockDebugLLM, GroqLLM, test doubles). Code validates the answer either way."""
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     goal = f"Diagnose the failures in the verification report. report_path={report_path}"

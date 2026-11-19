@@ -115,7 +115,7 @@ def end_check(session, tools_used):
 
 
 def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path="reports/rtl_agent_log.jsonl"):
-    """llm: harness.GPT(...) (OpenAI's Agents SDK, then Groq if no GPT model is left), or an object with start /
+    """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockRTLLLM the pipeline uses, GroqLLM, test doubles). Only a checker pass is saved."""
     if op not in OPS:
         raise ValueError(f"unknown op '{op}'; known: {sorted(OPS)}")
