@@ -26,8 +26,9 @@ def texts_so_far(messages):
 
 
 class FakeModel:
-    def __init__(self, script):
-        self.script, self.requests = script, []
+    def __init__(self, script, prices=None):
+        """prices: {model: (in, out) US$ per 1M tokens} served on /models like OpenRouter's price list."""
+        self.script, self.requests, self.prices = script, [], prices or {}
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -35,7 +36,9 @@ class FakeModel:
                 pass
 
             def do_GET(self):
-                self._send(200, {"data": [{"id": "fake", "object": "model"}]})
+                self._send(200, {"object": "list", "data": [{"id": "fake", "object": "model"}] + [
+                    {"id": m, "object": "model", "pricing": {"prompt": str(p[0] / 1e6), "completion": str(p[1] / 1e6)}}
+                    for m, p in outer.prices.items()]})
 
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")

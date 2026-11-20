@@ -127,6 +127,16 @@ uv run x2c sim x2 --sim          # Python X2 model == the X2 developer's Verilog
 uv run x2c sim engine2 --sim     # the two-block engine, cycles vs A1's cost model
 ```
 
+#### Run all four agents with a real model
+
+```console
+uv run x2c eval agents                        # the no-model stand-ins: free
+uv run x2c eval agents --llm openrouter       # a real model (OPENROUTER_API_KEY; paid, capped per task)
+```
+
+One table at the end: each agent's result, time and cost, and the total (`reports/agents/REPORT.md`).
+See [docs/agents.md](docs/agents.md) for the models, the cost cap and the end-of-turn checks.
+
 #### Tests
 
 ```console

@@ -33,9 +33,11 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
   (none by default; for example `openai/gpt-5.6-terra`). The next model is tried when one is busy (5xx) or rate limited
   (429); a model that does not exist (404) is skipped for the rest of the run. A wrong or missing key is raised, not hidden.
 - **Cost:** each task has a spending cap, `BM_LLM_MAX_USD` (default 1.00 US dollar), checked after every model call.
-  Each run prints its tokens and an estimated cost from the list prices in `harness.PRICES`; the exact amount is on
+  Each run prints its tokens and an estimated cost from the model's price in OpenRouter's price list (read once per
+  run, no cost; a model with no known price is costed high so the cap still protects); the exact amount is on
   openrouter.ai/activity. Each request asks for at most `BM_LLM_MAX_TOKENS` output tokens (default 8000), because
-  OpenRouter reserves credit for the maximum. When the credit is used up (402), the run goes straight to the last fallback.
+  OpenRouter reserves credit for the maximum. When the credit is used up (402) or the key's own spending limit is reached
+  (403), the run goes straight to the last fallback.
 - **Last fallback, Groq:** when no OpenRouter model is left and `GROQ_API_KEY` is set, the task runs once more on Groq
   (`BM_GROQ_MODEL`, default `openai/gpt-oss-120b`) through `harness.plain_loop`, a small loop of ours with the same
   tools and the same end-of-turn check. With no model at all, the agent's code decides alone (A3 rules, A1 baseline,
@@ -51,6 +53,12 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
 Commands: A3 (`x2c agent a3 --llm openrouter`, `x2c eval a3 --llm openrouter`), A2 (`x2c agent a2 --llm openrouter`),
 A1 (`x2c agent a1 --llm openrouter`) and A4 (`x2c agent a4 --llm openrouter`, `x2c eval a4 --llm openrouter`).
 `--llm mock` needs no key, costs nothing and is not a real model.
+
+**All four in one command:** `x2c eval agents --llm openrouter` runs A1, A2, `eval a3 --unseen --holdout` and `eval a4`
+one after another with the same model, then prints one table with each result, its time and cost, and the total
+(also saved to `reports/agents/REPORT.md`). `--model` picks the model, `--skip a3,a4` leaves agents out, and without
+`--llm` it runs the no-model stand-ins for free. The Verilog it writes goes to `reports/agents/operators/`, never to
+`hardware/operators/`.
 
 ## A1: the X2 schedule
 

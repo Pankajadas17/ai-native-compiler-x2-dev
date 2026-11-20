@@ -35,7 +35,20 @@ specs = plan["specs"]
 print(f"plan from [{a.llm}]: {plan['num_specs']} specs accepted; classes still uncovered: {plan['coverage_still_missing'] or 'none'}"
       + (f" | sent back {plan['end_of_turn_sendbacks']}x" if plan.get("end_of_turn_sendbacks") else "")
       + (f" | model: {plan['model']}" if plan.get("model") else "") + (f" | cost ${plan['cost_usd']:.3f}" if plan.get("cost_usd") else "") + (f" | LLM problem: {plan['llm_error']}" if plan.get("llm_error") else ""))
+
+
+def write_summary(**extra):
+    """reports/eval_a4_summary.json: the numbers x2c eval agents puts in its table."""
+    import json
+    summary = {"llm": a.llm, "model": plan.get("model"), "specs": plan["num_specs"], "cost_usd": plan.get("cost_usd") or 0.0,
+               "uncovered": plan["coverage_still_missing"], "llm_error": plan.get("llm_error"), **extra}
+    os.makedirs("reports", exist_ok=True)
+    with open("reports/eval_a4_summary.json", "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2, default=str)
+
+
 if not specs:
+    write_summary(setup_error="no valid specs were produced")
     sys.exit("no valid specs were produced")
 
 rows = []
@@ -52,6 +65,8 @@ for r in rows:
 n = len(rows)
 f_ok = [r[0] for r in rows if r[2] > 0]; g_ok = [r[0] for r in rows if r[4] > 0]
 print(f"\nbugs detected - fixed suite: {len(f_ok)}/{n} | generated tests: {len(g_ok)}/{n} | either: {len(set(f_ok) | set(g_ok))}/{n}")
+write_summary(bugs=n, fixed_detected=len(f_ok), generated_detected=len(g_ok), either_detected=len(set(f_ok) | set(g_ok)),
+              only_generated=sorted(set(g_ok) - set(f_ok)))
 print(f"missed by the fixed suite but caught by generated tests: {sorted(set(g_ok) - set(f_ok))}")
 print(f"missed by both: {sorted(set(r[0] for r in rows) - set(f_ok) - set(g_ok))}")
 print("[evidence level: Python behavioral simulation; the bug catalogue was written by us, so this measures test-suite "
