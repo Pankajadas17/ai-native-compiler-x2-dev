@@ -1,0 +1,96 @@
+# Team workflow for the PRIVATE repository (ai-native-compiler-x2-dev). It never runs in the public copy.
+# Actions tab -> team -> Run workflow, then choose what to run:
+#   tests     the whole test suite (with BMsemi_Model when the BMSEMI_TOKEN secret is set)
+#   pipeline  x2c pipeline --rebuild with the OSS CAD Suite (about 20-30 minutes)
+#   agents    x2c eval agents: llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money
+#             (capped per model task by BM_LLM_MAX_USD, default $1); model: an OpenRouter name, empty = the default
+# Secrets (Settings -> Secrets and variables -> Actions -> New repository secret):
+#   OPENROUTER_API_KEY  only for llm = openrouter
+#   BMSEMI_TOKEN        a read-only token for BMsemi/BMsemi_Model; without it A1, A3, A4 and the BMsemi tests cannot run
+# The reports (reports/agents/, reports/pipeline/) are attached to the run as "reports".
+name: team
+
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "what to run"
+        type: choice
+        options: [tests, pipeline, agents]
+        default: tests
+      llm:
+        description: "agents only: mock (free) or openrouter (paid, uses the OPENROUTER_API_KEY secret)"
+        type: choice
+        options: [mock, openrouter]
+        default: mock
+      model:
+        description: "agents only: OpenRouter model name (empty = openai/gpt-5.6-luna)"
+        type: string
+        default: ""
+
+concurrency:
+  group: team                       # one run at a time: two paid runs never overlap
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: github.repository == 'Pankajadas17/ai-native-compiler-x2-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RUN: ${{ inputs.run }}
+      LLM: ${{ inputs.llm }}
+      MODEL: ${{ inputs.model }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Chip repository (read-only, at the pinned commit)
+        run: |
+          COMMIT=$(python3 -c "import json; print(json.load(open('specifications/external_repos.json'))['sky130-reram-fpga']['commit'])")
+          git clone https://github.com/mole99/sky130-reram-fpga sky130-reram-fpga
+          git -C sky130-reram-fpga checkout "$COMMIT"
+          git -C sky130-reram-fpga submodule update --init --recursive
+      - name: BMsemi_Model (read-only, at the pinned commit; skipped without the BMSEMI_TOKEN secret)
+        env:
+          TOKEN: ${{ secrets.BMSEMI_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::BMSEMI_TOKEN is not set: no BMsemi_Model, so A1, A3, A4 and the BMsemi tests cannot run"
+            exit 0
+          fi
+          COMMIT=$(python3 -c "import json; print(json.load(open('specifications/external_repos.json'))['BMsemi_Model']['commit'])")
+          git clone "https://x-access-token:${TOKEN}@github.com/BMsemi/BMsemi_Model.git" BMsemi_Model
+          git -C BMsemi_Model checkout "$COMMIT"
+      - name: OSS CAD Suite (pipeline only)
+        if: inputs.run == 'pipeline'
+        uses: YosysHQ/setup-oss-cad-suite@v3
+      - name: Python environment (uv)
+        run: uv sync --locked --all-extras
+      - name: Tests
+        if: inputs.run == 'tests'
+        run: uv run --with yowasp-yosys pytest -q
+      - name: Pipeline
+        if: inputs.run == 'pipeline'
+        run: uv run x2c pipeline --rebuild
+      - name: Agents
+        if: inputs.run == 'agents'
+        env:
+          OPENROUTER_API_KEY: ${{ inputs.llm == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+        run: |
+          if [ "$LLM" = openrouter ] && [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::llm = openrouter needs the OPENROUTER_API_KEY secret"; exit 1
+          fi
+          args=(--llm "$LLM")
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          uv run --with yowasp-yosys x2c eval agents "${args[@]}"
+      - name: Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            reports/agents/
+            reports/pipeline/
+          if-no-files-found: ignore
