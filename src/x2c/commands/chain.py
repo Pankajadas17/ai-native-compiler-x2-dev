@@ -118,7 +118,8 @@ def build_steps(op, cfg, exec_fn=fc.run_command, preflight=None):
                 return "pass", f"{path.as_posix()} re-checked in Yosys vs NumPy: {res['vectors']} vectors"
             note = f"existing file failed its re-check ({res.get('stage')}); asked A2 again. "
         if cfg.llm in KEYS and not os.environ.get(KEYS[cfg.llm]):
-            return "blocked", f"{KEYS[cfg.llm]} is not set in this window (set it with Read-Host -AsSecureString) or use --llm mock"
+            from x2c.agents.llm_client import key_missing
+            return "blocked", key_missing(KEYS[cfg.llm])
         r = run_rtl_agent(make_llm(cfg.llm, op, cfg.model), op)
         if r["verified"]:
             return "pass", f"{note}A2 ({cfg.llm}) wrote Verilog; Yosys vs NumPy: {r['vectors']} vectors, {r['attempts']} attempt(s)"

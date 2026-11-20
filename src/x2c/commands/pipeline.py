@@ -328,13 +328,14 @@ def main(argv=None):
         ap.error(f"unknown stage(s) {sorted(bad)}; stages: {', '.join(keys)}")
     OUT.mkdir(parents=True, exist_ok=True)
     ctx, rows, t0 = {"rebuild": a.rebuild, "need_pytest": "tests" in only and "tests" not in skip}, [], time.time()
-    print(f"PIPELINE  {time.strftime('%Y-%m-%d %H:%M')}  ({len([k for k in keys if k in only and k not in skip])} stages)")
+    running = [k for k in keys if k in only and k not in skip]          # the counter shows these, e.g. [4/9]
+    print(f"PIPELINE  {time.strftime('%Y-%m-%d %H:%M')}  ({len(running)} stages)")
     for i, (key, title, who, fn) in enumerate(STAGES, 1):
         log = OUT / f"{i:02d}_{key}.log"
         row = {"key": key, "title": title, "who": who, "log": log.relative_to(ROOT).as_posix(), "status": "skipped",
                "ok": None, "summary": "skipped", "facts": {}}
         if key in only and key not in skip:
-            print(f"[{i}/{len(STAGES)}] {title} ...", end="", flush=True)
+            print(f"[{running.index(key) + 1}/{len(running)}] {title} ...", end="", flush=True)
             ctx["log"] = log
             t = time.time()
             try:

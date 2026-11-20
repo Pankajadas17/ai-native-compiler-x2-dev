@@ -20,8 +20,8 @@ RESULT = re.compile(r"^FAB_SIM RESULT: (PASS|FAIL) vectors=(\d+) numpy_mismatche
 
 CAUSES = {
     "llm_key_missing": {
-        "suspect": "the RTL agent (A2) could not run: the API key is not set in this terminal window",
-        "fix": "set the key in this window with Read-Host -AsSecureString (never paste it into chat or code), or run with --llm mock",
+        "suspect": "the RTL agent (A2) could not run: the API key is not set in this terminal",
+        "fix": "load the key in this terminal with . ~/.config/x2c/keys.env (never paste it into chat or code), or run with --llm mock",
         "seen": "message printed by the chain"},
     "yosys_missing": {
         "suspect": "Yosys was not found by this Python, so the operator's Verilog could not be checked at all (it was NOT judged wrong)",

@@ -21,8 +21,8 @@ a = ap.parse_args()
 import os
 _KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
 if a.llm in _KEYS and not os.environ.get(_KEYS[a.llm]):
-    sys.exit(f"{_KEYS[a.llm]} is not set in THIS terminal window (it only lasts for the window where you set it).\n"
-             f'Set it, then rerun:  $env:{_KEYS[a.llm]} = "your-key"      (or use --llm mock)')
+    from x2c.agents.llm_client import key_missing
+    sys.exit(key_missing(_KEYS[a.llm]))
 
 if a.inject_fault:
     from tests import faults
