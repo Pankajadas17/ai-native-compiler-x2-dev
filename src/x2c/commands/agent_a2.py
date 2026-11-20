@@ -35,7 +35,8 @@ def main(argv=None):
         sys.exit(f"unknown op '{a.op}'. Available: {', '.join(OPS)}")
     keys = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
     if a.llm in keys and not os.environ.get(keys[a.llm]):
-        sys.exit(f"{keys[a.llm]} is not set in THIS terminal window. Set it with Read-Host -AsSecureString, or use --llm mock")
+        from x2c.agents.llm_client import key_missing
+        sys.exit(key_missing(keys[a.llm]))
     results = []
     for op in ops:
         llm = {"mock": lambda: MockRTLLLM(op), "openrouter": lambda: OpenRouter(model=a.model), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()

@@ -18,7 +18,8 @@ ap.add_argument("--model", default=None)
 a = ap.parse_args()
 _KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
 if a.llm in _KEYS and not os.environ.get(_KEYS[a.llm]):
-    sys.exit(f"{_KEYS[a.llm]} is not set in THIS terminal window. Set it first (see README), or use --llm mock")
+    from x2c.agents.llm_client import key_missing
+    sys.exit(key_missing(_KEYS[a.llm]))
 
 CATALOGUE = [  # (label, fault function, family)
     ("sign_flip", faults.sign_flip, "known"), ("off_by_one", faults.off_by_one, "known"), ("doubled", faults.doubled, "known"),

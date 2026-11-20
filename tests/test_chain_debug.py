@@ -96,7 +96,7 @@ def test_flow_env_and_rtl_causes(jobs):
     assert cands(jobs, result("flow", "fail", "FABulous exited with code 1; see reports/fab_jobs/add8_sat/flow_console.log. Last output: ERROR")) == ["flow_tool_error"]
     assert cands(jobs, result("flow", "fail", "the flow script did not finish (no exit_code.txt). Last output: x")) == ["ubuntu_died_during_run"]
     assert cands(jobs, result("env", "blocked", "Ubuntu did not answer the tool check (no output). Check the distro name with: wsl -l -v")) == ["ubuntu_not_answering"]
-    assert cands(jobs, result("rtl", "blocked", "GROQ_API_KEY is not set in this window (set it with Read-Host -AsSecureString) or use --llm mock")) == ["llm_key_missing"]
+    assert cands(jobs, result("rtl", "blocked", "GROQ_API_KEY is not set in this terminal. Load it with:  . ~/.config/x2c/keys.env   (or: export GROQ_API_KEY=your-key), or use --llm mock")) == ["llm_key_missing"]
     assert cands(jobs, result("rtl", "fail", "A2 produced no passing Verilog (3 mismatches)")) == ["rtl_not_verified"]
 
 

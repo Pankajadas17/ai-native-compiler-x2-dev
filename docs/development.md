@@ -72,8 +72,23 @@ runs.
 - `x2c pipeline` passes stage 1 in **PUBLIC mode**, and its deploy stage uses the public graphs. The report says which
   mode ran.
 
-The CI in the public repository runs exactly this: the test suite on every push, and the whole pipeline on demand and
-weekly.
+## GitHub Actions
+
+| workflow | repository | when | what |
+|---|---|---|---|
+| `.github/workflows/ci.yml` | public only | every push and pull request; the pipeline also on demand and weekly | the test suite in public mode (the README badge); `x2c pipeline --rebuild` |
+| `.github/workflows/team.yml` | private only | only when someone clicks **Actions → team → Run workflow** | your choice: `tests`, `pipeline`, or `agents` (`x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `model`) |
+
+Each workflow checks the repository name, so neither runs in the other repository. The team workflow attaches
+`reports/agents/` and `reports/pipeline/` to the run (Artifacts), and never runs two jobs at once.
+
+Secrets for the team workflow (private repository, Settings → Secrets and variables → Actions):
+- `OPENROUTER_API_KEY`: only for `agents` with `llm` = `openrouter`. Use a key with a small spending limit.
+- `BMSEMI_TOKEN`: a read-only token for `BMsemi/BMsemi_Model`. Without it the workflow still runs, but A1, A3, A4 and the
+  BMsemi tests cannot.
+
+GitHub never shows a secret again and hides it in the logs, but anyone with **write** access to the repository can run
+the workflow and could change it to read a secret: give write access only to people you trust.
 
 ## Maintainer tools
 

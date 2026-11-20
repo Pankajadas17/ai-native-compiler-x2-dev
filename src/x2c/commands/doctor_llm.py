@@ -10,7 +10,8 @@ ap.add_argument("--model", default=None)
 a = ap.parse_args()
 key = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}[a.llm]
 if not os.environ.get(key):
-    sys.exit(f"{key} is not set in THIS terminal window.")
+    from x2c.agents.llm_client import key_missing
+    sys.exit(key_missing(key, mock=False))
 t = time.time()
 if a.llm == "openrouter":
     from x2c.agents import harness

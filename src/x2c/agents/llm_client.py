@@ -67,6 +67,12 @@ def filter_chat_models(models):
     return kept, dropped
 
 
+def key_missing(name, mock=True):
+    """The one message for a missing API key (Ubuntu: the keys live in ~/.config/x2c/keys.env, never in the project)."""
+    return (f"{name} is not set in this terminal. Load it with:  . ~/.config/x2c/keys.env   (or: export {name}=your-key)"
+            + (", or use --llm mock" if mock else ""))
+
+
 class LLMUnavailable(RuntimeError):
     """The LLM provider could not be reached or kept failing (overload, rate limit, outage)."""
 
@@ -272,7 +278,7 @@ class GroqLLM:
         kept, dropped = filter_chat_models([self.model] + list(fb))
         if self.model in dropped:
             raise ValueError(f"'{self.model}' is not a chat / tool-calling model (speech, image, embedding or safety model). "
-                             f"Check $env:BM_GROQ_MODEL and --model.")
+                             f"Check BM_GROQ_MODEL and --model.")
         self.notes = []
         if dropped:
             self.notes.append(f"ignored non-chat fallback models: {dropped}")

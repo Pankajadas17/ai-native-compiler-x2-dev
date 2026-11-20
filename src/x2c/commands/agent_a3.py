@@ -7,7 +7,7 @@ Ask the debug agent (A3) why a chain run did not pass.
 
 Run it right after x2c chain (it reads that run's report and the job folders; it changes nothing and runs nothing in Ubuntu).
 The LLM proposes a root cause from a fixed list; code accepts it only if the evidence rules support it, otherwise the rules answer.
---llm mock (default) needs no key and is NOT a real model. For groq/openrouter the key must be set in this window with Read-Host -AsSecureString.
+--llm mock (default) needs no key and is NOT a real model. For groq/openrouter the key must be loaded in this terminal (. ~/.config/x2c/keys.env).
 Report: reports/chain_debug_report.json. Evidence level: reading of chain reports and logs (NOT a new verification result).
 """
 import argparse
@@ -59,7 +59,8 @@ def main(argv=None, llm_factory=make_llm):
         print("Every operator in the chain report passed: nothing to diagnose.")
         return 0
     if a.llm in KEYS and not os.environ.get(KEYS[a.llm]):
-        sys.exit(f"{KEYS[a.llm]} is not set in this window (set it with Read-Host -AsSecureString) or use --llm mock")
+        from x2c.agents.llm_client import key_missing
+        sys.exit(key_missing(KEYS[a.llm]))
     rows = []
     for op in ops:
         r = by_op[op]

@@ -71,7 +71,7 @@ uv run x2c pipeline
 ```
 
 ```text
-[4/10] Deployment engine bitstream ... PASS
+[4/9] Deployment engine bitstream ... PASS
       1792/2160 cells, 35/36 pins, both X2, V0 audit 47236/47236, 14.45 MHz >= 14
         saved here: chip_build/x2_engine2_4bit/x2_engine2_4bit.bit
         ...
