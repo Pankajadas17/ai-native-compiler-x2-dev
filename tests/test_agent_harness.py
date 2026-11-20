@@ -23,6 +23,7 @@ def _fresh_skips():
 
 
 def test_errors_are_classified():
+    assert h.classify(403, "", "Key limit exceeded (weekly limit). $233.80 of $50.00 used") == "billing"   # a real one
     assert h.classify(503) == "busy" and h.classify(500) == "busy" and h.classify(None) == "busy"
     assert h.classify(429, "rate_limit_exceeded") == "quota" and h.classify(429, "insufficient_quota") == "billing"
     assert h.classify(404, "model_not_found") == "missing"
@@ -33,7 +34,7 @@ def test_errors_are_classified():
 def test_cost_estimate():
     assert h.estimate_usd("openai/gpt-5.6-luna", 1_000_000, 1_000_000) == 0.20 + 1.20
     assert h.estimate_usd("gpt-5.6-luna", 1_000_000, 0) == 0.20                # OpenAI's own name works too
-    assert h.estimate_usd("some-new-model", 10, 10) is None        # unknown price: only the tokens are reported
+    assert h.estimate_usd("some-new-model", 10, 10) == (10 * 5.0 + 10 * 30.0) / 1e6   # unknown price: costed high
 
 
 # ------------------------------------------------------------------ the end-of-turn check itself (pure code)
@@ -296,3 +297,29 @@ def test_the_spending_cap_stops_a_task_and_the_rules_answer(xx):
     assert len(fm.requests) == 1                                             # stopped after the first model call
     assert d["stopped"] == "budget_reached" and d["final_cause"] == "bitstream_not_loaded"
     assert d["cost_usd"] > 0.000001
+
+
+def test_the_key_spending_limit_ends_the_run_and_the_rules_answer(xx):
+    r, jd = xx
+    limit = lambda messages, request: ("http", 403, {"error": {"message": "Key limit exceeded (weekly limit).", "code": 403}})
+    with FakeModel(limit) as fm:
+        d = run_chain_debug_agent(h.OpenRouter(model="a", fallbacks=("b",), base_url=fm.url, api_retries=0, groq_fallback=False),
+                                  "add8_sat", r, jd)
+    assert {req["model"] for req in fm.requests} == {"a"} and "spending limit" in d["llm_error"]
+    assert d["final_cause_source"] == "rules_fallback (llm unavailable)"
+
+
+def test_the_price_comes_from_openrouters_list_for_any_model(xx):
+    r, jd = xx
+    with FakeModel(chain([answer("bitstream_not_loaded")]), prices={"vendor/new-model": (3.0, 15.0)}) as fm:
+        d = run_chain_debug_agent(h.OpenRouter(model="vendor/new-model", base_url=fm.url), "add8_sat", r, jd)
+    n = len(fm.requests)
+    assert h.price_of("vendor/new-model") == (3.0, 15.0)
+    assert d["cost_usd"] == round((10 * n * 3.0 + 5 * n * 15.0) / 1e6, 6)
+
+
+def test_a_model_with_no_known_price_is_costed_high_so_the_cap_still_works(xx):
+    r, jd = xx
+    with FakeModel(chain(["not json", answer("bitstream_not_loaded")])) as fm:
+        d = run_chain_debug_agent(h.OpenRouter(model="mystery", base_url=fm.url, max_usd=0.0001), "add8_sat", r, jd)
+    assert d["stopped"] == "budget_reached" and d["cost_usd"] >= 0.0001

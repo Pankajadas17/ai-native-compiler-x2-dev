@@ -98,7 +98,18 @@ print(f"\n{'injected bug':34} {'truth':30} {'LLM said':30} LLM  valid rules step
 for r in rows:
     print(f"{r[0]:34} {r[1]:30} {str(r[2]):30} {'Y' if r[3] else 'N'}    {'Y' if r[4] else 'N'}     {'Y' if r[5] else 'N'}     {r[6]}     {'Y' if r[7] else 'N'}   {r[8]}")
 n = len(rows)
+
+
+def write_summary(**extra):
+    """reports/eval_a3_summary.json: the numbers x2c eval agents puts in its table."""
+    summary = {"llm": a.llm, "model": a.model, "bugs": n, "seconds": round(time.time() - t_all), "cost_usd": round(cost_all, 6),
+               "errors": sum(r[2] == "ERROR" for r in rows), **extra}
+    with open("reports/eval_a3_summary.json", "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2)
+
+
 if all(r[2] == "ERROR" for r in rows):
+    write_summary(setup_error=rows[0][8] if rows else "no bugs ran")
     sys.exit(f"\nEvery run failed - this is a setup/connection problem, not a benchmark result. First error: {rows[0][8]}")
 down = [r[0] for r in rows if r[2] == "LLM-DOWN"]
 wrong_confident = [r[0] for r in rows if not r[3] and r[2] not in ("unknown", "ERROR", "LLM-DOWN", None)]
@@ -108,5 +119,7 @@ print(f"LLM service unavailable on {len(down)} row(s): {down}  (excluded from th
 print(f"LLM gave no usable answer (step limit / not JSON): {len(no_answer)} {no_answer}")
 print(f"mode: blind={a.blind} unseen={a.unseen} holdout={a.holdout}")
 answered = n - len(down)
+write_summary(raw_correct=sum(r[3] for r in rows), answered=answered, validated=sum(r[4] for r in rows),
+              system_correct=sum(r[7] for r in rows), wrong_specific=len(wrong_confident), llm_down=len(down))
 print(f"\nRAW LLM correct {sum(r[3] for r in rows)}/{answered} answered | answers validated {sum(r[4] for r in rows)}/{n} | SYSTEM (validated pipeline) correct {sum(r[7] for r in rows)}/{n}"
       f"   [LLM: {a.llm}; evidence level: Python behavioral simulation]")

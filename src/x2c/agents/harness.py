@@ -20,7 +20,9 @@ up, or no model is left, and GROQ_API_KEY is set, the task runs once more on Gro
 plain_loop (our small fallback loop, same tools, same end-of-turn check). With no model at all the agent returns
 llm_unavailable and its code decides (rules, baseline, or "not verified"). A wrong or missing key is NOT that: it raises.
 Each task has a spending cap: BM_LLM_MAX_USD (default 1.00 US dollar), checked after every model call from the tokens
-the provider reports and the list prices below (an estimate; the exact amount is on openrouter.ai/activity).
+the provider reports and the model's price from OpenRouter's price list (read once per run, no cost); PRICES below is
+used if that list cannot be read, and an unknown price is costed high. An estimate: the exact amount is on
+openrouter.ai/activity. A used-up credit (402) or the key's own spending limit (403) ends the run on OpenRouter.
 
 run(...) is what the agents call: an OpenRouter(...) spec goes to the Agents SDK; any object with start /
 send_tool_results (the no-model stand-ins the pipeline uses, Groq, test doubles) goes to plain_loop.
@@ -42,25 +44,51 @@ DEFAULT_FALLBACKS = ()
 DEFAULT_MAX_USD = 1.00
 DEFAULT_MAX_TOKENS = 8000
 PRICES = {"openai/gpt-5.6-luna": (0.20, 1.20), "openai/gpt-5.6-terra": (2.00, 12.00),     # US$ per 1M tokens in / out
-          "openai/gpt-5.6-sol": (5.00, 30.00)}
+          "openai/gpt-5.6-sol": (5.00, 30.00)}  # used only when OpenRouter's own price list cannot be read
+UNKNOWN_PRICE = (5.00, 30.00)                # a model with no known price is costed high, so the cap still protects
 _SKIP = {}                                   # model -> why it is skipped for the rest of this run (not available)
+_LIVE_PRICES = {}                            # model -> (in, out) US$ per 1M tokens, read from OpenRouter once per run
 
 
 def reset_skipped():
-    """Forget the skipped models (tests; a new run)."""
+    """Forget the skipped models and the price list read from OpenRouter (tests; a new run)."""
     _SKIP.clear()
+    _LIVE_PRICES.clear()
+
+
+def price_of(model):
+    """(in, out) US$ per 1M tokens: OpenRouter's current price list, else PRICES, else None."""
+    return _LIVE_PRICES.get(model) or PRICES.get(model) or PRICES.get(f"openai/{model}")
 
 
 def estimate_usd(model, input_tokens, output_tokens):
-    """List-price estimate for a model in PRICES, else None (unknown model: only the tokens are reported)."""
-    price = PRICES.get(model) or PRICES.get(f"openai/{model}")
-    return None if price is None else (input_tokens * price[0] + output_tokens * price[1]) / 1e6
+    """Cost estimate from price_of(model); a model with no known price is costed at UNKNOWN_PRICE (on the high side)."""
+    price = price_of(model) or UNKNOWN_PRICE
+    return (input_tokens * price[0] + output_tokens * price[1]) / 1e6
 
 
-def classify(status, code=""):
-    """auth | billing | quota | missing | busy | other, from the HTTP status and the error code.
-    auth and other are raised; billing (402: no credit left) ends the run on OpenRouter; quota and busy try the next
-    model; missing skips it."""
+async def _load_prices(client, model, log):
+    """Read this model's price from OpenRouter's model list (no model call, no cost), once per run."""
+    if model in _LIVE_PRICES:
+        return
+    try:
+        page = await client.models.list()
+        for m in page.data:
+            pricing = getattr(m, "pricing", None) or (m.model_extra or {}).get("pricing") or {}
+            if pricing.get("prompt") is not None and pricing.get("completion") is not None:
+                _LIVE_PRICES[m.id] = (float(pricing["prompt"]) * 1e6, float(pricing["completion"]) * 1e6)
+    except Exception as e:  # noqa: BLE001  (the price list is a convenience: PRICES or UNKNOWN_PRICE still apply)
+        log("prices_unavailable", error=f"{type(e).__name__}: {str(e)[:200]}")
+    if model not in _LIVE_PRICES:
+        log("price_unknown", model=model, assumed=price_of(model) or UNKNOWN_PRICE)
+
+
+def classify(status, code="", message=""):
+    """auth | billing | quota | missing | busy | other, from the HTTP status, the error code and message.
+    auth and other are raised; billing (402: no credit left; 403: the key's spending limit) ends the run on OpenRouter;
+    quota and busy try the next model; missing skips it."""
+    if status == 403 and "limit" in (message or "").lower():
+        return "billing"
     if status in (401, 403):
         return "auth"
     if code == "insufficient_quota" or status == 402:
@@ -74,7 +102,7 @@ def classify(status, code=""):
     return "other"
 
 
-WHY = {"billing": "OpenRouter credit used up", "quota": "rate limit (429)", "missing": "not available (404)",
+WHY = {"billing": "OpenRouter credit used up (or the key's spending limit)", "quota": "rate limit (429)", "missing": "not available (404)",
        "busy": "busy or not reachable"}
 
 
@@ -151,7 +179,7 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
             status, code = getattr(e, "status_code", None), (getattr(e, "code", None) or "")
             if status is None and not _is_connection_error(e):
                 raise
-            why = classify(status, code)
+            why = classify(status, code, str(e))
             _add(tokens, state["tokens"])
             cost += state["cost"]
             if why in ("auth", "other"):
@@ -159,7 +187,8 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
             log("model_unavailable", model=model, why=why, error=f"{type(e).__name__}: {str(e)[:300]}")
             errors.append(f"{model}: {WHY[why]}")
             if why == "billing":
-                print(f"({WHY[why]}: add credit on openrouter.ai/credits)", end=" ", file=sys.stderr, flush=True)
+                print(f"({WHY[why]}: see openrouter.ai/credits and the key's limit on openrouter.ai/keys)", end=" ",
+                      file=sys.stderr, flush=True)
                 break                                             # every model draws on the same credit
             if why == "missing":
                 _SKIP[model] = WHY[why]
@@ -202,11 +231,12 @@ async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, e
             usage = getattr(response, "usage", None)
             state["tokens"]["input"] += int(getattr(usage, "input_tokens", 0) or 0)
             state["tokens"]["output"] += int(getattr(usage, "output_tokens", 0) or 0)
-            state["cost"] = estimate_usd(model, state["tokens"]["input"], state["tokens"]["output"]) or 0.0
+            state["cost"] = estimate_usd(model, state["tokens"]["input"], state["tokens"]["output"])
             if state["cost"] > budget:
                 raise BudgetReached(f"estimated ${state['cost']:.3f} > cap ${budget:.2f} (BM_LLM_MAX_USD)")
 
     log("start", model=model, tools=[s["name"] for s in schemas], max_usd=budget)
+    await _load_prices(client, model, log)
     items = task
     while True:
         try:

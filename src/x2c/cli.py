@@ -58,6 +58,7 @@ GROUPS = {
         "agent a4": ("commands.agent_a4", ANY, "A4: verification agent (generated tests, the oracle decides)"),
         "eval a3": ("commands.eval_a3", ANY, "A3 benchmark on injected bugs"),
         "eval a4": ("commands.eval_a4", ANY, "A4 generated vs fixed tests on planted bugs"),
+        "eval agents": ("commands.eval_agents", ANY, "A1-A4 in one go: one table with every result and the total cost"),
     },
     "Check the setup": {
         "doctor env": ("commands.doctor_env", ANY, "Python, packages and BMsemi_Model found"),

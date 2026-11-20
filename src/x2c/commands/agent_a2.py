@@ -26,6 +26,7 @@ def main(argv=None):
     ap.add_argument("--model", default=None)
     ap.add_argument("--op", default="all")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--out-dir", default="hardware/operators", help="where verified Verilog is saved")
     a = ap.parse_args(argv)
     if a.list:
         print("\n".join(OPS)); return 0
@@ -38,7 +39,7 @@ def main(argv=None):
     results = []
     for op in ops:
         llm = {"mock": lambda: MockRTLLLM(op), "openrouter": lambda: OpenRouter(model=a.model), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
-        r = run_rtl_agent(llm, op)
+        r = run_rtl_agent(llm, op, out_dir=a.out_dir)
         results.append(r)
         tag = "VERIFIED" if r["verified"] else "NOT VERIFIED"
         print(f"{op:16} {tag:13} attempts={r['attempts']} vectors={r['vectors']} stopped={r['stopped']}"
