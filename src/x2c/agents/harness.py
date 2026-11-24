@@ -12,7 +12,7 @@ The check is code, not the model's choice.
     run["text"], run["stopped"], run["tools_used"], run["continues"], run["llm_error"], run["cost_usd"]
 
 Only our tools exist for the agent, and the SDK's tracing (which would send the run to OpenAI's trace dashboard) is off.
-Models: BM_LLM_MODEL (default openai/gpt-5.6-luna, OpenRouter's name for it), then BM_LLM_FALLBACKS (none by default).
+Models: BM_LLM_MODEL (default qwen/qwen3-coder, OpenRouter's name for it), then BM_LLM_FALLBACKS (none by default).
 The next model is tried when one is busy (5xx) or rate limited (429); a model that does not exist (404) is skipped for
 the rest of the run. Every request asks for at most BM_LLM_MAX_TOKENS output tokens (default 8000): OpenRouter reserves
 credit for the maximum, so an unset limit could refuse a request on a small balance. When the OpenRouter credit is used
@@ -39,11 +39,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL = "openai/gpt-5.6-luna"
+DEFAULT_MODEL = "qwen/qwen3-coder"
 DEFAULT_FALLBACKS = ()
 DEFAULT_MAX_USD = 1.00
 DEFAULT_MAX_TOKENS = 8000
-PRICES = {"openai/gpt-5.6-luna": (0.20, 1.20), "openai/gpt-5.6-terra": (2.00, 12.00),     # US$ per 1M tokens in / out
+PRICES = {"qwen/qwen3-coder": (0.30, 1.00), "openai/gpt-5.6-luna": (0.20, 1.20), "openai/gpt-5.6-terra": (2.00, 12.00),     # US$ per 1M tokens in / out
           "openai/gpt-5.6-sol": (5.00, 30.00)}  # used only when OpenRouter's own price list cannot be read
 UNKNOWN_PRICE = (5.00, 30.00)                # a model with no known price is costed high, so the cap still protects
 _SKIP = {}                                   # model -> why it is skipped for the rest of this run (not available)
@@ -116,7 +116,7 @@ class BudgetReached(RuntimeError):
 
 @dataclass
 class OpenRouter:
-    """Which model(s) to use (OpenRouter names, e.g. openai/gpt-5.6-luna). base_url: an offline stand-in for OpenRouter
+    """Which model(s) to use (OpenRouter names, e.g. qwen/qwen3-coder). base_url: an offline stand-in for OpenRouter
     (tests only; no key needed)."""
     model: str | None = None
     fallbacks: tuple = ()

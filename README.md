@@ -132,6 +132,8 @@ uv run x2c eval agents                        # the no-model stand-ins: free
 uv run x2c eval agents --llm openrouter       # a real model (OPENROUTER_API_KEY; paid, capped per task)
 ```
 
+The default model is `qwen/qwen3-coder` (about US$0.06 for a whole run); pick another with `--model`.
+
 One table at the end: each agent's result, time and cost, and the total (`reports/agents/REPORT.md`).
 See [docs/agents.md](docs/agents.md) for the models, the cost cap and the end-of-turn checks.
 

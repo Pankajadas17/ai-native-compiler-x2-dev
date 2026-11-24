@@ -54,6 +54,7 @@ def test_model_order(monkeypatch):
     monkeypatch.delenv("BM_LLM_MODEL", raising=False)
     monkeypatch.delenv("BM_LLM_FALLBACKS", raising=False)
     assert h.OpenRouter().models() == [h.DEFAULT_MODEL, *h.DEFAULT_FALLBACKS]
+    assert h.DEFAULT_MODEL == "qwen/qwen3-coder" and h.estimate_usd(h.DEFAULT_MODEL, 1_000_000, 0) == 0.30
     monkeypatch.setenv("BM_LLM_MODEL", "m1")
     monkeypatch.setenv("BM_LLM_FALLBACKS", "m2, m1 ,m3")
     assert h.OpenRouter().models() == ["m1", "m2", "m3"]
