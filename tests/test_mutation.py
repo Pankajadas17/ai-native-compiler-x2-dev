@@ -77,3 +77,34 @@ def test_the_command_reports_and_exits_0_when_nothing_is_missed(tmp_path, monkey
     rep = json.loads((tmp_path / "reports" / "mutation_report.json").read_text())
     assert rep["score"] == 1.0 and rep["counts"]["killed"] == 8 and rep["counts"]["equivalent"] == 3
     assert (tmp_path / "reports" / "mutation_report.md").is_file()
+
+
+# ------------------------------------------------------------ bench designs (clocked ones: bounded proof)
+def test_bench_designs_are_mutated_too():
+    from x2c.verification.rtl_bench import REFERENCE_BENCH
+    counts = {op: len(mu.mutants(src)) for op, src in REFERENCE_BENCH.items()}
+    assert all(n >= 5 for n in counts.values()), counts
+    rules = {m["rule"] for m in mu.mutants(REFERENCE_BENCH["fifo4x8"])}
+    assert {"if_never_taken", "ne_to_eq", "eq_to_ne", "and_to_or"} <= rules
+
+
+def test_a_harmless_change_to_a_clocked_design_is_proved_equal_for_10_cycles():
+    from x2c.verification.rtl_bench import REFERENCE_BENCH as RB
+    r = mu.classify("mac8", RB["mac8"], RB["mac8"].replace("acc + a * b", "a * b + acc"))
+    assert r["class"] == "equivalent" and "bounded" in r["why"]
+
+
+def test_a_clocked_bug_the_vectors_miss_gets_an_input_sequence(monkeypatch):
+    """Weaken the test sequences (en always 1) so 'ignores en' passes them: SAT must give cycle-by-cycle inputs
+    where the design is wrong, and they must have en = 0 somewhere."""
+    from x2c.verification import rtl_bench
+    real = rtl_bench.BENCH_OPS["mac8"]["stimulus"]
+
+    def en_always(rng):
+        s = real(rng)
+        s["en"][:] = 1
+        return s
+    monkeypatch.setitem(rtl_bench.BENCH_OPS["mac8"], "stimulus", en_always)
+    src = rtl_bench.REFERENCE_BENCH["mac8"]
+    r = mu.classify("mac8", src, src.replace("else if (en) acc", "else acc"))
+    assert r["class"] == "missed" and any(c.get("en") == 0 for c in r["counterexample"]["cycles"])

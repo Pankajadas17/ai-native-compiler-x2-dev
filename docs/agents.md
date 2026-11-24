@@ -24,7 +24,9 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
     Verilog is saved only after a checker pass; what the model says about its own design is never evidence.
     For mistakes models make again and again the checker adds a fix hint (`rtl_check.FIX_HINTS`), shown only when both
     the Yosys error and the submitted code match, for example `8'sd-128` (a minus after the base: write `-8'sd128`).
-    A hint is advice in the send-back; it never changes the verdict.
+    A hint is advice in the send-back; it never changes the verdict. `--suite bench` gives A2 bigger blocks with
+    registers and memory (ALU, multiply-accumulate, FIFO), checked by simulating the Yosys gate netlist cycle by cycle
+    (see [verification.md](verification.md#clocked-designs-the-bench-suite-x2c-agent-a2---suite-bench)).
   - A1: the validator accepted its last assignment (`validate_partition`) and, on the chip, its last schedule
     (`validate_schedule`) (at most 2 send-backs). Code still keeps the LLM's plan only if it is legal, and its schedule
     only if it is at least as fast as code's best.
@@ -57,7 +59,8 @@ Commands: A3 (`x2c agent a3 --llm openrouter`, `x2c eval a3 --llm openrouter`), 
 A1 (`x2c agent a1 --llm openrouter`) and A4 (`x2c agent a4 --llm openrouter`, `x2c eval a4 --llm openrouter`).
 `--llm mock` needs no key, costs nothing and is not a real model.
 
-**All four in one command:** `x2c eval agents --llm openrouter` runs A1, A2, `eval a3 --unseen --holdout` and `eval a4`
+**All four in one command:** `x2c eval agents --llm openrouter` runs A1, A2, A2 on the bench designs (row A2B),
+`eval a3 --unseen --holdout` and `eval a4`
 one after another with the same model, then prints one table with each result, its time and cost, and the total
 (also saved to `reports/agents/REPORT.md`). `--model` picks the model, `--skip a3,a4` leaves agents out, and without
 `--llm` it runs the no-model stand-ins for free. The Verilog it writes goes to `reports/agents/operators/`, never to

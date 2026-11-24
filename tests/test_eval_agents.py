@@ -11,6 +11,7 @@ REPORTS = {
     "agent a2": ("rtl_agent_report.json", [{"verified": True, "attempts": 1, "cost_usd": 0.002},
                                            {"verified": True, "attempts": 2, "cost_usd": 0.003},
                                            {"verified": False, "attempts": 4, "cost_usd": 0.005}]),
+    "agent a2 bench": ("rtl_bench_report.json", [{"verified": True, "attempts": 1, "suite": "bench", "cost_usd": 0.001}] * 3),
     "eval a3": ("eval_a3_summary.json", {"bugs": 12, "system_correct": 12, "raw_correct": 11, "answered": 12,
                                          "wrong_specific": 0, "cost_usd": 0.05}),
     "eval a4": ("eval_a4_summary.json", {"bugs": 13, "either_detected": 13, "only_generated": ["a", "b", "c"], "specs": 7,
@@ -25,7 +26,7 @@ def project(tmp_path, monkeypatch):
 
     def fake_step(args):
         calls.append(args)
-        name = " ".join(args[:2])
+        name = " ".join(args[:2]) + (" bench" if "bench" in args else "")
         if name == "eval a4":
             return 1                                     # crashed before writing its summary
         file, data = REPORTS[name]
@@ -44,21 +45,22 @@ def test_one_table_with_every_result_and_the_total(project, capsys, monkeypatch)
     code = ea.main(["--llm", "openrouter", "--model", "openai/gpt-5.6-terra"])
     out = capsys.readouterr().out
     assert code == 1                                                   # not every agent passed
-    assert [c[:2] for c in calls] == [["agent", "a1"], ["agent", "a2"], ["eval", "a3"], ["eval", "a4"]]
+    assert [c[:2] for c in calls] == [["agent", "a1"], ["agent", "a2"], ["agent", "a2"], ["eval", "a3"], ["eval", "a4"]]
     assert calls[1][2:4] == ["--out-dir", "reports/agents/operators"]           # the hardware folder is never changed
+    assert calls[2][2:6] == ["--suite", "bench", "--out-dir", "reports/agents/bench"]
     assert all(c[-4:] == ["--llm", "openrouter", "--model", "openai/gpt-5.6-terra"] for c in calls)
     assert "USES YOUR API KEY" in out
     assert "legal plan" in out and "2/3 operators verified (7 submissions) [exit code 1]" in out
-    assert "system 12/12 correct; LLM 11/12" in out
+    assert "system 12/12 correct; LLM 11/12" in out and "3/3 designs verified (3 submissions)" in out
     assert "A4" in out and "FAILED (exit code 1" in out                # the old summary was removed, never reused
     summary = json.loads((tmp / "reports" / "agents" / "summary.json").read_text())
-    assert summary["total_cost_usd"] == pytest.approx(0.004 + 0.010 + 0.05)
-    assert "$0.064" in out and (tmp / "reports" / "agents" / "REPORT.md").is_file()
+    assert summary["total_cost_usd"] == pytest.approx(0.004 + 0.010 + 0.003 + 0.05)
+    assert "$0.067" in out and (tmp / "reports" / "agents" / "REPORT.md").is_file()
 
 
 def test_skip_and_no_model(project, capsys):
     tmp, calls = project
-    assert ea.main(["--skip", "a2,a4"]) == 0
+    assert ea.main(["--skip", "a2,a2b,a4"]) == 0
     assert [c[:2] for c in calls] == [["agent", "a1"], ["eval", "a3"]] and all("mock" in c for c in calls)
     assert "free" in capsys.readouterr().out
 
@@ -102,7 +104,7 @@ def test_repeat_gives_each_runs_score_the_mean_and_the_range(tmp_path, monkeypat
         (tmp_path / "reports" / file).write_text(json.dumps(data))
         return 0
     monkeypatch.setattr(ea, "run_step", fake_step)
-    code = ea.main(["--llm", "openrouter", "--model", "qwen/qwen3-coder", "--repeat", "3"])
+    code = ea.main(["--llm", "openrouter", "--model", "qwen/qwen3-coder", "--repeat", "3", "--skip", "a2b"])
     out = capsys.readouterr().out
     assert code == 1 and run["n"] == 3                                   # one A3 run failed
     assert "3 runs, so about 3x the cost" in out and "run 3/3" in out and "across 3 runs" in out
@@ -167,7 +169,7 @@ def test_a_service_outage_is_not_counted_as_a_wrong_answer(tmp_path, monkeypatch
         (tmp_path / "reports" / "rtl_agent_report.json").write_text(json.dumps(runs[n["i"]]))
         return 0 if n["i"] == 0 else 1
     monkeypatch.setattr(ea, "run_step", fake_step)
-    ea.main(["--llm", "openrouter", "--skip", "a1,a3,a4", "--repeat", "4"])
+    ea.main(["--llm", "openrouter", "--skip", "a1,a2b,a3,a4", "--repeat", "4"])
     out = capsys.readouterr().out
     st = json.loads((tmp_path / "reports" / "agents" / "summary.json").read_text())["across_runs"][0]
     assert st["each_run"] == [[4, 4], [3, 3], [1, 1], "down"]               # outages left out, not counted as failures

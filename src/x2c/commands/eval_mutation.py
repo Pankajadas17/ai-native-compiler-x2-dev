@@ -1,11 +1,13 @@
 """
 Mutation testing of the RTL checker: bugs nobody picked.   x2c eval mutation [--op OP] [--no-prove]
 
-Every single small change a rule can make to each A2 operator's reference Verilog (an operator, a constant, a bit
-index, a condition, signedness) is generated automatically and judged by code:
+Every single small change a rule can make to the reference Verilog of each A2 design (the 4 fabric operators and the
+bench designs alu8, mac8, fifo4x8: an operator, a constant, a bit index, a condition, signedness, an if that is never
+taken) is generated automatically and judged by code:
   killed      the checker's test vectors catch it                       -> good
   missed      the vectors pass, but Yosys SAT finds an input where it is wrong   -> a gap in OUR tests (shown with that input)
   equivalent  SAT proves it behaves the same for every input             -> not a bug, left out
+              (clocked designs: every input sequence for 10 cycles from reset: a BOUNDED proof)
   invalid     does not compile / wrong ports                            -> not a behaviour bug, left out
   unproven    vectors pass, SAT gave no verdict                         -> counted as missed
 score = killed / (killed + missed + unproven). Free: no model, no key. Exit code 1 when anything is missed.
@@ -19,6 +21,7 @@ from collections import Counter
 from pathlib import Path
 
 from x2c.verification import mutation as mu
+from x2c.verification.rtl_bench import BENCH_OPS
 from x2c.verification.rtl_check import OPS
 
 CLASSES = ("killed", "missed", "unproven", "equivalent", "invalid")
@@ -26,7 +29,8 @@ CLASSES = ("killed", "missed", "unproven", "equivalent", "invalid")
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--op", choices=sorted(OPS), action="append", help="only this operator (repeatable)")
+    ap.add_argument("--op", choices=sorted(OPS) + sorted(BENCH_OPS), action="append",
+                    help="only this operator or design (repeatable)")
     ap.add_argument("--no-prove", action="store_true", help="skip the SAT step (survivors then count as unproven)")
     a = ap.parse_args(argv)
     t0 = time.time()
@@ -36,7 +40,7 @@ def main(argv=None):
     print("mutation testing of the RTL checker (free: no model)")
     res = mu.run(ops=a.op, prove=not a.no_prove, progress=progress)
 
-    lines = [f"{'operator':15}  {'mutants':>7}  " + "  ".join(f"{c:>10}" for c in CLASSES) + f"  {'score':>6}"]
+    lines = [f"{'design':15}  {'mutants':>7}  " + "  ".join(f"{c:>10}" for c in CLASSES) + f"  {'score':>6}"]
     total = Counter()
     for op, rows in res.items():
         c = Counter(r["class"] for r in rows)
