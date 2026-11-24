@@ -33,8 +33,10 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
     from two places, which Yosys's optimisation had silently "resolved" (the strict check now runs right after `proc`,
     with a hint); (2) made `count` go UP on a push and a pop in the same cycle (two nonblocking assignments, the last
     wins); (3) registered `dout`, one cycle late, although the spec asked for the oldest entry at once (the spec now
-    names this "first-word fall-through"). The feedback now shows up to 2 mismatches for EVERY wrong output, with the
-    3 cycles before each. The spec is frozen after these changes: it is not tuned further to make a model pass.
+    names this "first-word fall-through"). The feedback now shows up to 8 mismatches, round robin over the wrong outputs
+    (every wrong output at least once), with the 3 cycles before each. (A first version showed only 2 per output, which
+    cut the one-output ALU's feedback from 6 examples to 2; Qwen then failed alu8 in 2 of 3 runs, so it was changed.)
+    The spec is frozen after these changes: it is not tuned further to make a model pass.
   - A1: the validator accepted its last assignment (`validate_partition`) and, on the chip, its last schedule
     (`validate_schedule`) (at most 2 send-backs). Code still keeps the LLM's plan only if it is legal, and its schedule
     only if it is at least as fast as code's best.
