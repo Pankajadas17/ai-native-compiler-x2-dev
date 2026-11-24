@@ -175,3 +175,11 @@ def test_every_wrong_output_is_shown_with_the_cycles_before_it():
 
 def test_the_fifo_spec_names_its_convention():
     assert "first-word fall-through" in describe_bench("fifo4x8")["behaviour"]
+
+
+def test_a_single_output_design_still_gets_8_examples():
+    """G13 showed 2 mismatches per wrong output; for the one-output ALU that cut the feedback from 6 examples to 2,
+    and Qwen then failed alu8 in 2 of 3 runs on 2026-11-24 (it had passed 3 of 3 before). Now: round robin up to 8."""
+    r = check_bench("alu8", R["alu8"].replace("a >>> b[2:0]", "a >> b[2:0]"))
+    assert r["stage"] == "function" and len(r["mismatches"]) == 8 and {m["output"] for m in r["mismatches"]} == {"y"}
+    assert r["errors"][0].startswith("60/")

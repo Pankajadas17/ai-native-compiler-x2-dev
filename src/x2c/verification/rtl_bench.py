@@ -28,6 +28,7 @@ from x2c.verification.rtl_check import BANNED, MAX_VERILOG_CHARS, YOSYS_TIMEOUT_
 
 EVIDENCE_LEVEL = "yosys_gate_netlist_simulated_in_python_vs_python_golden (NOT nextpnr, NOT silicon)"
 LANES, CYCLES = 96, 48
+MAX_MISMATCHES = 8          # shown to the model: every wrong output at least once, then more examples of each
 
 
 def _s(v, w):
@@ -218,21 +219,27 @@ def check_bench(op, verilog, seed=0):
         got_out = {k: v for k, v in nl.run({k: v[None, :] for k, v in stim.items()}, 1, lanes, clocked=False).items()}
         stim = {k: v[None, :] for k, v in stim.items()}
     want_out, care = s["golden"](stim)
-    bad, checked, wrong_per_output = [], 0, {}
-    for name, (w, sg) in s["outputs"].items():                # up to 2 per wrong output: every wrong output is shown
+    checked, wrong_per_output, cands = 0, {}, {}
+    for name, (w, sg) in s["outputs"].items():
         exp, act, m = want_out[name] & ((1 << w) - 1), got_out[name], care[name]
         checked += int(m.sum())
         diff = (exp != act) & m
         if diff.any():
             wrong_per_output[name] = int(diff.sum())
-        conv = (lambda v, w=w: int(_s(v, w))) if sg else int
-        for t, l in list(zip(*np.nonzero(diff)))[:2]:
-            row = {"cycle": int(t), "output": name, "expected": conv(exp[t, l]), "got": conv(act[t, l]),
-                   "inputs_this_cycle": {k: int(v[t, l]) for k, v in stim.items() if k != "clk"}}
-            if s["clocked"] and t:
-                row["earlier_cycles"] = [{"cycle": int(u), **{k: int(v[u, l]) for k, v in stim.items() if k != "clk"}}
-                                         for u in range(max(0, t - 3), t)]
-            bad.append(row)
+            conv = (lambda v, w=w: int(_s(v, w))) if sg else int
+            cands[name] = [(name, int(t), int(l), conv(exp[t, l]), conv(act[t, l]))
+                           for t, l in list(zip(*np.nonzero(diff)))[:MAX_MISMATCHES]]
+    bad = []
+    while len(bad) < MAX_MISMATCHES and any(cands.values()):   # round robin: every wrong output shown, then more of each
+        for name in list(cands):
+            if cands[name] and len(bad) < MAX_MISMATCHES:
+                name, t, l, e, g = cands[name].pop(0)
+                row = {"cycle": t, "output": name, "expected": e, "got": g,
+                       "inputs_this_cycle": {k: int(v[t, l]) for k, v in stim.items() if k != "clk"}}
+                if s["clocked"] and t:
+                    row["earlier_cycles"] = [{"cycle": u, **{k: int(v[u, l]) for k, v in stim.items() if k != "clk"}}
+                                             for u in range(max(0, t - 3), t)]
+                bad.append(row)
     n_wrong = int(sum(((want_out[n] & ((1 << w) - 1)) != got_out[n])[care[n]].sum() for n, (w, _) in s["outputs"].items()))
     if n_wrong:
         out = {"status": "fail", "stage": "function",
