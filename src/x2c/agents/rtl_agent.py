@@ -9,6 +9,8 @@ from pathlib import Path
 
 from x2c.agents import harness
 from x2c.agents.llm_client import Action
+from x2c.verification.rtl_bench import BENCH_OPS, REFERENCE_BENCH, check_bench, describe_bench
+from x2c.verification.rtl_bench import EVIDENCE_LEVEL as BENCH_EVIDENCE
 from x2c.verification.rtl_check import EVIDENCE_LEVEL, OPS, check_rtl, describe_op
 
 MAX_SUBMISSIONS = 4
@@ -21,6 +23,41 @@ Rules:
 4. No clocks, registers, latches, memories, `include, or system tasks. Mind widths: sums and products need extra bits before saturating.
 5. Never claim the design is verified, synthesized or tested on hardware; say only what the checker reported.
 6. Finish with one plain sentence on the outcome."""
+
+BENCH_PROMPT = """You are the RTL agent (A2) for an eFPGA compiler flow. You write synthesizable Verilog for one hardware block.
+Rules:
+1. Call get_spec first. Use exactly the module name and ports it lists (names, directions, widths, signedness).
+2. Call submit_verilog with the complete module text. The checker turns it into gates and flip-flops with Yosys and
+   simulates it, cycle by cycle, against a golden model on many test sequences.
+3. If it fails, read the stage, errors and mismatches (cycle, output, expected, got, inputs), fix it, submit again.
+   Only a checker 'pass' counts.
+4. Clocked blocks: registers only in always @(posedge clk); synchronous active-high rst; registers start at random
+   values in the test, so reset every register the outputs depend on. Combinational blocks: no clock, registers or
+   latches (assign every output in every branch). No `include or system tasks.
+5. Never claim the design is verified, synthesized or tested on hardware; say only what the checker reported.
+6. Finish with one plain sentence on the outcome."""
+
+
+def suite_of(op):
+    """'bench' for the benchmark designs (rtl_bench), 'fabric' for the compiler's fabric operators (rtl_check)."""
+    if op in OPS:
+        return "fabric"
+    if op in BENCH_OPS:
+        return "bench"
+    raise ValueError(f"unknown op '{op}'; known: {sorted(OPS) + sorted(BENCH_OPS)}")
+
+
+def check(op, verilog):
+    return check_bench(op, verilog) if suite_of(op) == "bench" else check_rtl(op, verilog)
+
+
+def describe(op):
+    return describe_bench(op) if suite_of(op) == "bench" else describe_op(op)
+
+
+def reference(op):
+    return REFERENCE_BENCH[op] if suite_of(op) == "bench" else REFERENCE_VERILOG[op]
+
 
 RTL_TOOL_SCHEMAS = [
     {"name": "get_spec", "description": "Return the operator specification (module name, ports, behaviour).",
@@ -63,7 +100,7 @@ class MockRTLLLM:
     def send_tool_results(self, results, force_final=False):
         name, res = results[0]
         if name == "get_spec":
-            return Action("tool_calls", calls=[("submit_verilog", {"verilog": REFERENCE_VERILOG[self.op]})])
+            return Action("tool_calls", calls=[("submit_verilog", {"verilog": reference(self.op)})])
         return Action("final", text=f"[mock] submitted reference Verilog for {self.op}")
 
 
@@ -72,7 +109,7 @@ class _Session:
         self.op, self.attempts, self.last, self.best_pass = op, 0, None, None
 
     def get_spec(self):
-        return describe_op(self.op)
+        return describe(self.op)
 
     def submit_verilog(self, verilog):
         if self.best_pass is not None:
@@ -80,7 +117,7 @@ class _Session:
         if self.attempts >= MAX_SUBMISSIONS:
             return {"status": "fail", "errors": [f"submission limit ({MAX_SUBMISSIONS}) reached"]}
         self.attempts += 1
-        res = check_rtl(self.op, verilog)
+        res = check(self.op, verilog)
         self.last = {"verilog": verilog if isinstance(verilog, str) else "", **res}
         if res["status"] == "pass":
             self.best_pass = self.last
@@ -119,12 +156,11 @@ def end_check(session, tools_used):
 def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path="reports/rtl_agent_log.jsonl"):
     """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockRTLLLM the pipeline uses, GroqLLM, test doubles). Only a checker pass is saved."""
-    if op not in OPS:
-        raise ValueError(f"unknown op '{op}'; known: {sorted(OPS)}")
+    suite = suite_of(op)                                   # raises on an unknown op
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     session = _Session(op)
     log = harness.jsonl_logger(log_path)
-    run = harness.run(llm, RTL_PROMPT, f"Write Verilog for operator '{op}'.", max_steps=max_steps,
+    run = harness.run(llm, BENCH_PROMPT if suite == "bench" else RTL_PROMPT, f"Write Verilog for operator '{op}'.", max_steps=max_steps,
                       max_model_calls=max_steps + 4, max_continues=MAX_SUBMISSIONS - 1, log=log,
                       end_check=lambda reply, used: end_check(session, used),
                       tools=dict(schemas=RTL_TOOL_SCHEMAS, call=session.call,
@@ -143,4 +179,5 @@ def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path=
             "llm_error": llm_error, "last_stage": last.get("stage"), "last_errors": (last.get("errors") or [])[:4],
             "last_hints": last.get("hints") or [],
             "vectors": (session.best_pass or {}).get("vectors"), "llm_summary_unverified": text[:600],
-            "evidence_level": EVIDENCE_LEVEL, "audit_log": log_path, **extra}
+            "evidence_level": BENCH_EVIDENCE if suite == "bench" else EVIDENCE_LEVEL, "suite": suite,
+            "audit_log": log_path, **extra}

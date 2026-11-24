@@ -23,10 +23,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from x2c.verification.rtl_bench import BENCH_OPS, REFERENCE_BENCH, check_bench
 from x2c.verification.rtl_check import OPS, _yosys, check_rtl
 
-EVIDENCE_LEVEL = "yosys_rtl_evaluation + yosys_sat_equivalence on the A2 operators (NOT nextpnr, NOT silicon)"
+EVIDENCE_LEVEL = ("yosys_rtl_evaluation / yosys gate netlist simulation + yosys_sat_equivalence (bounded for clocked "
+                  "designs) on the A2 designs (NOT nextpnr, NOT silicon)")
 SAT_TIMEOUT_S = 300
+SEQ_DEPTH = 10            # clocked designs: the proof covers this many cycles from the reset state (bounded)
+_SEQ_ROW = re.compile(r"^\s+(\d+)\s+\\(?:in_)?(\w+)\s+(-?\d+)\s+\S+\s+([01xz]+)\s*$", re.M)
 _LIT = re.compile(r"(\d+)'(s?)d(\d+)")
 
 
@@ -67,6 +71,11 @@ RULES = [
     ("invert_condition", re.compile(r"(?<![\w\]])([A-Za-z_]\w*(?:\[\d+\])?)(?=\s*\?)"), lambda m: [("negated", f"!{m.group(1)}")]),
     ("signed_to_unsigned_cast", re.compile(r"\$signed\("), "$unsigned("),
     ("drop_signed_wire", re.compile(r"(?<=wire )signed "), ""),
+    ("or_to_and", re.compile(r"\|\|"), "&&"),
+    ("and_to_or", re.compile(r"&&"), "||"),
+    ("ne_to_eq", re.compile(r"!="), "=="),
+    ("eq_to_ne", re.compile(r"(?<![=!<>])==(?!=)"), "!="),
+    ("if_never_taken", re.compile(r"(?<=\bif \()([^()]*(?:\([^()]*\))?[^()]*)(?=\))"), "1'b0"),
 ]
 
 
@@ -96,25 +105,48 @@ def mutants(verilog):
     return out
 
 
+def _clocked(op):
+    return op in BENCH_OPS and BENCH_OPS[op]["clocked"]
+
+
+def _top(op):
+    return (BENCH_OPS[op] if op in BENCH_OPS else OPS[op])["top"]
+
+
+def _inputs(op):
+    return (BENCH_OPS[op] if op in BENCH_OPS else OPS[op])["inputs"]
+
+
 def _sat_equal(op, reference, mutant):
-    """Yosys SAT miter: reference == mutant for EVERY input? -> proved | counterexample (input values) | error."""
+    """Yosys SAT miter: reference == mutant for EVERY input? -> proved | counterexample (input values) | error.
+    Clocked designs: both start from all-zero registers and the proof covers SEQ_DEPTH cycles (a bounded proof)."""
     from x2c.verification.formal import _miter, parse_sat
-    top = OPS[op]["top"]
+    top = _top(op)
+    prep = ["proc", "flatten", "memory", "opt -fast", "async2sync"] if op in BENCH_OPS else ["proc"]
     with tempfile.TemporaryDirectory() as d:
         Path(d, "gold.v").write_text(reference, encoding="utf-8")
         Path(d, "gate.v").write_text(mutant, encoding="utf-8")
-        script = _miter([f"read_verilog -sv gold.v", "proc"], [f"read_verilog -sv gate.v", "proc"],
-                        (top, "gold"), (top, "gate"))
+        script = _miter(["read_verilog -sv gold.v", *prep], ["read_verilog -sv gate.v", *prep], (top, "gold"), (top, "gate"))
+        if _clocked(op):
+            script = script.replace("sat -verify -prove trigger 0", f"sat -verify -seq {SEQ_DEPTH} -prove trigger 0")
         try:
             r = subprocess.run([_yosys(), "-p", script], cwd=d, capture_output=True, text=True, timeout=SAT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             return {"result": "error", "error": f"SAT timed out after {SAT_TIMEOUT_S}s"}
-        return parse_sat(r.stdout + r.stderr)
+        text = r.stdout + r.stderr
+        res = parse_sat(text)
+        if _clocked(op) and res["result"] == "counterexample":
+            steps = {}
+            for step, name, dec, bits in _SEQ_ROW.findall(text):
+                if name in _inputs(op) and name != "clk":
+                    steps.setdefault(int(step), {})[name] = int(dec)
+            res["values"] = {"cycles": [steps[k] for k in sorted(steps)]}
+        return res
 
 
 def classify(op, reference, mutant_text, prove=True):
     """One mutant -> {class, stage, errors / counterexample}."""
-    r = check_rtl(op, mutant_text)
+    r = check_bench(op, mutant_text) if op in BENCH_OPS else check_rtl(op, mutant_text)
     if r["status"] == "fail" and r["stage"] in ("screen", "structure"):
         return {"class": "invalid", "stage": r["stage"], "why": (r.get("errors") or [""])[0][:160]}
     if r["status"] == "fail":
@@ -123,9 +155,11 @@ def classify(op, reference, mutant_text, prove=True):
         return {"class": "unproven", "stage": "pass", "why": "vectors passed; SAT not run (--no-prove)"}
     sat = _sat_equal(op, reference, mutant_text)
     if sat["result"] == "proved":
-        return {"class": "equivalent", "stage": "pass", "why": "SAT: equal to the reference for every input"}
+        why = (f"SAT: equal to the reference for every input sequence, {SEQ_DEPTH} cycles from reset (bounded)"
+               if _clocked(op) else "SAT: equal to the reference for every input")
+        return {"class": "equivalent", "stage": "pass", "why": why}
     if sat["result"] == "counterexample":
-        ins = {k: v for k, v in sat["values"].items() if k in OPS[op]["inputs"]}
+        ins = sat["values"] if _clocked(op) else {k: v for k, v in sat["values"].items() if k in _inputs(op)}
         return {"class": "missed", "stage": "pass", "why": "vectors passed but SAT found a differing input",
                 "counterexample": ins, "outputs": {k: v for k, v in sat["values"].items() if "." in k}}
     return {"class": "unproven", "stage": "pass", "why": sat.get("error", "no SAT verdict")}
@@ -139,11 +173,12 @@ def score(rows):
 
 
 def run(ops=None, prove=True, progress=None):
-    """Mutation test every A2 operator's reference design. Returns {op: [row, ...]}."""
+    """Mutation test the reference design of every A2 operator (fabric) and benchmark design (bench).
+    Returns {op: [row, ...]}."""
     from x2c.agents.rtl_agent import REFERENCE_VERILOG
     out = {}
-    for op in ops or sorted(OPS):
-        ref = REFERENCE_VERILOG[op]
+    for op in ops or (sorted(OPS) + sorted(BENCH_OPS)):
+        ref = REFERENCE_BENCH[op] if op in BENCH_OPS else REFERENCE_VERILOG[op]
         rows = []
         for i, m in enumerate(mutants(ref)):
             res = classify(op, ref, m["verilog"], prove=prove)

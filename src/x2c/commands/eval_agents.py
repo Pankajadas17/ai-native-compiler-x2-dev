@@ -4,13 +4,15 @@ All four agents in one go, with one model, then one summary table with the total
     x2c eval agents                          # no model (the stand-ins): free, checks that everything runs
     x2c eval agents --llm openrouter         # the real model (OPENROUTER_API_KEY): costs money, see below
     x2c eval agents --llm openrouter --model deepseek/deepseek-v3.2
-    x2c eval agents --skip a3                # leave out agents (a1, a2, a3, a4)
+    x2c eval agents --skip a3                # leave out agents (a1, a2, a2b, a3, a4)
     x2c eval agents --llm openrouter --repeat 3   # everything 3 times: each agent's scores, total, rate and range
 
 What runs, in order (each is also its own command):
   A1  x2c agent a1                         partition + X2 schedule; the validator decides
   A2  x2c agent a2                         Verilog for every fabric operator; Yosys vs NumPy decides (saved in
                                            reports/agents/operators/, so hardware/operators/ is never changed)
+  A2B x2c agent a2 --suite bench           Verilog for an ALU, a multiply-accumulate and a FIFO (clocked); the Yosys
+                                           gate netlist is simulated cycle by cycle against a golden model
   A3  x2c eval a3 --unseen --holdout       names the cause of 12 injected bugs; evidence rules decide
   A4  x2c eval a4                          generated tests against 13 planted bugs; the Python oracle decides
 One agent failing does not stop the others. Each prints its own progress; the table at the end collects the results.
@@ -35,7 +37,7 @@ OUT = REPORTS / "agents"
 KEYS = {"openrouter": "OPENROUTER_API_KEY", "groq": "GROQ_API_KEY"}
 MAX_REPEAT = 10
 # Every reader returns (result text, cost, score). score = (got, out_of) for the number that depends on the model:
-#   A1 legal plan (1/1)  A2 operators verified  A3 the model's own correct causes  A4 bugs caught by the generated tests
+#   A1 legal plan (1/1)  A2 operators verified  A2B bench designs verified  A3 the model's own correct causes  A4 bugs caught by the generated tests
 # A task the model never got to finish because the SERVICE was down (busy, unreachable, no model left) is left out of
 # out_of: an outage is not a wrong answer. score = DOWN when the model answered nothing at all; None when the agent
 # itself failed (no report).
@@ -61,16 +63,24 @@ def read_a1():
             DOWN if down else (int(bool(out.get("llm_plan_legal"))), 1))
 
 
-def read_a2():
-    rows = _load(REPORTS / "rtl_agent_report.json")
+def read_a2(rows=None):
+    rows = rows if rows is not None else _load(REPORTS / "rtl_agent_report.json")
     if not rows:
         return None, None, None
     ok = sum(bool(r.get("verified")) for r in rows)
     tries = sum(int(r.get("attempts") or 0) for r in rows)
     cut = sum(1 for r in rows if not r.get("verified") and r.get("stopped") == "llm_unavailable")
     finished = len(rows) - cut
-    text = f"{ok}/{len(rows)} operators verified ({tries} submissions)" + (f"; {cut} service down" if cut else "")
+    what = "designs" if rows and rows[0].get("suite") == "bench" else "operators"
+    text = f"{ok}/{len(rows)} {what} verified ({tries} submissions)" + (f"; {cut} service down" if cut else "")
     return text, sum(r.get("cost_usd") or 0 for r in rows), (ok, finished) if finished else DOWN
+
+
+def read_a2b():
+    rows = _load(REPORTS / "rtl_bench_report.json")
+    if not rows:
+        return None, None, None
+    return read_a2(rows)
 
 
 def read_a3():
@@ -102,6 +112,8 @@ STEPS = [  # (name, task, x2c command, reader, report files it writes)
     ("A1", "partition + X2 schedule", ["agent", "a1"], read_a1, ["mapping_plan.json"]),
     ("A2", "Verilog for the fabric operators", ["agent", "a2", "--out-dir", str(OUT / "operators")], read_a2,
      ["rtl_agent_report.json"]),
+    ("A2B", "Verilog: ALU, MAC, FIFO (bench)",
+     ["agent", "a2", "--suite", "bench", "--out-dir", str(OUT / "bench")], read_a2b, ["rtl_bench_report.json"]),
     ("A3", "causes of 12 injected bugs", ["eval", "a3", "--unseen", "--holdout"], read_a3, ["eval_a3_summary.json"]),
     ("A4", "generated tests vs 13 planted bugs", ["eval", "a4"], read_a4, ["eval_a4_summary.json"]),
 ]
@@ -125,7 +137,7 @@ def table(rows):
     return lines, total_c
 
 
-SCORE_NAME = {"A1": "legal plan", "A2": "operators verified", "A3": "model's own correct causes",
+SCORE_NAME = {"A1": "legal plan", "A2": "operators verified", "A2B": "bench designs verified", "A3": "model's own correct causes",
               "A4": "bugs caught by generated tests"}
 
 

@@ -11,20 +11,21 @@ stage table.
 ## Mutation testing of the RTL checker: `x2c eval mutation`
 
 The RTL checker decides whether A2's Verilog is correct, so its test vectors must catch wrong designs. The bugs used to
-test it should not be chosen by us. `x2c eval mutation` (free, about 30 s, needs Yosys) makes every single small change
-a rule can make to each operator's reference Verilog (`src/x2c/verification/mutation.py`: `+`/`-`, `*`, comparisons,
-shifts, constants +/-1, bit and part selects, inverted conditions, signedness) and classifies each mutant by code:
+test it should not be chosen by us. `x2c eval mutation` (free, about 1 minute, needs Yosys) makes every single small
+change a rule can make to the reference Verilog of each A2 design: the 4 fabric operators and the 3 bench designs
+(`src/x2c/verification/mutation.py`: `+`/`-`, `*`, comparisons, shifts, constants +/-1, bit and part selects, inverted
+conditions, signedness, `&&`/`||`, `==`/`!=`, an `if` that is never taken) and classifies each mutant by code:
 
 | class | meaning | counted |
 |---|---|---|
 | killed | the checker's vectors find a wrong output | yes, caught |
 | missed | the vectors pass, but Yosys SAT finds an input where the mutant differs (shown) | yes, a test gap |
 | unproven | the vectors pass and SAT gives no verdict | yes, as missed |
-| equivalent | SAT proves the mutant equals the reference for every input | no, not a bug |
+| equivalent | SAT proves the mutant equals the reference for every input (clocked designs: every input sequence for 10 cycles from reset, a bounded proof) | no, not a bug |
 | invalid | does not compile or changes the ports | no, not a behaviour bug |
 
-Score = killed / (killed + missed + unproven). Result (2026-11-24): 55 mutants, 40 killed, 15 equivalent, 0 missed:
-**100%**.
+Score = killed / (killed + missed + unproven). Result (2026-11-24): 122 mutants (55 on the fabric operators, 67 on the
+bench designs), 107 killed, 15 equivalent, 0 missed: **100%**.
 
 **Finding:** the first run scored 95%. One mutant, `acc * 48'sd19 + 48'sd511` (rounding constant 511 instead of 512),
 passed all 485 requant vectors, and SAT gave the input where it is wrong: acc = 6656, where the exact value is 123.5 and
@@ -32,9 +33,27 @@ passed all 485 requant vectors, and SAT gave the input where it is wrong: acc = 
 inputs `acc = 512 + 1024k` (`rtl_check.checker_vectors`), which kill that mutant. `vectors_for` is unchanged, because
 the recorded chip-chain and fabric simulations replay exactly those 485 vectors.
 
-Evidence level: Yosys RTL evaluation and Yosys SAT on the A2 operators (NOT nextpnr, NOT silicon). The mutants are
-single changes to our four reference designs; this measures how well the checker's vectors catch small bugs, not every
-possible bug.
+Evidence level: Yosys RTL evaluation / gate-netlist simulation and Yosys SAT on the A2 designs (bounded for clocked
+designs; NOT nextpnr, NOT silicon). The mutants are single changes to our seven reference designs; this measures how
+well the checkers' vectors catch small bugs, not every possible bug.
+
+## Clocked designs: the bench suite (`x2c agent a2 --suite bench`)
+
+The 4 fabric operators are combinational. To test A2 on bigger, real-world style blocks with registers and memory,
+`src/x2c/verification/rtl_bench.py` adds a separate suite (not used by the compiler pipeline):
+
+| design | what it is | clocked | checked values |
+|---|---|---|---|
+| `alu8` | 8-bit ALU: add, sub, and, or, xor, signed less-than, shift left, arithmetic shift right | no | 1,752 |
+| `mac8` | signed 8x8 multiply-accumulate into 32 bits, with enable, clear, synchronous reset | yes | 4,608 |
+| `fifo4x8` | 4-entry 8-bit FIFO: push/pop, empty/full, count, first in first out | yes (holds data) | 17,474 |
+
+How a clocked design is checked, with Yosys only: Yosys lowers it to single-bit gates and rising-edge flip-flops
+(`proc; flatten; memory; async2sync; techmap; dffunmap`), and `src/x2c/verification/netsim.py` simulates that netlist
+cycle by cycle on 96 test sequences at once, against a Python golden model. Each cycle: apply the inputs, the clock
+rises, then read the outputs. Flip-flops start at **random** values, so a design that forgets its reset fails. Latches,
+a falling-edge clock, a second clock and combinational loops are rejected at the structure stage. The simulator was
+cross-checked on the 4 fabric operators: 1,877 vectors, 0 differences from their golden models.
 
 ## Formal proofs and lint: `x2c formal`
 
