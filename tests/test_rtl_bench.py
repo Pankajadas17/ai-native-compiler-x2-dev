@@ -105,3 +105,26 @@ def test_a2_uses_the_bench_prompt_and_checker_for_bench_designs(tmp_path):
     s = rtl_agent._Session("fifo4x8")
     assert s.get_spec()["clocked"] and s.submit_verilog(R["fifo4x8"])["status"] == "pass"
     assert "posedge clk" in rtl_agent.BENCH_PROMPT and "combinational" in rtl_agent.RTL_PROMPT
+
+
+def test_a_failed_design_is_kept_for_diagnosis_but_never_saved_as_verified(tmp_path):
+    """Qwen failed fifo4x8 in every run on 2026-11-24, and the failed Verilog was thrown away, so nobody could tell a
+    model mistake from an unclear spec. The last failed attempt is now kept in reports/a2_failed/ (never in out_dir)
+    with the first mismatches in the result."""
+    from x2c.agents.llm_client import Action
+    from x2c.agents.rtl_agent import run_rtl_agent
+    wrong = R["fifo4x8"].replace("(n != 3'd4) ||", "(n != 3'd3) ||")
+
+    class AlwaysWrong:
+        def start(self, goal, tool_schemas, system_prompt=None):
+            return Action("tool_calls", calls=[("get_spec", {})])
+
+        def send_tool_results(self, results, force_final=False):
+            return Action("tool_calls", calls=[("submit_verilog", {"verilog": wrong})])
+    r = run_rtl_agent(AlwaysWrong(), "fifo4x8", out_dir=str(tmp_path / "out"), log_path=str(tmp_path / "log.jsonl"),
+                      failed_dir=str(tmp_path / "failed"))
+    assert not r["verified"] and r["verilog_path"] is None and not (tmp_path / "out").exists()
+    kept = (tmp_path / "failed" / "fifo4x8.v").read_text()
+    assert kept.startswith("// NOT VERIFIED") and "(n != 3'd3)" in kept and r["failed_attempt_path"].endswith("fifo4x8.v")
+    m = r["last_mismatches"][0]
+    assert m["output"] in ("full", "dout", "count", "empty") and "cycle" in m

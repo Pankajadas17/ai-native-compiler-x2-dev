@@ -27,6 +27,8 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
     A hint is advice in the send-back; it never changes the verdict. `--suite bench` gives A2 bigger blocks with
     registers and memory (ALU, multiply-accumulate, FIFO), checked by simulating the Yosys gate netlist cycle by cycle
     (see [verification.md](verification.md#clocked-designs-the-bench-suite-x2c-agent-a2---suite-bench)).
+    When A2 fails a design, its last attempt is kept in `reports/a2_failed/<op>.v` (marked NOT VERIFIED, never in the
+    output folder) and the first mismatches are in the report, so a model mistake can be told from an unclear spec.
   - A1: the validator accepted its last assignment (`validate_partition`) and, on the chip, its last schedule
     (`validate_schedule`) (at most 2 send-backs). Code still keeps the LLM's plan only if it is legal, and its schedule
     only if it is at least as fast as code's best.

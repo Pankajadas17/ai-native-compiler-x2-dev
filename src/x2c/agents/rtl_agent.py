@@ -153,7 +153,8 @@ def end_check(session, tools_used):
             "left). Only a checker 'pass' counts.")
 
 
-def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path="reports/rtl_agent_log.jsonl"):
+def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path="reports/rtl_agent_log.jsonl",
+                  failed_dir=None):
     """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockRTLLLM the pipeline uses, GroqLLM, test doubles). Only a checker pass is saved."""
     suite = suite_of(op)                                   # raises on an unknown op
@@ -175,7 +176,18 @@ def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path=
         path = str(Path(out_dir) / f"{op}.v")
         Path(path).write_text(session.best_pass["verilog"], encoding="utf-8")
     last = session.last or {}
-    return {"op": op, "verified": ok, "verilog_path": path, "attempts": session.attempts, "stopped": stopped, "steps": steps,
+    failed_path = None
+    if not ok and last.get("verilog"):
+        # Kept ONLY to diagnose a failure (is it the model, or an unclear spec?). Never in out_dir, never used by the flow.
+        fdir = Path(failed_dir) if failed_dir else Path(log_path).parent / "a2_failed"     # reports/a2_failed by default
+        fdir.mkdir(parents=True, exist_ok=True)
+        failed_path = str(fdir / f"{op}.v")
+        Path(failed_path).write_text(
+            f"// NOT VERIFIED: the last of {session.attempts} attempt(s) by {run.get('model') or 'the model'} for '{op}'.\n"
+            f"// The checker rejected it at stage '{last.get('stage')}': {(last.get('errors') or [''])[0]}\n"
+            "// Saved only to diagnose the failure; nothing uses this file.\n" + last["verilog"], encoding="utf-8")
+    return {"op": op, "verified": ok, "verilog_path": path, "failed_attempt_path": failed_path,
+            "last_mismatches": (last.get("mismatches") or [])[:6] if not ok else [], "attempts": session.attempts, "stopped": stopped, "steps": steps,
             "llm_error": llm_error, "last_stage": last.get("stage"), "last_errors": (last.get("errors") or [])[:4],
             "last_hints": last.get("hints") or [],
             "vectors": (session.best_pass or {}).get("vectors"), "llm_summary_unverified": text[:600],
