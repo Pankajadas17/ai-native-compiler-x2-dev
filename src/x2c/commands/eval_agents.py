@@ -5,7 +5,7 @@ All four agents in one go, with one model, then one summary table with the total
     x2c eval agents --llm openrouter         # the real model (OPENROUTER_API_KEY): costs money, see below
     x2c eval agents --llm openrouter --model deepseek/deepseek-v3.2
     x2c eval agents --skip a3                # leave out agents (a1, a2, a3, a4)
-    x2c eval agents --llm openrouter --repeat 3   # everything 3 times: each agent's scores, mean and range
+    x2c eval agents --llm openrouter --repeat 3   # everything 3 times: each agent's scores, total, rate and range
 
 What runs, in order (each is also its own command):
   A1  x2c agent a1                         partition + X2 schedule; the validator decides
@@ -18,7 +18,8 @@ Cost: every model task has its own cap (BM_LLM_MAX_USD, default $1); the total i
 on openrouter.ai/activity. Report: reports/agents/REPORT.md and reports/agents/summary.json (the latest run), and a
 copy of every report in reports/agents/history/ (never overwritten).
 --repeat N: a model can answer differently each run, so one run is weak evidence. N runs give each agent's score per
-run, the mean and the range (the cost is N times one run).
+run, the total, the rate and the range (the cost is N times one run). Tasks cut off by a service outage (the model was
+busy or unreachable) are left out of the score and counted separately: an outage is not a wrong answer.
 """
 import argparse
 import json
@@ -35,6 +36,10 @@ KEYS = {"openrouter": "OPENROUTER_API_KEY", "groq": "GROQ_API_KEY"}
 MAX_REPEAT = 10
 # Every reader returns (result text, cost, score). score = (got, out_of) for the number that depends on the model:
 #   A1 legal plan (1/1)  A2 operators verified  A3 the model's own correct causes  A4 bugs caught by the generated tests
+# A task the model never got to finish because the SERVICE was down (busy, unreachable, no model left) is left out of
+# out_of: an outage is not a wrong answer. score = DOWN when the model answered nothing at all; None when the agent
+# itself failed (no report).
+DOWN = "down"
 
 
 def _load(path):
@@ -49,7 +54,11 @@ def read_a1():
     if out is None:
         return None, None, None
     verdict = "legal plan" if out.get("llm_plan_legal") else "LLM plan rejected"
-    return f"{verdict}; final plan: {out.get('final_source')}", out.get("cost_usd"), (int(bool(out.get("llm_plan_legal"))), 1)
+    down = bool(out.get("llm_error")) and not out.get("llm_plan_legal")
+    if down:
+        verdict = "model not reachable (service down)"
+    return (f"{verdict}; final plan: {out.get('final_source')}", out.get("cost_usd"),
+            DOWN if down else (int(bool(out.get("llm_plan_legal"))), 1))
 
 
 def read_a2():
@@ -58,8 +67,10 @@ def read_a2():
         return None, None, None
     ok = sum(bool(r.get("verified")) for r in rows)
     tries = sum(int(r.get("attempts") or 0) for r in rows)
-    return (f"{ok}/{len(rows)} operators verified ({tries} submissions)", sum(r.get("cost_usd") or 0 for r in rows),
-            (ok, len(rows)))
+    cut = sum(1 for r in rows if not r.get("verified") and r.get("stopped") == "llm_unavailable")
+    finished = len(rows) - cut
+    text = f"{ok}/{len(rows)} operators verified ({tries} submissions)" + (f"; {cut} service down" if cut else "")
+    return text, sum(r.get("cost_usd") or 0 for r in rows), (ok, finished) if finished else DOWN
 
 
 def read_a3():
@@ -68,8 +79,11 @@ def read_a3():
         return None, None, None
     if s.get("setup_error"):
         return f"not run: {str(s['setup_error'])[:90]}", s.get("cost_usd"), None
-    return (f"system {s['system_correct']}/{s['bugs']} correct; LLM {s['raw_correct']}/{s['answered']}, "
-            f"{s['wrong_specific']} wrong specific cause(s)"), s.get("cost_usd"), (s["raw_correct"], s["answered"])
+    text = (f"system {s['system_correct']}/{s['bugs']} correct; LLM {s['raw_correct']}/{s['answered']}, "
+            f"{s['wrong_specific']} wrong specific cause(s)")
+    if s.get("llm_down"):
+        text += f"; {s['llm_down']} service down"
+    return text, s.get("cost_usd"), (s["raw_correct"], s["answered"]) if s["answered"] else DOWN
 
 
 def read_a4():
@@ -77,6 +91,8 @@ def read_a4():
     if s is None:
         return None, None, None
     if s.get("setup_error"):
+        if s.get("llm_error"):
+            return f"model not reachable (service down): {s['setup_error']}", s.get("cost_usd"), DOWN
         return f"not run: {s['setup_error']}", s.get("cost_usd"), None
     return (f"{s['either_detected']}/{s['bugs']} bugs caught; {len(s['only_generated'])} only by generated tests "
             f"({s['specs']} specs)"), s.get("cost_usd"), (s.get("generated_detected", s["either_detected"]), s["bugs"])
@@ -101,11 +117,11 @@ def money(v):
 
 
 def table(rows):
-    lines = [f"{'agent':5}  {'task':34}  {'result':58}  {'time':>6}  {'cost':>7}"]
+    lines = [f"{'agent':5}  {'task':34}  {'result':72}  {'time':>6}  {'cost':>7}"]
     for r in rows:
-        lines.append(f"{r['agent']:5}  {r['task']:34}  {r['result'][:58]:58}  {r['seconds']:>5}s  {money(r['cost_usd']):>7}")
+        lines.append(f"{r['agent']:5}  {r['task']:34}  {r['result'][:72]:72}  {r['seconds']:>5}s  {money(r['cost_usd']):>7}")
     total_s, total_c = sum(r["seconds"] for r in rows), sum(r["cost_usd"] or 0 for r in rows)
-    lines.append(f"{'TOTAL':5}  {'':34}  {'':58}  {total_s:>5}s  {money(total_c):>7}")
+    lines.append(f"{'TOTAL':5}  {'':34}  {'':72}  {total_s:>5}s  {money(total_c):>7}")
     return lines, total_c
 
 
@@ -114,26 +130,32 @@ SCORE_NAME = {"A1": "legal plan", "A2": "operators verified", "A3": "model's own
 
 
 def repeat_table(runs):
-    """One line per agent over all runs: every run's score, the mean and the range. A run with no score counts as
-    'failed' (shown as -) and is left out of the mean."""
-    lines = [f"{'agent':5}  {'score':30}  {'each run':24}  {'mean':>9}  {'range':>9}  {'cost':>7}"]
+    """One line per agent over all runs: every run's score, the total, the rate and the range. Tasks the model never
+    finished because the service was down are left out (shown as 'down' when a whole run had no answer); a run where the
+    agent itself failed shows '-'. Both are counted, never hidden."""
+    lines = [f"{'agent':5}  {'score':30}  {'each run':26}  {'total':>9}  {'rate':>5}  {'range':>9}  {'down':>4}  {'cost':>7}"]
     stats = []
     for name in [r["agent"] for r in runs[0]]:
         rows = [next(r for r in run if r["agent"] == name) for run in runs]
         scores = [r["score"] for r in rows]
-        got = [s[0] for s in scores if s]
-        out_of = next((s[1] for s in scores if s), None)
-        each = " ".join(f"{s[0]}/{s[1]}" if s else "-" for s in scores)
+        ok = [sc for sc in scores if isinstance(sc, tuple) and sc[1]]
+        got, out_of = sum(sc[0] for sc in ok), sum(sc[1] for sc in ok)
+        rates = [sc[0] / sc[1] for sc in ok]
+        each = " ".join(f"{sc[0]}/{sc[1]}" if isinstance(sc, tuple) else (DOWN if sc == DOWN else "-") for sc in scores)
+        outages = sum(1 for r in rows if r["score"] == DOWN or "service down" in r["result"])
         cost = sum(r["cost_usd"] or 0 for r in rows)
-        mean = sum(got) / len(got) if got else None
-        rng = f"{min(got)}-{max(got)}/{out_of}" if got else "-"
-        mean_s = f"{mean:.1f}/{out_of}" if got else "-"
-        lines.append(f"{name:5}  {SCORE_NAME.get(name, ''):30}  {each[:24]:24}  {mean_s:>9}  {rng:>9}  {money(cost):>7}")
-        stats.append({"agent": name, "score": SCORE_NAME.get(name), "each_run": [list(s) if s else None for s in scores],
-                      "out_of": out_of, "mean": mean, "min": min(got) if got else None, "max": max(got) if got else None,
-                      "failed_runs": sum(s is None for s in scores), "cost_usd": cost})
-    total = sum(s["cost_usd"] for s in stats)
-    lines.append(f"{'TOTAL':5}  {'':30}  {'':24}  {'':>9}  {'':>9}  {money(total):>7}")
+        rate = got / out_of if out_of else None
+        lines.append(f"{name:5}  {SCORE_NAME.get(name, ''):30}  {each[:26]:26}  "
+                     f"{(f'{got}/{out_of}' if out_of else '-'):>9}  {(f'{rate:.0%}' if rate is not None else '-'):>5}  "
+                     f"{(f'{min(rates):.0%}-{max(rates):.0%}' if rates else '-'):>9}  {outages:>4}  {money(cost):>7}")
+        stats.append({"agent": name, "score": SCORE_NAME.get(name),
+                      "each_run": [list(sc) if isinstance(sc, tuple) else sc for sc in scores],
+                      "total": [got, out_of], "rate": rate, "min_rate": min(rates) if rates else None,
+                      "max_rate": max(rates) if rates else None, "runs_hit_by_outage": outages,
+                      "failed_runs": sum(sc is None for sc in scores), "cost_usd": cost})
+    total = sum(st["cost_usd"] for st in stats)
+    lines.append(f"{'TOTAL':5}  {'':30}  {'':26}  {'':>9}  {'':>5}  {'':>9}  {'':>4}  {money(total):>7}")
+    lines.append("down = runs hit by a service outage (busy / unreachable): those tasks are left out of total and rate")
     return lines, stats, total
 
 
@@ -172,8 +194,8 @@ def main(argv=None):
     ap.add_argument("--llm", choices=["mock", "openrouter", "groq"], default="mock")
     ap.add_argument("--model", default=None, help="model name on OpenRouter, e.g. deepseek/deepseek-v3.2")
     ap.add_argument("--skip", default="", help="comma-separated agents to leave out, e.g. a3,a4")
-    ap.add_argument("--repeat", type=int, default=1, help=f"run everything N times (1-{MAX_REPEAT}): scores per run, mean "
-                                                           "and range; costs N times one run")
+    ap.add_argument("--repeat", type=int, default=1, help=f"run everything N times (1-{MAX_REPEAT}): scores per run, total, "
+                                                           "rate and range; costs N times one run")
     a = ap.parse_args(argv)
     if not 1 <= a.repeat <= MAX_REPEAT:
         sys.exit(f"--repeat must be between 1 and {MAX_REPEAT}")

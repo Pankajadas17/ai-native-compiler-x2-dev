@@ -130,7 +130,7 @@ uv run x2c sim engine2 --sim     # the two-block engine, cycles vs A1's cost mod
 ```console
 uv run x2c eval agents                        # the no-model stand-ins: free
 uv run x2c eval agents --llm openrouter       # a real model (OPENROUTER_API_KEY; paid, capped per task)
-uv run x2c eval agents --llm openrouter --repeat 3   # 3 runs: each agent's scores, mean and range (3x the cost)
+uv run x2c eval agents --llm openrouter --repeat 3   # 3 runs: scores, total, rate, range (3x the cost)
 ```
 
 The default model is `qwen/qwen3-coder` (about US$0.06 for a whole run); pick another with `--model`.
