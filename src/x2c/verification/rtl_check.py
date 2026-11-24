@@ -145,6 +145,28 @@ def parse_eval_results(stdout, width):
     return out
 
 
+# Fix hints for mistakes models make again and again. Each one is matched on the checker's error text AND on the
+# submitted Verilog, so a hint only appears when that exact mistake is in the code. A hint never changes the verdict.
+_NEG_LITERAL = re.compile(r"\b\d+\s*'\s*[sS]?[dDhHbBoO]\s*-\s*\w+")
+FIX_HINTS = [
+    ("negative_sized_literal",
+     re.compile(r"unexpected '-'.*TOK_BASED_CONSTVAL"), _NEG_LITERAL,
+     "A sized literal cannot have a minus sign after the base: {found} is a syntax error in Verilog. Put the minus in "
+     "front of the whole literal (-8'sd5, not 8'sd-5). The most negative 8-bit value is -8'sd128 or 8'sh80."),
+]
+
+
+def fix_hints(errors, verilog):
+    """Hints for the known mistakes found in this submission (an empty list when none matches)."""
+    text = "\n".join(str(e) for e in errors or [])
+    out = []
+    for _name, err_re, code_re, hint in FIX_HINTS:
+        m = code_re.search(verilog or "")
+        if err_re.search(text) and m:
+            out.append(hint.format(found=re.sub(r"\s+", "", m.group(0))))
+    return out
+
+
 def check_rtl(op, verilog):
     """Returns {status: pass|fail, stage: screen|structure|function, errors: [...], ...}. Never raises on bad Verilog."""
     if op not in OPS:
@@ -162,7 +184,9 @@ def check_rtl(op, verilog):
             return {"status": "fail", "stage": "structure", "errors": ["yosys timed out"]}
         if r.returncode != 0:
             errs = [l.strip() for l in (r.stdout + r.stderr).splitlines() if re.search(r"ERROR|Warning: .*(driver|loop)|syntax", l)]
-            return {"status": "fail", "stage": "structure", "errors": (errs or ["yosys failed"])[:6]}
+            out = {"status": "fail", "stage": "structure", "errors": (errs or ["yosys failed"])[:6]}
+            hints = fix_hints(out["errors"], verilog)
+            return {**out, "hints": hints} if hints else out
         mod = json.loads(Path(d, "dut.json").read_text())["modules"].get(s["top"])
         if mod is None:
             return {"status": "fail", "stage": "structure", "errors": [f"top module '{s['top']}' not found"]}

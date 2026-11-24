@@ -209,3 +209,24 @@ def test_on_the_harness_an_agent_that_never_submits_is_told_to(out, harness_sdk)
         r = run_rtl_agent(harness.OpenRouter(model="fake", base_url=fm.url), "relu8", **out)
     told = [m for m in fm.all_chat() if "have not submitted any Verilog" in str(m.get("content"))]
     assert told and r["verified"] and r["end_of_turn_sendbacks"] == 1
+
+
+# ------------------------------------------------------------ fix hints (models kept writing 8'sd-128)
+def test_a_minus_after_the_base_gets_a_hint_and_still_fails():
+    src = REFERENCE_VERILOG["add8_sat"].replace("-8'sd128", "8'sd-128")
+    r = check_rtl("add8_sat", src)
+    assert r["status"] == "fail" and r["stage"] == "structure" and "TOK_BASED_CONSTVAL" in r["errors"][0]
+    assert len(r["hints"]) == 1 and "8'sd-128 is a syntax error" in r["hints"][0] and "-8'sd5, not 8'sd-5" in r["hints"][0]
+
+
+def test_no_hint_for_other_errors_or_correct_code():
+    assert "hints" not in check_rtl("relu8", "module relu8(input signed [7:0] x, output signed [7:0] y); assign y = ; endmodule")
+    assert "hints" not in check_rtl("add8_sat", REFERENCE_VERILOG["add8_sat"])
+
+
+def test_the_hint_reaches_the_model_in_the_send_back():
+    from x2c.agents.rtl_agent import end_check
+    s = _Session("add8_sat")
+    s.submit_verilog(REFERENCE_VERILOG["add8_sat"].replace("-8'sd128", "8'sd-128"))
+    msg = end_check(s, ["submit_verilog"])
+    assert "Hint:" in msg and "8'sd-128" in msg and "submit it again" in msg

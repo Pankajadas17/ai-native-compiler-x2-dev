@@ -132,3 +132,16 @@ def test_repeat_must_be_sensible(project):
         ea.main(["--repeat", "0"])
     with pytest.raises(SystemExit, match="between 1 and 10"):
         ea.main(["--repeat", "11"])
+
+
+def test_the_report_names_the_model_really_used(project, monkeypatch, capsys):
+    """Without --model the default model is named (not 'the default'), in the output and in the history file name."""
+    tmp, calls = project
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    monkeypatch.delenv("BM_LLM_MODEL", raising=False)
+    from x2c.agents.harness import DEFAULT_MODEL
+    ea.main(["--llm", "openrouter", "--skip", "a2,a4"])
+    assert f"model: {DEFAULT_MODEL} via openrouter" in capsys.readouterr().out
+    slug = DEFAULT_MODEL.replace("/", "-")
+    assert [p for p in (tmp / "reports" / "agents" / "history").glob(f"*_{slug}.md")]
+    assert json.loads((tmp / "reports" / "agents" / "summary.json").read_text())["model"] == DEFAULT_MODEL

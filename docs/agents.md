@@ -22,6 +22,9 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
     (at most 2 send-backs). Whether that cause is supported by the evidence is still decided by code after the run.
   - A2: the Yosys-vs-NumPy checker passed one of its submissions, or no submission is left (at most 3 send-backs). The
     Verilog is saved only after a checker pass; what the model says about its own design is never evidence.
+    For mistakes models make again and again the checker adds a fix hint (`rtl_check.FIX_HINTS`), shown only when both
+    the Yosys error and the submitted code match, for example `8'sd-128` (a minus after the base: write `-8'sd128`).
+    A hint is advice in the send-back; it never changes the verdict.
   - A1: the validator accepted its last assignment (`validate_partition`) and, on the chip, its last schedule
     (`validate_schedule`) (at most 2 send-backs). Code still keeps the LLM's plan only if it is legal, and its schedule
     only if it is at least as fast as code's best.
