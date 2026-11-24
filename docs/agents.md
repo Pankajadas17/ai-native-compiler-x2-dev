@@ -60,6 +60,13 @@ one after another with the same model, then prints one table with each result, i
 `--llm` it runs the no-model stand-ins for free. The Verilog it writes goes to `reports/agents/operators/`, never to
 `hardware/operators/`.
 
+**Repeated runs:** a model can answer differently each run (A2 has scored 3/4 and 2/4 with the same model), so one run
+is weak evidence. `--repeat N` (1-10) runs everything N times and adds a table with, per agent, the score that depends on
+the model in every run, the mean and the range: A1 legal plan, A2 operators verified, A3 the model's own correct causes,
+A4 bugs caught by the generated tests. A run where an agent failed is shown as `-` and left out of the mean. It costs N
+times one run. Every report is also copied to `reports/agents/history/` (date, time and model in the name), so a later
+run never overwrites an earlier one.
+
 ## A1: the X2 schedule
 
 ### The problem in one paragraph

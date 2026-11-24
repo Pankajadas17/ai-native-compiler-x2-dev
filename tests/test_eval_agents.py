@@ -69,3 +69,66 @@ def test_a_missing_key_stops_before_anything_runs(project, monkeypatch):
     with pytest.raises(SystemExit, match="OPENROUTER_API_KEY"):
         ea.main(["--llm", "openrouter"])
     assert calls == []
+
+
+def test_repeat_gives_each_runs_score_the_mean_and_the_range(tmp_path, monkeypatch, capsys):
+    """A model answers differently each run: --repeat 3 runs everything 3 times and reports every score, the mean and
+    the range. A run where an agent wrote no report counts as failed (-) and is left out of the mean."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    run = {"n": 0}
+    a2_verified = [3, 2, 4]
+
+    def fake_step(args):
+        name = " ".join(args[:2])
+        if name == "agent a1":
+            run["n"] += 1
+        i = run["n"] - 1
+        (tmp_path / "reports").mkdir(exist_ok=True)
+        if name == "agent a1":
+            data = {"llm_plan_legal": True, "final_source": "llm_validated", "cost_usd": 0.01}
+        elif name == "agent a2":
+            data = [{"verified": k < a2_verified[i], "attempts": 1, "cost_usd": 0.002} for k in range(4)]
+        elif name == "eval a3":
+            if i == 1:
+                return 1                                   # this run crashed before its summary
+            data = {"bugs": 12, "system_correct": 12, "raw_correct": [11, 0, 10][i], "answered": 12,
+                    "wrong_specific": 1, "cost_usd": 0.03}
+        else:
+            data = {"bugs": 13, "either_detected": 13, "generated_detected": [13, 12, 13][i], "only_generated": ["x"],
+                    "specs": 8, "cost_usd": 0.003}
+        file = {"agent a1": "mapping_plan.json", "agent a2": "rtl_agent_report.json", "eval a3": "eval_a3_summary.json",
+                "eval a4": "eval_a4_summary.json"}[name]
+        (tmp_path / "reports" / file).write_text(json.dumps(data))
+        return 0
+    monkeypatch.setattr(ea, "run_step", fake_step)
+    code = ea.main(["--llm", "openrouter", "--model", "qwen/qwen3-coder", "--repeat", "3"])
+    out = capsys.readouterr().out
+    assert code == 1 and run["n"] == 3                                   # one A3 run failed
+    assert "3 runs, so about 3x the cost" in out and "run 3/3" in out and "across 3 runs" in out
+    s = json.loads((tmp_path / "reports" / "agents" / "summary.json").read_text())
+    st = {x["agent"]: x for x in s["across_runs"]}
+    assert st["A2"]["each_run"] == [[3, 4], [2, 4], [4, 4]] and st["A2"]["mean"] == 3.0
+    assert (st["A2"]["min"], st["A2"]["max"]) == (2, 4) and "3.0/4" in out and "2-4/4" in out
+    assert st["A3"]["each_run"] == [[11, 12], None, [10, 12]] and st["A3"]["mean"] == 10.5 and st["A3"]["failed_runs"] == 1
+    assert "11/12 - 10/12" in out
+    assert st["A4"]["each_run"] == [[13, 13], [12, 13], [13, 13]]
+    assert s["total_cost_usd"] == pytest.approx(3 * (0.01 + 0.008 + 0.003) + 2 * 0.03)
+    hist = sorted((tmp_path / "reports" / "agents" / "history").iterdir())
+    assert [p.suffix for p in hist] == [".json", ".md"] and "qwen-qwen3-coder" in hist[0].name
+
+
+def test_every_report_is_also_kept_in_history(project, monkeypatch):
+    """REPORT.md always holds the latest run; history/ keeps a copy of every run, so a later run never loses one."""
+    tmp, calls = project
+    ea.main(["--skip", "a2,a4"])
+    ea.main(["--skip", "a2,a4"])                                         # same second: the name gets a suffix
+    md = sorted(p.name for p in (tmp / "reports" / "agents" / "history").glob("*.md"))
+    assert len(md) == 2 and all("mock" in n for n in md)
+
+
+def test_repeat_must_be_sensible(project):
+    with pytest.raises(SystemExit, match="between 1 and 10"):
+        ea.main(["--repeat", "0"])
+    with pytest.raises(SystemExit, match="between 1 and 10"):
+        ea.main(["--repeat", "11"])
