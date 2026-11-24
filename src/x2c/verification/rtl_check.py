@@ -171,6 +171,10 @@ FIX_HINTS = [
      re.compile(r"unexpected '-'.*TOK_BASED_CONSTVAL"), _NEG_LITERAL,
      "A sized literal cannot have a minus sign after the base: {found} is a syntax error in Verilog. Put the minus in "
      "front of the whole literal (-8'sd5, not 8'sd-5). The most negative 8-bit value is -8'sd128 or 8'sh80."),
+    ("multiple_drivers",
+     re.compile(r"multiple conflicting drivers|Driver-driver conflict"), re.compile(r"\b(always|assign)\b"),
+     "A signal is driven from more than one place (for example assigned both in always @(posedge clk) and in "
+     "always @(*) or an assign). Every signal needs exactly one driver: compute it in one always block or one assign."),
 ]
 
 

@@ -145,7 +145,9 @@ BENCH_OPS = {
                          "FIFO is not empty, and a push of din happens if push is 1 and the FIFO is not full OR a pop "
                          "happens in the same cycle; both may happen together. Outputs (from the current contents, not "
                          "registered separately): count = number of entries (0-4), empty = (count == 0), "
-                         "full = (count == 4), dout = the oldest entry (its value is not checked while empty)."),
+                         "full = (count == 4), dout = the oldest entry (its value is not checked while empty). It is a "
+                         "first-word fall-through (show-ahead) FIFO: dout shows the oldest entry immediately, with no "
+                         "read latency, so right after a push into an empty FIFO dout already equals that value."),
                 "golden": golden_fifo4x8, "stimulus": stim_fifo4x8},
 }
 
@@ -180,8 +182,9 @@ def check_bench(op, verilog, seed=0):
     with tempfile.TemporaryDirectory() as d:
         Path(d, "dut.v").write_text(verilog, encoding="utf-8")
         try:
-            r = _yosys_run(["-p", f"read_verilog -sv dut.v; hierarchy -check -top {s['top']}; {LOWER}; check -assert; "
-                                  "write_json net.json"], d)
+            # check -assert right after proc: later optimisation silently "resolves" a signal with two drivers
+            r = _yosys_run(["-p", f"read_verilog -sv dut.v; hierarchy -check -top {s['top']}; proc; check -assert; "
+                                  f"{LOWER}; check -assert; write_json net.json"], d)
         except subprocess.TimeoutExpired:
             return {"status": "fail", "stage": "structure", "errors": ["yosys timed out"]}
         if r.returncode != 0:
@@ -215,24 +218,30 @@ def check_bench(op, verilog, seed=0):
         got_out = {k: v for k, v in nl.run({k: v[None, :] for k, v in stim.items()}, 1, lanes, clocked=False).items()}
         stim = {k: v[None, :] for k, v in stim.items()}
     want_out, care = s["golden"](stim)
-    bad, checked = [], 0
-    for name, (w, sg) in s["outputs"].items():
+    bad, checked, wrong_per_output = [], 0, {}
+    for name, (w, sg) in s["outputs"].items():                # up to 2 per wrong output: every wrong output is shown
         exp, act, m = want_out[name] & ((1 << w) - 1), got_out[name], care[name]
         checked += int(m.sum())
-        for t, l in zip(*np.nonzero((exp != act) & m)):
-            if len(bad) >= 6:
-                break
-            conv = (lambda v: int(_s(v, w))) if sg else int
-            bad.append({"cycle": int(t), "output": name, "expected": conv(exp[t, l]), "got": conv(act[t, l]),
-                        "inputs_this_cycle": {k: int(v[t, l]) for k, v in stim.items() if k != "clk"}})
+        diff = (exp != act) & m
+        if diff.any():
+            wrong_per_output[name] = int(diff.sum())
+        conv = (lambda v, w=w: int(_s(v, w))) if sg else int
+        for t, l in list(zip(*np.nonzero(diff)))[:2]:
+            row = {"cycle": int(t), "output": name, "expected": conv(exp[t, l]), "got": conv(act[t, l]),
+                   "inputs_this_cycle": {k: int(v[t, l]) for k, v in stim.items() if k != "clk"}}
+            if s["clocked"] and t:
+                row["earlier_cycles"] = [{"cycle": int(u), **{k: int(v[u, l]) for k, v in stim.items() if k != "clk"}}
+                                         for u in range(max(0, t - 3), t)]
+            bad.append(row)
     n_wrong = int(sum(((want_out[n] & ((1 << w) - 1)) != got_out[n])[care[n]].sum() for n, (w, _) in s["outputs"].items()))
     if n_wrong:
         out = {"status": "fail", "stage": "function",
                "errors": [f"{n_wrong}/{checked} checked output values differ from the golden model"],
-               "mismatches": bad, "evidence_level": EVIDENCE_LEVEL}
+               "wrong_per_output": wrong_per_output, "mismatches": bad, "evidence_level": EVIDENCE_LEVEL}
         if s["clocked"]:
             out["how_to_read"] = ("cycle = test cycle (0 = first); inputs_this_cycle were applied, then the clock rose, "
-                                  "then the output was read; cycles before it are not shown")
+                                  "then the output was read; earlier_cycles = the inputs of up to 3 cycles before it in "
+                                  "the same test sequence; wrong_per_output = how many values of each output are wrong")
         return out
     return {"status": "pass", "stage": "function", "errors": [], "vectors": checked,
             "flip_flops": len(nl.flops), "gates": len(nl.gates), "evidence_level": EVIDENCE_LEVEL}
