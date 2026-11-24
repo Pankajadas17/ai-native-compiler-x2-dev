@@ -29,8 +29,8 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
     `get_failures` was read (at most 2 send-backs). The facts in the result are still recomputed from the reports.
   - A4 (test planner): `coverage_gaps` was called first, at least one spec was accepted and no coverage class is left
     open (at most 2 send-backs). The Python oracle and the replay against every bug are code, as before.
-- Models: OpenRouter names, `BM_LLM_MODEL` or `--model` (default `openai/gpt-5.6-luna`), then `BM_LLM_FALLBACKS`
-  (none by default; for example `openai/gpt-5.6-terra`). The next model is tried when one is busy (5xx) or rate limited
+- Models: OpenRouter names, `BM_LLM_MODEL` or `--model` (default `qwen/qwen3-coder`), then `BM_LLM_FALLBACKS`
+  (none by default; for example `deepseek/deepseek-v3.2`). The next model is tried when one is busy (5xx) or rate limited
   (429); a model that does not exist (404) is skipped for the rest of the run. A wrong or missing key is raised, not hidden.
 - **Cost:** each task has a spending cap, `BM_LLM_MAX_USD` (default 1.00 US dollar), checked after every model call.
   Each run prints its tokens and an estimated cost from the model's price in OpenRouter's price list (read once per

@@ -24,7 +24,7 @@ on:
         options: [mock, openrouter]
         default: mock
       model:
-        description: "agents only: OpenRouter model name (empty = openai/gpt-5.6-luna)"
+        description: "agents only: OpenRouter model name (empty = qwen/qwen3-coder)"
         type: string
         default: ""
 

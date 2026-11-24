@@ -3,7 +3,7 @@ All four agents in one go, with one model, then one summary table with the total
 
     x2c eval agents                          # no model (the stand-ins): free, checks that everything runs
     x2c eval agents --llm openrouter         # the real model (OPENROUTER_API_KEY): costs money, see below
-    x2c eval agents --llm openrouter --model openai/gpt-5.6-terra
+    x2c eval agents --llm openrouter --model deepseek/deepseek-v3.2
     x2c eval agents --skip a3                # leave out agents (a1, a2, a3, a4)
 
 What runs, in order (each is also its own command):
@@ -103,7 +103,7 @@ def table(rows):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--llm", choices=["mock", "openrouter", "groq"], default="mock")
-    ap.add_argument("--model", default=None, help="model name on OpenRouter, e.g. openai/gpt-5.6-terra")
+    ap.add_argument("--model", default=None, help="model name on OpenRouter, e.g. deepseek/deepseek-v3.2")
     ap.add_argument("--skip", default="", help="comma-separated agents to leave out, e.g. a3,a4")
     a = ap.parse_args(argv)
     if a.llm in KEYS and not os.environ.get(KEYS[a.llm]):
