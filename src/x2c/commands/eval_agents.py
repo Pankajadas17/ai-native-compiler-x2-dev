@@ -5,6 +5,7 @@ All four agents in one go, with one model, then one summary table with the total
     x2c eval agents --llm openrouter         # the real model (OPENROUTER_API_KEY): costs money, see below
     x2c eval agents --llm openrouter --model deepseek/deepseek-v3.2
     x2c eval agents --skip a3                # leave out agents (a1, a2, a3, a4)
+    x2c eval agents --llm openrouter --repeat 3   # everything 3 times: each agent's scores, mean and range
 
 What runs, in order (each is also its own command):
   A1  x2c agent a1                         partition + X2 schedule; the validator decides
@@ -14,19 +15,26 @@ What runs, in order (each is also its own command):
   A4  x2c eval a4                          generated tests against 13 planted bugs; the Python oracle decides
 One agent failing does not stop the others. Each prints its own progress; the table at the end collects the results.
 Cost: every model task has its own cap (BM_LLM_MAX_USD, default $1); the total is an estimate, the exact amount is
-on openrouter.ai/activity. Report: reports/agents/REPORT.md and reports/agents/summary.json.
+on openrouter.ai/activity. Report: reports/agents/REPORT.md and reports/agents/summary.json (the latest run), and a
+copy of every report in reports/agents/history/ (never overwritten).
+--repeat N: a model can answer differently each run, so one run is weak evidence. N runs give each agent's score per
+run, the mean and the range (the cost is N times one run).
 """
 import argparse
 import json
 import os
 import subprocess
 import sys
+import re
 import time
 from pathlib import Path
 
 REPORTS = Path("reports")
 OUT = REPORTS / "agents"
 KEYS = {"openrouter": "OPENROUTER_API_KEY", "groq": "GROQ_API_KEY"}
+MAX_REPEAT = 10
+# Every reader returns (result text, cost, score). score = (got, out_of) for the number that depends on the model:
+#   A1 legal plan (1/1)  A2 operators verified  A3 the model's own correct causes  A4 bugs caught by the generated tests
 
 
 def _load(path):
@@ -39,38 +47,39 @@ def _load(path):
 def read_a1():
     out = _load(REPORTS / "mapping_plan.json")
     if out is None:
-        return None, None
+        return None, None, None
     verdict = "legal plan" if out.get("llm_plan_legal") else "LLM plan rejected"
-    return f"{verdict}; final plan: {out.get('final_source')}", out.get("cost_usd")
+    return f"{verdict}; final plan: {out.get('final_source')}", out.get("cost_usd"), (int(bool(out.get("llm_plan_legal"))), 1)
 
 
 def read_a2():
     rows = _load(REPORTS / "rtl_agent_report.json")
     if not rows:
-        return None, None
+        return None, None, None
     ok = sum(bool(r.get("verified")) for r in rows)
     tries = sum(int(r.get("attempts") or 0) for r in rows)
-    return f"{ok}/{len(rows)} operators verified ({tries} submissions)", sum(r.get("cost_usd") or 0 for r in rows)
+    return (f"{ok}/{len(rows)} operators verified ({tries} submissions)", sum(r.get("cost_usd") or 0 for r in rows),
+            (ok, len(rows)))
 
 
 def read_a3():
     s = _load(REPORTS / "eval_a3_summary.json")
     if s is None:
-        return None, None
+        return None, None, None
     if s.get("setup_error"):
-        return f"not run: {str(s['setup_error'])[:90]}", s.get("cost_usd")
+        return f"not run: {str(s['setup_error'])[:90]}", s.get("cost_usd"), None
     return (f"system {s['system_correct']}/{s['bugs']} correct; LLM {s['raw_correct']}/{s['answered']}, "
-            f"{s['wrong_specific']} wrong specific cause(s)"), s.get("cost_usd")
+            f"{s['wrong_specific']} wrong specific cause(s)"), s.get("cost_usd"), (s["raw_correct"], s["answered"])
 
 
 def read_a4():
     s = _load(REPORTS / "eval_a4_summary.json")
     if s is None:
-        return None, None
+        return None, None, None
     if s.get("setup_error"):
-        return f"not run: {s['setup_error']}", s.get("cost_usd")
+        return f"not run: {s['setup_error']}", s.get("cost_usd"), None
     return (f"{s['either_detected']}/{s['bugs']} bugs caught; {len(s['only_generated'])} only by generated tests "
-            f"({s['specs']} specs)"), s.get("cost_usd")
+            f"({s['specs']} specs)"), s.get("cost_usd"), (s.get("generated_detected", s["either_detected"]), s["bugs"])
 
 
 STEPS = [  # (name, task, x2c command, reader, report files it writes)
@@ -100,12 +109,62 @@ def table(rows):
     return lines, total_c
 
 
+SCORE_NAME = {"A1": "legal plan", "A2": "operators verified", "A3": "model's own correct causes",
+              "A4": "bugs caught by generated tests"}
+
+
+def repeat_table(runs):
+    """One line per agent over all runs: every run's score, the mean and the range. A run with no score counts as
+    'failed' (shown as -) and is left out of the mean."""
+    lines = [f"{'agent':5}  {'score':30}  {'each run':24}  {'mean':>9}  {'range':>9}  {'cost':>7}"]
+    stats = []
+    for name in [r["agent"] for r in runs[0]]:
+        rows = [next(r for r in run if r["agent"] == name) for run in runs]
+        scores = [r["score"] for r in rows]
+        got = [s[0] for s in scores if s]
+        out_of = next((s[1] for s in scores if s), None)
+        each = " ".join(f"{s[0]}/{s[1]}" if s else "-" for s in scores)
+        cost = sum(r["cost_usd"] or 0 for r in rows)
+        mean = sum(got) / len(got) if got else None
+        rng = f"{min(got)}-{max(got)}/{out_of}" if got else "-"
+        mean_s = f"{mean:.1f}/{out_of}" if got else "-"
+        lines.append(f"{name:5}  {SCORE_NAME.get(name, ''):30}  {each[:24]:24}  {mean_s:>9}  {rng:>9}  {money(cost):>7}")
+        stats.append({"agent": name, "score": SCORE_NAME.get(name), "each_run": [list(s) if s else None for s in scores],
+                      "out_of": out_of, "mean": mean, "min": min(got) if got else None, "max": max(got) if got else None,
+                      "failed_runs": sum(s is None for s in scores), "cost_usd": cost})
+    total = sum(s["cost_usd"] for s in stats)
+    lines.append(f"{'TOTAL':5}  {'':30}  {'':24}  {'':>9}  {'':>9}  {money(total):>7}")
+    return lines, stats, total
+
+
+def run_once(steps, extra):
+    rows = []
+    for name, task, cmd, reader, files in steps:
+        for f in files:                                     # never report an older run's numbers
+            (REPORTS / f).unlink(missing_ok=True)
+        print(f"\n===== {name}: x2c {' '.join(cmd + extra)}", flush=True)
+        t0 = time.time()
+        code = run_step(cmd + extra)
+        result, cost, score = reader()
+        if result is None:
+            result = f"FAILED (exit code {code}; see its output above)"
+        elif code not in (0, None):
+            result += f" [exit code {code}]"
+        rows.append({"agent": name, "task": task, "command": "x2c " + " ".join(cmd + extra), "result": result,
+                     "exit_code": code, "seconds": round(time.time() - t0), "cost_usd": cost, "score": score})
+    return rows
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--llm", choices=["mock", "openrouter", "groq"], default="mock")
     ap.add_argument("--model", default=None, help="model name on OpenRouter, e.g. deepseek/deepseek-v3.2")
     ap.add_argument("--skip", default="", help="comma-separated agents to leave out, e.g. a3,a4")
+    ap.add_argument("--repeat", type=int, default=1, help=f"run everything N times (1-{MAX_REPEAT}): scores per run, mean "
+                                                           "and range; costs N times one run")
     a = ap.parse_args(argv)
+    if not 1 <= a.repeat <= MAX_REPEAT:
+        sys.exit(f"--repeat must be between 1 and {MAX_REPEAT}")
     if a.llm in KEYS and not os.environ.get(KEYS[a.llm]):
         sys.exit(f"{KEYS[a.llm]} is not set in this terminal. Load it first (. ~/.config/x2c/keys.env), or use --llm mock.")
     skip = {s.strip().upper() for s in a.skip.split(",") if s.strip()}
@@ -115,36 +174,48 @@ def main(argv=None):
     else:
         cap = os.environ.get("BM_LLM_MAX_USD", "1.00")
         print(f"model: {a.model or os.environ.get('BM_LLM_MODEL') or 'the default'} via {a.llm} | this USES YOUR API KEY | "
-              f"cap ${cap} per model task (BM_LLM_MAX_USD)")
+              f"cap ${cap} per model task (BM_LLM_MAX_USD)"
+              + (f" | {a.repeat} runs, so about {a.repeat}x the cost of one" if a.repeat > 1 else ""))
     extra = ["--llm", a.llm] + (["--model", a.model] if a.model else [])
-    rows = []
-    for name, task, cmd, reader, files in steps:
-        for f in files:                                     # never report an older run's numbers
-            (REPORTS / f).unlink(missing_ok=True)
-        print(f"\n===== {name}: x2c {' '.join(cmd + extra)}", flush=True)
-        t0 = time.time()
-        code = run_step(cmd + extra)
-        result, cost = reader()
-        if result is None:
-            result = f"FAILED (exit code {code}; see its output above)"
-        elif code not in (0, None):
-            result += f" [exit code {code}]"
-        rows.append({"agent": name, "task": task, "command": "x2c " + " ".join(cmd + extra), "result": result,
-                     "exit_code": code, "seconds": round(time.time() - t0), "cost_usd": cost})
-    lines, total = table(rows)
-    print("\n" + "\n".join(lines))
+    runs, blocks = [], []
+    for i in range(a.repeat):
+        if a.repeat > 1:
+            print(f"\n########## run {i + 1}/{a.repeat} ##########", flush=True)
+        rows = run_once(steps, extra)
+        lines, _ = table(rows)
+        print("\n" + "\n".join(lines))
+        runs.append(rows)
+        blocks.append((f"Run {i + 1}/{a.repeat}\n\n" if a.repeat > 1 else "") + "```text\n" + "\n".join(lines) + "\n```\n")
+    stats = None
+    if a.repeat > 1:
+        rlines, stats, total = repeat_table(runs)
+        print(f"\n===== across {a.repeat} runs (the score that depends on the model)\n" + "\n".join(rlines))
+        blocks.append(f"Across {a.repeat} runs\n\n```text\n" + "\n".join(rlines) + "\n```\n")
+    else:
+        total = sum(r["cost_usd"] or 0 for r in runs[0])
     if a.llm != "mock":
         print(f"estimated total ${total:.3f}; the exact amount is on openrouter.ai/activity")
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "summary.json").write_text(json.dumps({"llm": a.llm, "model": a.model, "rows": rows, "total_cost_usd": total},
-                                                 indent=2), encoding="utf-8")
-    (OUT / "REPORT.md").write_text(
-        f"# Agents run: {a.llm}" + (f" ({a.model})" if a.model else "") + f", {time.strftime('%Y-%m-%d %H:%M')}\n\n"
-        "```text\n" + "\n".join(lines) + "\n```\n\nCode decides every result (validator, Yosys vs NumPy, evidence rules, "
-        "Python oracle); the model only proposes. Costs are estimates; the exact amounts are on openrouter.ai/activity.\n",
-        encoding="utf-8")
-    print(f"report: {OUT / 'REPORT.md'}")
-    return 0 if all(r["exit_code"] in (0, None) for r in rows) else 1
+    stamp = time.strftime("%Y-%m-%d %H:%M")
+    summary = {"llm": a.llm, "model": a.model, "repeat": a.repeat, "rows": runs[-1], "runs": runs, "across_runs": stats,
+               "total_cost_usd": total}
+    report = (f"# Agents run: {a.llm}" + (f" ({a.model})" if a.model else "") + f", {stamp}"
+              + (f", {a.repeat} runs" if a.repeat > 1 else "") + "\n\n" + "\n".join(blocks) +
+              "\nCode decides every result (validator, Yosys vs NumPy, evidence rules, Python oracle); the model only "
+              "proposes. Costs are estimates; the exact amounts are on openrouter.ai/activity.\n")
+    (OUT / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (OUT / "REPORT.md").write_text(report, encoding="utf-8")
+    hist = OUT / "history"                                  # every run kept: a later run never overwrites these
+    hist.mkdir(exist_ok=True)
+    name = time.strftime("%Y%m%d-%H%M%S") + "_" + re.sub(r"[^A-Za-z0-9.-]+", "-", a.model or a.llm)
+    n, k = name, 1
+    while (hist / f"{n}.md").exists():
+        k += 1
+        n = f"{name}_{k}"
+    (hist / f"{n}.md").write_text(report, encoding="utf-8")
+    (hist / f"{n}.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"report: {OUT / 'REPORT.md'} (a copy: {hist / (n + '.md')})")
+    return 0 if all(r["exit_code"] in (0, None) for run in runs for r in run) else 1
 
 
 if __name__ == "__main__":
