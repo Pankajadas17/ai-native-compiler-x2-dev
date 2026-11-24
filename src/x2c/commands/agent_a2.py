@@ -60,13 +60,15 @@ def main(argv=None):
               + (f" | sent back {r['end_of_turn_sendbacks']}x" if r.get("end_of_turn_sendbacks") else "")
               + (f" | model: {r['model']}" if r.get("model") else "")
               + (f" | cost ${r['cost_usd']:.3f}" if r.get("cost_usd") else "")
-              + (f" | LLM problem: {r['llm_error']}" if r["llm_error"] else ""))
+              + (f" | LLM problem: {r['llm_error']}" if r["llm_error"] else "")
+              + (f" | last attempt kept in {r['failed_attempt_path']}" if r.get("failed_attempt_path") else ""))
     os.makedirs("reports", exist_ok=True)
     with open(report, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
     n = sum(r["verified"] for r in results)
     cost = sum(r.get("cost_usd") or 0 for r in results)
-    print(f"{n}/{len(results)} operators verified | LLM: {a.llm}" + (f" | total cost ${cost:.3f}" if cost else "")
+    what = "designs" if a.suite == "bench" else "operators"
+    print(f"{n}/{len(results)} {what} verified | LLM: {a.llm}" + (f" | total cost ${cost:.3f}" if cost else "")
           + f" | report: {report}")
     print(f"[{results[0]['evidence_level']}]" if results else "")
     return 0 if n == len(results) else 1

@@ -155,8 +155,13 @@ def describe_bench(op):
     ports = [{"name": n, "dir": "input", "width": w, "signed": sg} for n, (w, sg) in s["inputs"].items()]
     ports += [{"name": n, "dir": "output", "width": w, "signed": sg} for n, (w, sg) in s["outputs"].items()]
     return {"op": op, "top_module": s["top"], "behaviour": s["text"], "clocked": s["clocked"], "ports": ports,
-            "timing": ("rising edge of clk only; synchronous active-high rst; registers start at random values, so reset "
-                       "everything" if s["clocked"] else "combinational only: no clock, registers or latches")}
+            "timing": (TIMING if s["clocked"] else "combinational only: no clock, registers or latches")}
+
+
+TIMING = ("Registers change only on the rising edge of clk; rst is synchronous and active high; registers start at random "
+          "values, so reset everything the outputs depend on. Test protocol, every cycle: the inputs are applied, the "
+          "clock rises, then the outputs are compared (that cycle's inputs still applied). So an output that depends "
+          "only on registers must already show the effect of this cycle's push/pop/en/clr.")
 
 
 def _yosys_run(args, cwd):
@@ -222,9 +227,13 @@ def check_bench(op, verilog, seed=0):
                         "inputs_this_cycle": {k: int(v[t, l]) for k, v in stim.items() if k != "clk"}})
     n_wrong = int(sum(((want_out[n] & ((1 << w) - 1)) != got_out[n])[care[n]].sum() for n, (w, _) in s["outputs"].items()))
     if n_wrong:
-        return {"status": "fail", "stage": "function",
-                "errors": [f"{n_wrong}/{checked} checked output values differ from the golden model"],
-                "mismatches": bad, "evidence_level": EVIDENCE_LEVEL}
+        out = {"status": "fail", "stage": "function",
+               "errors": [f"{n_wrong}/{checked} checked output values differ from the golden model"],
+               "mismatches": bad, "evidence_level": EVIDENCE_LEVEL}
+        if s["clocked"]:
+            out["how_to_read"] = ("cycle = test cycle (0 = first); inputs_this_cycle were applied, then the clock rose, "
+                                  "then the output was read; cycles before it are not shown")
+        return out
     return {"status": "pass", "stage": "function", "errors": [], "vectors": checked,
             "flip_flops": len(nl.flops), "gates": len(nl.gates), "evidence_level": EVIDENCE_LEVEL}
 
