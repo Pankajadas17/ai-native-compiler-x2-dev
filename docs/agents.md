@@ -65,9 +65,11 @@ one after another with the same model, then prints one table with each result, i
 
 **Repeated runs:** a model can answer differently each run (A2 has scored 3/4 and 2/4 with the same model), so one run
 is weak evidence. `--repeat N` (1-10) runs everything N times and adds a table with, per agent, the score that depends on
-the model in every run, the mean and the range: A1 legal plan, A2 operators verified, A3 the model's own correct causes,
-A4 bugs caught by the generated tests. A run where an agent failed is shown as `-` and left out of the mean. It costs N
-times one run. Every report is also copied to `reports/agents/history/` (date, time and model in the name), so a later
+the model in every run, the total, the rate and the range: A1 legal plan, A2 operators verified, A3 the model's own
+correct causes, A4 bugs caught by the generated tests. A run where an agent failed is shown as `-`. **A service outage
+is not a wrong answer:** a task the model never finished because OpenRouter could not reach it (busy, unreachable, no
+model left) is left out of the total and the rate, and counted in the `down` column; a run with no answer at all shows
+`down`. Setting `BM_LLM_FALLBACKS` (for example `deepseek/deepseek-v3.2`) makes outages rarer. It costs N times one run. Every report is also copied to `reports/agents/history/` (date, time and model in the name), so a later
 run never overwrites an earlier one.
 
 ## A1: the X2 schedule

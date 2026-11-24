@@ -72,8 +72,8 @@ def test_a_missing_key_stops_before_anything_runs(project, monkeypatch):
 
 
 def test_repeat_gives_each_runs_score_the_mean_and_the_range(tmp_path, monkeypatch, capsys):
-    """A model answers differently each run: --repeat 3 runs everything 3 times and reports every score, the mean and
-    the range. A run where an agent wrote no report counts as failed (-) and is left out of the mean."""
+    """A model answers differently each run: --repeat 3 runs everything 3 times and reports every score, the total, the
+    rate and the range. A run where an agent wrote no report counts as failed (-) and is left out of the total."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     run = {"n": 0}
@@ -108,10 +108,10 @@ def test_repeat_gives_each_runs_score_the_mean_and_the_range(tmp_path, monkeypat
     assert "3 runs, so about 3x the cost" in out and "run 3/3" in out and "across 3 runs" in out
     s = json.loads((tmp_path / "reports" / "agents" / "summary.json").read_text())
     st = {x["agent"]: x for x in s["across_runs"]}
-    assert st["A2"]["each_run"] == [[3, 4], [2, 4], [4, 4]] and st["A2"]["mean"] == 3.0
-    assert (st["A2"]["min"], st["A2"]["max"]) == (2, 4) and "3.0/4" in out and "2-4/4" in out
-    assert st["A3"]["each_run"] == [[11, 12], None, [10, 12]] and st["A3"]["mean"] == 10.5 and st["A3"]["failed_runs"] == 1
-    assert "11/12 - 10/12" in out
+    assert st["A2"]["each_run"] == [[3, 4], [2, 4], [4, 4]] and st["A2"]["total"] == [9, 12] and st["A2"]["rate"] == 0.75
+    assert (st["A2"]["min_rate"], st["A2"]["max_rate"]) == (0.5, 1.0) and "9/12" in out and "75%" in out and "50%-100%" in out
+    assert st["A3"]["each_run"] == [[11, 12], None, [10, 12]] and st["A3"]["total"] == [21, 24] and st["A3"]["failed_runs"] == 1
+    assert "11/12 - 10/12" in out and st["A2"]["runs_hit_by_outage"] == 0
     assert st["A4"]["each_run"] == [[13, 13], [12, 13], [13, 13]]
     assert s["total_cost_usd"] == pytest.approx(3 * (0.01 + 0.008 + 0.003) + 2 * 0.03)
     hist = sorted((tmp_path / "reports" / "agents" / "history").iterdir())
@@ -145,3 +145,47 @@ def test_the_report_names_the_model_really_used(project, monkeypatch, capsys):
     slug = DEFAULT_MODEL.replace("/", "-")
     assert [p for p in (tmp / "reports" / "agents" / "history").glob(f"*_{slug}.md")]
     assert json.loads((tmp / "reports" / "agents" / "summary.json").read_text())["model"] == DEFAULT_MODEL
+
+
+def test_a_service_outage_is_not_counted_as_a_wrong_answer(tmp_path, monkeypatch, capsys):
+    """The real case from 2026-11-24: OpenRouter could not reach the model in runs 2 and 3. An operator the model never
+    finished because of that is left out of the score (and counted as an outage); a run with no answer at all is 'down'."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    down = {"stopped": "llm_unavailable", "llm_error": "no model available: busy or not reachable", "cost_usd": 0}
+    runs = [
+        [{"verified": True, "attempts": 1, "stopped": "finished"}] * 4,                                    # 4/4
+        [{"verified": True, "attempts": 1, "stopped": "finished"}] * 3 + [{"verified": False, "attempts": 3, **down}],
+        [{"verified": True, "attempts": 1, "stopped": "finished"}] + [{"verified": False, "attempts": 0, **down}] * 3,
+        [{"verified": False, "attempts": 0, **down}] * 4,                                                  # nothing answered
+    ]
+    n = {"i": -1}
+
+    def fake_step(args):
+        n["i"] += 1
+        (tmp_path / "reports").mkdir(exist_ok=True)
+        (tmp_path / "reports" / "rtl_agent_report.json").write_text(json.dumps(runs[n["i"]]))
+        return 0 if n["i"] == 0 else 1
+    monkeypatch.setattr(ea, "run_step", fake_step)
+    ea.main(["--llm", "openrouter", "--skip", "a1,a3,a4", "--repeat", "4"])
+    out = capsys.readouterr().out
+    st = json.loads((tmp_path / "reports" / "agents" / "summary.json").read_text())["across_runs"][0]
+    assert st["each_run"] == [[4, 4], [3, 3], [1, 1], "down"]               # outages left out, not counted as failures
+    assert st["total"] == [8, 8] and st["rate"] == 1.0 and st["runs_hit_by_outage"] == 3
+    assert "(6 submissions); 1 service down" in out and "(1 submissions); 3 service down" in out and "4/4 3/3 1/1 down" in out
+
+
+def test_outages_in_a1_a3_a4_are_marked_down():
+    import pathlib
+    r = pathlib.Path("reports")
+    assert ea.DOWN == "down"
+    for reader, file, data in [
+        (ea.read_a1, "mapping_plan.json", {"llm_plan_legal": False, "llm_error": "no model available", "final_source": "baseline"}),
+        (ea.read_a3, "eval_a3_summary.json", {"bugs": 12, "system_correct": 12, "raw_correct": 0, "answered": 0,
+                                              "wrong_specific": 0, "llm_down": 12}),
+        (ea.read_a4, "eval_a4_summary.json", {"setup_error": "no valid specs were produced", "llm_error": "busy"}),
+    ]:
+        r.mkdir(exist_ok=True)
+        (r / file).write_text(json.dumps(data))
+        text, _, score = reader()
+        assert score == "down" and "service down" in text, (file, text)
