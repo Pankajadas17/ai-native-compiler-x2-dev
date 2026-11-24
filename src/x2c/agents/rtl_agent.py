@@ -109,7 +109,9 @@ def end_check(session, tools_used):
     if "submit_verilog" not in tools_used or session.last is None:
         return "You have not submitted any Verilog. Call submit_verilog with the complete module."
     errors = "; ".join(str(e) for e in (session.last.get("errors") or [])[:2]) or "see the mismatches it returned"
+    hint = " ".join(session.last.get("hints") or [])
     return (f"The checker rejected your last submission (stage '{session.last.get('stage')}': {errors[:300]}). "
+            + (f"Hint: {hint[:400]} " if hint else "") +
             f"Fix the module and submit it again with submit_verilog ({MAX_SUBMISSIONS - session.attempts} submission(s) "
             "left). Only a checker 'pass' counts.")
 
@@ -139,5 +141,6 @@ def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path=
     last = session.last or {}
     return {"op": op, "verified": ok, "verilog_path": path, "attempts": session.attempts, "stopped": stopped, "steps": steps,
             "llm_error": llm_error, "last_stage": last.get("stage"), "last_errors": (last.get("errors") or [])[:4],
+            "last_hints": last.get("hints") or [],
             "vectors": (session.best_pass or {}).get("vectors"), "llm_summary_unverified": text[:600],
             "evidence_level": EVIDENCE_LEVEL, "audit_log": log_path, **extra}

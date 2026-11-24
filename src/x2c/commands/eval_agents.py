@@ -137,6 +137,18 @@ def repeat_table(runs):
     return lines, stats, total
 
 
+def model_label(llm, model):
+    """The model a run really uses, for the report and the history file name (not just 'the default')."""
+    if llm == "mock":
+        return "mock"
+    if model:
+        return model
+    if llm == "openrouter":
+        from x2c.agents.harness import DEFAULT_MODEL
+        return os.environ.get("BM_LLM_MODEL") or DEFAULT_MODEL
+    return os.environ.get("BM_GROQ_MODEL") or llm
+
+
 def run_once(steps, extra):
     rows = []
     for name, task, cmd, reader, files in steps:
@@ -169,11 +181,12 @@ def main(argv=None):
         sys.exit(f"{KEYS[a.llm]} is not set in this terminal. Load it first (. ~/.config/x2c/keys.env), or use --llm mock.")
     skip = {s.strip().upper() for s in a.skip.split(",") if s.strip()}
     steps = [s for s in STEPS if s[0] not in skip]
+    label = model_label(a.llm, a.model)
     if a.llm == "mock":
         print("model: none (the no-model stand-ins): free, the same answers every run")
     else:
         cap = os.environ.get("BM_LLM_MAX_USD", "1.00")
-        print(f"model: {a.model or os.environ.get('BM_LLM_MODEL') or 'the default'} via {a.llm} | this USES YOUR API KEY | "
+        print(f"model: {label} via {a.llm} | this USES YOUR API KEY | "
               f"cap ${cap} per model task (BM_LLM_MAX_USD)"
               + (f" | {a.repeat} runs, so about {a.repeat}x the cost of one" if a.repeat > 1 else ""))
     extra = ["--llm", a.llm] + (["--model", a.model] if a.model else [])
@@ -197,9 +210,9 @@ def main(argv=None):
         print(f"estimated total ${total:.3f}; the exact amount is on openrouter.ai/activity")
     OUT.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d %H:%M")
-    summary = {"llm": a.llm, "model": a.model, "repeat": a.repeat, "rows": runs[-1], "runs": runs, "across_runs": stats,
+    summary = {"llm": a.llm, "model": label, "repeat": a.repeat, "rows": runs[-1], "runs": runs, "across_runs": stats,
                "total_cost_usd": total}
-    report = (f"# Agents run: {a.llm}" + (f" ({a.model})" if a.model else "") + f", {stamp}"
+    report = (f"# Agents run: {a.llm}" + (f" ({label})" if a.llm != "mock" else "") + f", {stamp}"
               + (f", {a.repeat} runs" if a.repeat > 1 else "") + "\n\n" + "\n".join(blocks) +
               "\nCode decides every result (validator, Yosys vs NumPy, evidence rules, Python oracle); the model only "
               "proposes. Costs are estimates; the exact amounts are on openrouter.ai/activity.\n")
@@ -207,7 +220,7 @@ def main(argv=None):
     (OUT / "REPORT.md").write_text(report, encoding="utf-8")
     hist = OUT / "history"                                  # every run kept: a later run never overwrites these
     hist.mkdir(exist_ok=True)
-    name = time.strftime("%Y%m%d-%H%M%S") + "_" + re.sub(r"[^A-Za-z0-9.-]+", "-", a.model or a.llm)
+    name = time.strftime("%Y%m%d-%H%M%S") + "_" + re.sub(r"[^A-Za-z0-9.-]+", "-", label)
     n, k = name, 1
     while (hist / f"{n}.md").exists():
         k += 1
