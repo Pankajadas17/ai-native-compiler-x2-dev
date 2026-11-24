@@ -29,6 +29,12 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
     (see [verification.md](verification.md#clocked-designs-the-bench-suite-x2c-agent-a2---suite-bench)).
     When A2 fails a design, its last attempt is kept in `reports/a2_failed/<op>.v` (marked NOT VERIFIED, never in the
     output folder) and the first mismatches are in the report, so a model mistake can be told from an unclear spec.
+    First diagnosis (2026-11-24, qwen/qwen3-coder, fifo4x8 failed in 4 of 4 runs): its design (1) drove `empty`/`full`
+    from two places, which Yosys's optimisation had silently "resolved" (the strict check now runs right after `proc`,
+    with a hint); (2) made `count` go UP on a push and a pop in the same cycle (two nonblocking assignments, the last
+    wins); (3) registered `dout`, one cycle late, although the spec asked for the oldest entry at once (the spec now
+    names this "first-word fall-through"). The feedback now shows up to 2 mismatches for EVERY wrong output, with the
+    3 cycles before each. The spec is frozen after these changes: it is not tuned further to make a model pass.
   - A1: the validator accepted its last assignment (`validate_partition`) and, on the chip, its last schedule
     (`validate_schedule`) (at most 2 send-backs). Code still keeps the LLM's plan only if it is legal, and its schedule
     only if it is at least as fast as code's best.

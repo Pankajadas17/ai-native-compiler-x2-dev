@@ -128,3 +128,50 @@ def test_a_failed_design_is_kept_for_diagnosis_but_never_saved_as_verified(tmp_p
     assert kept.startswith("// NOT VERIFIED") and "(n != 3'd3)" in kept and r["failed_attempt_path"].endswith("fifo4x8.v")
     m = r["last_mismatches"][0]
     assert m["output"] in ("full", "dout", "count", "empty") and "cycle" in m
+
+
+# Qwen's last fifo4x8 attempt on 2026-11-24 (kept in reports/a2_failed/fifo4x8.v), lightly reformatted.
+QWEN_FIFO = """module fifo4x8 (
+    input clk, input rst, input push, input pop, input [7:0] din,
+    output reg [7:0] dout, output reg empty, output reg full, output reg [2:0] count);
+    reg [7:0] mem [0:3];
+    reg [1:0] rd_ptr;
+    reg [1:0] wr_ptr;
+    always @(posedge clk) begin
+        if (rst) begin
+            rd_ptr <= 0; wr_ptr <= 0; count <= 0; empty <= 1; full <= 0; dout <= 0;
+        end else begin
+            if (pop && !empty) begin rd_ptr <= rd_ptr + 1; count <= count - 1; end
+            if (push && (!full || pop)) begin mem[wr_ptr] <= din; wr_ptr <= wr_ptr + 1; count <= count + 1; end
+            if (!empty) begin dout <= mem[rd_ptr]; end
+        end
+    end
+    always @(*) begin empty = (count == 0); full = (count == 4); end
+endmodule
+"""
+
+
+def test_a_signal_with_two_drivers_is_a_structure_error_with_a_hint():
+    """Qwen drove empty/full from the clocked reset branch AND from always @(*). Yosys's later optimisation used to
+    'resolve' that silently, so it reached the function stage; check -assert now runs right after proc."""
+    r = check_bench("fifo4x8", QWEN_FIFO)
+    assert r["stage"] == "structure" and "conflicting drivers" in r["errors"][0]
+    assert r["hints"] and "exactly one driver" in r["hints"][0]
+
+
+def test_every_wrong_output_is_shown_with_the_cycles_before_it():
+    """With the double driver removed, Qwen's FIFO still has a registered (late) dout and a count that goes UP on a
+    push + pop in the same cycle. The feedback must show each wrong output, not 6 copies of the first one."""
+    r = check_bench("fifo4x8", QWEN_FIFO.replace("empty <= 1; full <= 0; ", ""))
+    assert r["stage"] == "function" and set(r["wrong_per_output"]) == {"dout", "empty", "full", "count"}
+    shown = {m["output"] for m in r["mismatches"]}
+    assert shown == {"dout", "empty", "full", "count"} and len(r["mismatches"]) <= 8
+    later = [m for m in r["mismatches"] if m["cycle"] > 0]
+    assert later and all(len(m["earlier_cycles"]) == min(3, m["cycle"]) for m in later)
+    push_pop = [m for m in r["mismatches"] if m["output"] == "count" and m["inputs_this_cycle"]["push"]
+                and m["inputs_this_cycle"]["pop"]]
+    assert push_pop and push_pop[0]["got"] == push_pop[0]["expected"] + 1      # count went up instead of staying
+
+
+def test_the_fifo_spec_names_its_convention():
+    assert "first-word fall-through" in describe_bench("fifo4x8")["behaviour"]
