@@ -1,10 +1,40 @@
 # Verification
 
-Formal proofs and lint, the operator chain on the chip, and the BMsemi benchmark stage table.
+Formal proofs and lint, mutation testing of the RTL checker, the operator chain on the chip, and the BMsemi benchmark
+stage table.
 
+- [Mutation testing of the RTL checker: `x2c eval mutation`](#mutation-testing-of-the-rtl-checker-x2c-eval-mutation)
 - [Formal proofs and lint: `x2c formal`](#formal-proofs-and-lint-x2c-formal)
 - [Operators on the chip: `x2c chain --target chip`](#operators-on-the-chip-x2c-chain---target-chip)
 - [BMsemi benchmark stages: `x2c bmsemi benchmark`](#bmsemi-benchmark-stages-x2c-bmsemi-benchmark)
+
+## Mutation testing of the RTL checker: `x2c eval mutation`
+
+The RTL checker decides whether A2's Verilog is correct, so its test vectors must catch wrong designs. The bugs used to
+test it should not be chosen by us. `x2c eval mutation` (free, about 30 s, needs Yosys) makes every single small change
+a rule can make to each operator's reference Verilog (`src/x2c/verification/mutation.py`: `+`/`-`, `*`, comparisons,
+shifts, constants +/-1, bit and part selects, inverted conditions, signedness) and classifies each mutant by code:
+
+| class | meaning | counted |
+|---|---|---|
+| killed | the checker's vectors find a wrong output | yes, caught |
+| missed | the vectors pass, but Yosys SAT finds an input where the mutant differs (shown) | yes, a test gap |
+| unproven | the vectors pass and SAT gives no verdict | yes, as missed |
+| equivalent | SAT proves the mutant equals the reference for every input | no, not a bug |
+| invalid | does not compile or changes the ports | no, not a behaviour bug |
+
+Score = killed / (killed + missed + unproven). Result (2026-11-24): 55 mutants, 40 killed, 15 equivalent, 0 missed:
+**100%**.
+
+**Finding:** the first run scored 95%. One mutant, `acc * 48'sd19 + 48'sd511` (rounding constant 511 instead of 512),
+passed all 485 requant vectors, and SAT gave the input where it is wrong: acc = 6656, where the exact value is 123.5 and
+"round half up" gives 124 (the mutant gives 123). No vector hit such a rounding tie. The checker now adds the 16 tie
+inputs `acc = 512 + 1024k` (`rtl_check.checker_vectors`), which kill that mutant. `vectors_for` is unchanged, because
+the recorded chip-chain and fabric simulations replay exactly those 485 vectors.
+
+Evidence level: Yosys RTL evaluation and Yosys SAT on the A2 operators (NOT nextpnr, NOT silicon). The mutants are
+single changes to our four reference designs; this measures how well the checker's vectors catch small bugs, not every
+possible bug.
 
 ## Formal proofs and lint: `x2c formal`
 
