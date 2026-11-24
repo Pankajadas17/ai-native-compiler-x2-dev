@@ -105,6 +105,24 @@ def vectors_for(op, seed=0):
     return {names[0]: np.concatenate([edge, near, rnd])}
 
 
+def rounding_ties():
+    """requant inputs where acc*M + 2^(S-1) is an exact multiple of 2^S: there "round half up" alone decides the result.
+    Mutation testing (x2c eval mutation, 2026-11-24) found that no vector hit one, so a wrong rounding constant
+    (acc*19 + 511) passed every vector; Yosys SAT gave the input where it differs (acc = 6656)."""
+    inv = pow(REQUANT_M, -1, 1 << REQUANT_S)
+    t = (-(1 << (REQUANT_S - 1)) * inv) % (1 << REQUANT_S)
+    return np.array([t + k * (1 << REQUANT_S) for k in range(-8, 8)], dtype=np.int64)
+
+
+def checker_vectors(op, seed=0):
+    """The vectors check_rtl uses: vectors_for(op) plus the cases mutation testing showed were missing. vectors_for
+    itself stays as it was, because recorded chip-chain and fabric simulations replay exactly those vectors."""
+    vec = vectors_for(op, seed)
+    if op == "requant_i32_i8":
+        vec = {"acc": np.concatenate([vec["acc"], rounding_ties()])}
+    return vec
+
+
 def _yosys():
     exe = shutil.which("yowasp-yosys") or shutil.which("yosys")
     if not exe:                                     # venv not "activated": look next to this Python (Scripts\\ on Windows, bin/ elsewhere)
@@ -198,7 +216,7 @@ def check_rtl(op, verilog):
         if seq:
             return {"status": "fail", "stage": "structure", "errors": [f"combinational module expected; found state elements {seq}"]}
 
-        vec = vectors_for(op)
+        vec = checker_vectors(op)
         n = len(next(iter(vec.values())))
         oname, owidth = s["output"]
         lines = [f"read_verilog -sv dut.v", f"hierarchy -top {s['top']}", "proc", "opt"]
