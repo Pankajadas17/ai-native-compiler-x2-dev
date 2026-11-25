@@ -132,6 +132,7 @@ uv run x2c eval agents                        # the no-model stand-ins: free
 uv run x2c eval agents --llm openrouter       # a real model (OPENROUTER_API_KEY; paid, capped per task)
 uv run x2c eval agents --llm openrouter --repeat 3   # 3 runs: scores, total, rate, range (3x the cost)
 uv run --with yowasp-yosys x2c eval mutation          # free: auto-generated bugs vs the RTL checkers' tests
+uv run x2c eval a4-mutants                            # free: auto-generated bugs in the X2 simulator vs A4's tests
 uv run x2c agent a2 --suite bench --llm openrouter    # A2 on an ALU, a multiply-accumulate and a FIFO (clocked)
 ```
 

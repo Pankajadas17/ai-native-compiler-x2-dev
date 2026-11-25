@@ -4,6 +4,7 @@ Formal proofs and lint, mutation testing of the RTL checker, the operator chain 
 stage table.
 
 - [Mutation testing of the RTL checker: `x2c eval mutation`](#mutation-testing-of-the-rtl-checker-x2c-eval-mutation)
+- [A4 on bugs nobody picked: `x2c eval a4-mutants`](#a4-on-bugs-nobody-picked-x2c-eval-a4-mutants)
 - [Formal proofs and lint: `x2c formal`](#formal-proofs-and-lint-x2c-formal)
 - [Operators on the chip: `x2c chain --target chip`](#operators-on-the-chip-x2c-chain---target-chip)
 - [BMsemi benchmark stages: `x2c bmsemi benchmark`](#bmsemi-benchmark-stages-x2c-bmsemi-benchmark)
@@ -36,6 +37,33 @@ the recorded chip-chain and fabric simulations replay exactly those 485 vectors.
 Evidence level: Yosys RTL evaluation / gate-netlist simulation and Yosys SAT on the A2 designs (bounded for clocked
 designs; NOT nextpnr, NOT silicon). The mutants are single changes to our seven reference designs; this measures how
 well the checkers' vectors catch small bugs, not every possible bug.
+
+## A4 on bugs nobody picked: `x2c eval a4-mutants`
+
+`x2c eval a4` scores A4 on 13 bugs we wrote (`tests/faults.py`). `x2c eval a4-mutants` (free with the default
+`--llm mock`) instead mutates the **X2 simulator's own Python code** (default `BMsemi_Model.bm_models.core.pe`,
+function `simulate`; `src/x2c/verification/pymutation.py`). Rules change one thing at a time inside a function
+(`+`/`-`, `<<`/`>>`, `&`/`|`, comparisons, `and`/`or`, integer constants +/-1, a negated `if`/`while`, a dropped
+unary minus); each mutant is loaded **in memory** (the read-only BMsemi files are never touched) and run through:
+
+| step | what it does |
+|---|---|
+| battery | 160 independent matrices (shapes 1..12, full INT8 range, edge values) vs the unchanged simulator: does the mutant change any output? (strong evidence, not a proof) |
+| fixed suite | the 25 fixed matmul tests |
+| generated tests | A4's specs, planned once against the healthy simulator |
+
+Classes: invalid (does not load), no output change (left out), and for real bugs: caught by both, by the fixed suite
+only, by the generated tests only, or **missed by both** (shown with the battery case where it differs). The unchanged
+simulator must pass the battery and both suites, or the run stops. At most `--max` mutants (default 150, spread evenly
+over the module) are run; `--module`/`--function` pick another module (one module per run).
+
+Checked on `tests/toy_pe.py` (a stand-in with the same interface that computes like a crossbar: two 4-bit cells per
+weight, bit-serial inputs): 44 mutants, 41 real bugs, 41 caught by both suites, 3 with no output change (they only
+change the cycle count or an error check). Two hand-made subtle mutants land where they should: a bug only for the
+weight -128 is caught only by A4's generated tests, and a bug only when K = 11 is reported as missed by both.
+The numbers for the real BMsemi simulator come from running the command where BMsemi_Model is installed.
+
+Evidence level: Python behavioral simulation (NOT RTL, NOT silicon).
 
 ## Clocked designs: the bench suite (`x2c agent a2 --suite bench`)
 
