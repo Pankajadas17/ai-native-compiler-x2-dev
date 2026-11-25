@@ -10,7 +10,7 @@ A1 (mapping and schedule), A3 (failure diagnosis) and A4 (verification) on the c
 ## How the agents run
 
 The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-python). The models are reached through
-[OpenRouter](https://openrouter.ai): one key, an OpenAI-compatible API, many models (GPT by default).
+[OpenRouter](https://openrouter.ai): one key, an OpenAI-compatible API, many models (`qwen/qwen3-coder` by default).
 `src/x2c/agents/harness.py` is the only file that imports the SDK.
 - The SDK runs the loop (model, tool calls, model ...). Each agent gives it a system prompt, its tools (our JSON tool
   schemas, the same ones Groq and the stand-ins use) and an **end-of-turn check**.

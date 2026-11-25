@@ -25,11 +25,11 @@ program.
 | Agent | Job | Decided by |
 |:-----:|-----|------------|
 | A1 | partition the model (matrix ops → X2, the rest → fabric/host) and schedule tiles over both X2 blocks | a validator and a cycle model fitted to simulation |
-| A2 | write fabric operators in Verilog (`relu8`, `add8_sat`, `requant_i32_i8`) | Yosys evaluation vs NumPy, chip build, formal proof |
+| A2 | write fabric operators in Verilog (`relu8`, `add8_sat`, `requant_i32_i8`, `x2_acc_step`); `--suite bench`: an ALU, a multiply-accumulate and a FIFO (clocked) | Yosys evaluation vs NumPy (bench: the Yosys gate netlist simulated cycle by cycle vs a golden model), chip build, formal proof |
 | A3 | name the cause of a failed run from its logs | rules first; LLM answers are checked against the evidence |
 | A4 | generate tests and report the chip status | the Python oracle |
 
-Agents run on OpenAI's Agents SDK with models through OpenRouter (GPT by default; Groq as the last fallback), or with a fixed no-model stand-in;
+Agents run on OpenAI's Agents SDK with models through OpenRouter (`qwen/qwen3-coder` by default; Groq as the last fallback), or with a fixed no-model stand-in;
 an end-of-turn check makes each agent continue until a checker or validator accepts its work, and code decides the result.
 
 ## The pipeline
@@ -156,12 +156,35 @@ uv run pytest -q
 | Engine | 1792/2160 cells, 35/36 pins, 14.45 MHz; two X2 blocks give 43–54 % lower latency than one; cycle model within 0.04 % |
 | Deployment | MobileNetV2: 17/17 layers exact on the engine RTL, 4.30 M cycles (model error 0.004 %) |
 
+### Agents with a real model
+
+`qwen/qwen3-coder` through OpenRouter, 2026-11-24, `x2c eval agents --repeat 3` (about US$0.05 per full run). The
+model only proposes; the column "decided by" in [The agents](#the-agents) says what decides.
+
+| Agent | Over 3 runs | Note |
+|:-----:|-------------|------|
+| A1 | legal plan 3/3 | the tiny MobileNetV2 has exactly one legal plan, so this shows rule-following, not choice |
+| A2 | 11/12 operators; 20/20 finished in the 6 runs after the fix hint | every earlier failure was one Verilog mistake (`8'sd-128`); a hint now explains it. 4 operators were cut off by an OpenRouter outage, which is counted apart, not as a failure |
+| A2 bench | 5/9: `mac8` 3/3, `alu8` 2/3, `fifo4x8` 0/3 | clocked designs are a real step up; Qwen never got the FIFO's storage and same-cycle push + pop right in 4 attempts ([diagnosis](docs/agents.md)) |
+| A3 | model alone 34/36 causes; system 36/36 | the model's 2 wrong guesses (on bugs outside its list) were rejected by the evidence checks |
+| A4 | 13/13 planted bugs caught in every run | 3 hidden bugs were caught only by the model's generated tests, never by the fixed suite |
+
+The OpenRouter key in use is refused by OpenAI and Anthropic models (HTTP 403), so GPT and Claude are not measured yet.
+
+### Mutation testing of the RTL checkers
+
+`x2c eval mutation` (free): every single small change a rule can make to the 7 reference designs, labelled by Yosys
+SAT. **122 mutants: 107 caught, 15 proven harmless, 0 missed (100 %).** The first run found a real gap: no test hit a
+rounding tie, so `acc * 19 + 511` (instead of `+ 512`) passed all 485 requant vectors; 16 tie inputs were added.
+See [docs/verification.md](docs/verification.md#mutation-testing-of-the-rtl-checker-x2c-eval-mutation).
+
 **Not proven yet:**
 - the configured fabric (the chip's tile RTL loaded with the bitstream) in simulation;
 - timing-annotated simulation;
 - silicon;
 - the 4-bit cell rule, which is assumed (the chip's X2 model is 1-bit);
-- the engine beyond 10 clocks in the bounded check.
+- the engine beyond 10 clocks in the bounded check;
+- the agents with more than one model, and on designs or bugs from real users (A3/A4 bugs are still our own catalogue).
 
 ## Repository layout
 
