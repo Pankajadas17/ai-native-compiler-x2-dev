@@ -59,6 +59,7 @@ GROUPS = {
         "eval a3": ("commands.eval_a3", ANY, "A3 benchmark on injected bugs"),
         "eval a4": ("commands.eval_a4", ANY, "A4 generated vs fixed tests on planted bugs"),
         "eval agents": ("commands.eval_agents", ANY, "A1-A4 in one go: one table with every result and the total cost"),
+        "eval a4-mutants": ("commands.eval_a4_mutants", ANY, "A4 tests vs auto-generated bugs in the X2 simulator code (free with mock)"),
         "eval mutation": ("commands.eval_mutation", ANY, "auto-generated bugs vs the RTL checker's tests (free; SAT labels survivors)"),
     },
     "Check the setup": {
