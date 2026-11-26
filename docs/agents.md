@@ -262,8 +262,29 @@ the rule stand-in: free) and the deploy prints the root cause and its known fix.
 - **Checked** with bugs injected into the X2 path of DeepGate: a flipped sign, a constant offset and a scale are each
   named (`output_sign_inverted`, `constant_offset`, `output_scaled`); one dropped channel is honestly `unknown`
   (the evidence names the channel).
-These are code bugs, so there is no automatic repair here: the fix agent (next step) proposes the code change on a
-branch, and a person merges it.
+These are code bugs: the fix agent below proposes the code change on a branch, and a person merges it.
+
+### The fix agent: `x2c fix` (`agents/fix_agent.py`)
+The last step of the feedback lane, for code bugs. It runs the deploy in a separate git worktree (`.x2c_fix/`, branch
+`fix/<workload>-<time>`), takes A3's cause and evidence, and lets a model read the code and edit **only the X2 path**
+(`x2_pack.py`, `chip_x2.py`, `x2_adapter.py`). Code, not the model, decides:
+1. after the run, `git diff` may name only those files (the golden model `int8_net.py`, the checkers, the agents and
+   the tests can never be changed: a fix that makes a check pass by changing the check is impossible);
+2. the deploy of the failing workload must be VERIFIED again, and the X2-path tests must pass, both run in the worktree;
+3. only then is the fix committed (the message names the cause and the checks) and the branch pushed; you open the
+   pull request and merge it. A fix that fails any check is thrown away with its worktree.
+
+| command | model | cost |
+|---|---|---|
+| `x2c fix --workload deepgate --demo-bug sign` | stand-in that knows only the demo bugs | free |
+| `x2c fix --workload deepgate --demo-bug sign --llm openrouter` | real model on a known bug (never pushed) | paid, capped |
+| `x2c fix --workload deepgate --llm openrouter` | real model on a real failing deploy | paid, capped |
+
+`--demo-bug sign|offset` puts a known bug into the worktree only (a flipped sign or +7 in `x2_pack.recombine`) and
+never pushes, so the whole loop can be watched without breaking anything. Tested on throw-away clones: both demo bugs
+are named by A3 and undone; a real committed bug is fixed and pushed to its own branch while main stays untouched; edits
+to tests or the golden model, paths with `..` and reads outside the allowed folders are refused; an exact deploy needs
+no fix.
 
 ## A4: the verification agent on the chip
 
