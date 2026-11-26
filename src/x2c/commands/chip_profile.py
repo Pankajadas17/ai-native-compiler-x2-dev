@@ -34,7 +34,9 @@ def summary(p):
         f"input digest   : {s['input_digest'][:16]}",
         f"fabric grid    : {f['grid']['columns']} columns x {f['grid']['rows']} rows",
         "resources      : " + ", ".join(f"{k} {v}" for k, v in f["resources"].items()),
-        f"general pins   : {len(io['general_pins'])} ({io['general_pins'][0]} .. {io['general_pins'][-1]}) on {io['iobuf_sites']} IOBUF sites",
+        f"I/O capacity   : {io['iobuf_sites']} IOBUF sites (the pin limit)",
+        f"example pins   : {len(io['general_pins'])} ({io['general_pins'][0]} .. {io['general_pins'][-1]}) in constraints.pcf: "
+        "example assignments, not the capacity",
         f"X2             : {x2['count']} x {x2['primitive']} at {', '.join(x2['sites'])}",
         f"X2 array       : {x2['rows']} rows x {x2['cols']} cols, PWM {x2['pwm_bits']} bits, result {x2['result_bits']} bits",
         "X2 result     : " + (" ".join(f"{r['field']}[{r['width']}]" for r in bm["result_format_msb_first"]) if bm["result_format_msb_first"] else "format not found"),

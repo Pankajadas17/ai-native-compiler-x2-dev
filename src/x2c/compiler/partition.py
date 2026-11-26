@@ -11,7 +11,12 @@ Two views of every plan:
   * chip view (plan["chip"]): the real X2 from sky130-reram-fpga (32 x 32, 1-bit cells, 2 blocks): tiles per layer,
     which layers stay programmed, and behavioral-model cycle estimates. validate_partition recomputes it.
 
-HONESTY: eFPGA budgets are known (chip profile) but per-operator resource estimates are not (they need RTL);
+eFPGA view (plan["efpga"], G19): the blocks the plan needs (X2 engine, requant, add, relu), their MEASURED resources
+summed against the FROZEN fabric budget (chip.fabric_budget: 2160 cells, 36 pins, 36 RAM, 18 MACC, 2 X2, 4 GBUF, 1 reset),
+the pins by role (clock, reset, control, select, data) and how each data stream crosses them (serialized commands,
+multiplexed results). validate_partition recomputes it and rejects a plan over any budget or over 36 pins.
+HONESTY: block costs are measured per block and summed (an ESTIMATE until the combined design is built); operators in
+the engine's design are ASSUMED to add no pins; eFPGA nodes no measured block covers are listed, never guessed.
 weights.magnitude_bits / sign_factor follow BMsemi_Model DeepGate, not the chip repo (see hardware_config.json).
 """
 import json
@@ -20,6 +25,7 @@ from pathlib import Path
 
 from x2c import paths
 
+from x2c.chip.fabric_budget import efpga_view
 from x2c.compiler import chip_x2
 from x2c.compiler.ir import MATRIX_OPS
 import importlib.util
@@ -59,8 +65,9 @@ def _tiles_formula(a, hw):
 
 
 def allowed_targets(n):
-    """Targets a node may legally use TODAY. With no known fabric budget a matrix op may only go to X2 and everything
-    else to the eFPGA, so each node has exactly one legal target (the validator enforces the same rules)."""
+    """Targets a node may legally use TODAY. The fabric budget is frozen (chip.fabric_budget), but no eFPGA design for a
+    matrix op (on the 18 MACC blocks) has been built and measured yet, so a matrix op may only go to X2 and everything
+    else to the eFPGA: each node has exactly one legal target (the validator enforces the same rules)."""
     if n.op in ("input", "output"):
         return ["io"]
     return ["x2"] if n.op in MATRIX_OPS else ["efpga"]
@@ -113,7 +120,7 @@ def propose_partition_baseline(g, hw):
             assign[n.name] = {"target": "x2", "x2_tiles": _tiles_formula(n.attrs, hw), "basis": "matrix op -> X2 crossbar"}
         else:
             assign[n.name] = {"target": "efpga", "resource_estimate": None,
-                              "basis": "non-matrix op -> eFPGA; no resource estimate (fabric profile missing)"}
+                              "basis": "non-matrix op -> eFPGA; costed per block in plan.efpga"}
     by = g.by_name()
     for n in g.nodes:
         for i in n.inputs:
@@ -185,9 +192,11 @@ def _plan(g, hw, assign, boundary, resident=None):
                        "efpga_nodes": sum(v["target"] == "efpga" for v in assign.values()),
                        "x2_tiles": sum((v.get("x2_tiles") or 0) for v in assign.values()),
                        "boundary_edges": len(boundary), "boundary_bytes": nb},
-            "assumptions": [hw["status"], hw["activation_bytes_basis"], "eFPGA resource estimates are unavailable"]}
+            "assumptions": [hw["status"], hw["activation_bytes_basis"],
+                            "eFPGA cost: measured per block, summed (estimate); operators add no pins (assumed)"]}
     if has_chip(hw):
         plan["chip"] = chip_view(g, hw, assign, resident)
+        plan["efpga"] = efpga_view(g, {k: _target_of(assign, k) for k in assign})
     return plan
 
 
@@ -223,7 +232,8 @@ def validate_partition(g, plan, hw):
         elif n.op not in ("input", "output") and t == "io":
             errs.append(f"{name}: only input and output nodes may be 'io', not '{n.op}'")
         elif n.op in MATRIX_OPS and t == "efpga":
-            errs.append(f"{name}: matrix op on eFPGA is not allowed without a fabric budget (none is known)")
+            errs.append(f"{name}: matrix op on eFPGA is not allowed yet: no measured eFPGA design for matrix ops "
+                        "(the 18 MACC blocks) exists")
         elif n.op not in MATRIX_OPS and n.op not in ("input", "output") and t == "x2":
             errs.append(f"{name}: X2 only executes matrix ops, not '{n.op}'")
         if t == "x2" and n.op in MATRIX_OPS:                       # recompute through the REPO mapper (independent path)
@@ -271,6 +281,26 @@ def validate_partition(g, plan, hw):
         errs.append("plan.boundary_edges is missing")
     if has_chip(hw):
         errs += _validate_chip(g, plan, hw, asg)
+        errs += _validate_efpga(g, plan, asg)
+    return errs
+
+
+def _validate_efpga(g, plan, asg):
+    """Recompute the eFPGA view from the assignments and reject a plan over the frozen fabric budget or over 36 pins."""
+    got = plan.get("efpga")
+    if not isinstance(got, dict):
+        return ["plan.efpga is missing (resources and pins against the frozen fabric budget)"]
+    want = efpga_view(g, {k: _target_of(asg, k) for k in g.by_name()})
+    errs = []
+    if got.get("blocks") != want["blocks"]:
+        errs.append(f"plan.efpga.blocks={got.get('blocks')} but the assignments need {want['blocks']}")
+    if got.get("used") != want["used"]:
+        errs.append(f"plan.efpga.used={got.get('used')} but recomputed {want['used']}")
+    gp = got.get("pins") if isinstance(got.get("pins"), dict) else {}
+    if gp.get("used") != want["pins"]["used"]:
+        errs.append(f"plan.efpga.pins.used={gp.get('used')} but recomputed {want['pins']['used']}")
+    for k, why in want["over"].items():
+        errs.append(f"over the frozen fabric budget: {k} {why}")
     return errs
 
 

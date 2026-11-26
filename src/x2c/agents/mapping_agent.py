@@ -2,8 +2,10 @@
 Mapping agent (A1). The LLM picks a target for each IR node; code derives tile counts and boundary traffic, and
 validate_partition alone decides whether the plan is legal. The system's plan: validated LLM plan > validated baseline > none.
 
-HONESTY: each node still has exactly one legal target (matrix op -> X2, other ops -> eFPGA), so the only legal target
-plan IS the baseline (the report says so in search_space). With the chip hardware config (v1.0) every plan also carries
+HONESTY: each node still has exactly one legal target (matrix op -> X2, other ops -> eFPGA: no measured eFPGA design for
+matrix ops on the MACC blocks exists yet), so the only legal target plan IS the baseline (the report says so in
+search_space). Every plan is also checked against the FROZEN fabric budget (chip.fabric_budget, G19): measured block
+resources, the 36 pins by role, and how data crosses them; a plan over any budget is illegal. With the chip hardware config (v1.0) every plan also carries
 a chip view (32 x 32 X2, 2 blocks): which layers stay programmed is chosen by code (chip_x2.best_resident_set) and
 checked by validate_partition. Moving matrix ops to the eFPGA needs per-operator resource estimates (RTL).
 
@@ -16,9 +18,21 @@ import copy
 from pathlib import Path
 
 from x2c.agents import harness
+from x2c.chip.fabric_budget import FROZEN
 from x2c.compiler import x2_schedule as xs
 from x2c.compiler.partition import (allowed_targets, chip_view, has_chip, load_hardware, plan_from_targets,
                                 propose_partition_baseline, search_space_size, validate_partition)
+
+def _budget_brief(g, hw):
+    """What the baseline plan uses of the frozen budget, for describe_graph (code numbers, not the LLM's)."""
+    v = propose_partition_baseline(g, hw).get("efpga")
+    if not v:
+        return None
+    return {"blocks": v["blocks"], "used": v["used"], "pins_used": v["pins"]["used"],
+            "pins_by_role": v["pins"].get("by_role"), "protocol": [{k: s[k] for k in ("stream", "kind", "how")}
+                                                                  for s in v["pins"].get("protocol", [])],
+            "fits": v["fits"], "uncosted_nodes": v["uncosted_nodes"]}
+
 
 EVIDENCE_LEVEL = "static_plan_check_against_chip_profile_and_behavioral_X2_timing (NOT RTL, NOT silicon)"
 MAX_ERRORS_SHOWN = 20
@@ -70,6 +84,8 @@ class _Session:
     def describe_graph(self):
         return {"graph": self.g.name, "search_space_size": search_space_size(self.g),
                 "hardware": {k: self.hw[k] for k in ("version", "status", "x2", "efpga", "weights") if k in self.hw},
+                "fabric_budget": {"frozen": FROZEN["resources"], "pin_note": FROZEN["pin_note"],
+                                  "baseline_use": _budget_brief(self.g, self.hw)},
                 "nodes": [{"name": n.name, "op": n.op, "inputs": n.inputs, "elements": n.out.numel(),
                            "allowed_targets": allowed_targets(n)} for n in self.g.nodes]}
 
@@ -237,8 +253,10 @@ def run_mapping_agent(llm, g, hw=None, max_steps=5, log_path="reports/mapping_ag
     return {"final_plan": final, "final_source": source, "stopped": stopped, "steps": steps, "llm_error": llm_error,
             "proposals": session.proposals, "llm_plan_legal": llm_legal, "llm_errors": (session.errors or [])[:MAX_ERRORS_SHOWN],
             "matches_baseline": same, "llm_rationale_unverified": session.rationale, "llm_summary_unverified": text[:1000],
-            "search_space": {"legal_plans": space, "note": "exactly one legal plan exists: there is no placement decision until a fabric budget is known"
+            "search_space": {"legal_plans": space, "note": "exactly one legal target plan exists: matrix ops need a measured "
+                             "eFPGA design (MACC blocks) before they may move off X2; the decision today is the X2 schedule"
                              if space == 1 else "more than one legal plan exists"},
+            "efpga": (final.get("efpga") if final else None),
             "hardware_profile": {"version": hw["version"], "status": "assumed" if "ASSUMED" in hw.get("version", "") else "chip_profile"},
             "chip": (final_plan_chip_summary(final) if final else None), "schedule": schedule,
             "evidence_level": EVIDENCE_LEVEL, "audit_log": log_path, **extra}

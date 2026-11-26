@@ -8,8 +8,9 @@ code derives the numbers and compiler.partition.validate_partition alone decides
     x2c agent a1 --workload bm_deepgate_ad01_int8
     x2c agent a1 --list
 
-HONEST LIMIT: with no fabric budget every node has exactly one legal target, so today the only legal plan IS the
-baseline. This run proves the loop and its gate; real placement choices need the fabric profile and the X2 ABI.
+HONEST LIMIT: every node still has exactly one legal target (no measured eFPGA design for matrix ops on the MACC blocks
+yet), so the only legal target plan IS the baseline; the real decision is the X2 schedule. Every plan is checked against
+the frozen fabric budget (2160 cells, 36 pins, 36 RAM, 18 MACC, 2 X2, 4 GBUF, 1 reset) with pins counted by role.
 Evidence level: static plan check against ASSUMED hardware (NOT RTL, NOT silicon). Report: reports/mapping_plan.json
 """
 import argparse
@@ -69,6 +70,15 @@ def main(argv=None):
         t = plan["totals"]
         print(f"  X2 nodes {t['x2_nodes']} ({t['x2_tiles']} tiles) | eFPGA nodes {t['efpga_nodes']} | "
               f"X2<->eFPGA crossings {t['boundary_edges']} = {t['boundary_bytes']} bytes (assumes INT8 activations)")
+        if plan.get("efpga"):
+            from x2c.chip.fabric_budget import summary_line
+            print("  " + summary_line(plan["efpga"]))
+            pr = plan["efpga"]["pins"]
+            if pr.get("by_role"):
+                print("  pins by role: " + ", ".join(f"{k} {v}" for k, v in pr["by_role"].items())
+                      + " | " + "; ".join(f"{s['bus']} {s['kind']}" for s in pr.get("protocol", [])))
+            for u in plan["efpga"]["uncosted_nodes"][:5]:
+                print(f"  not costed: {u['node']} ({u['op']}): {u['why']}")
     print(f"search space: {out['search_space']['legal_plans']} legal plan(s): {out['search_space']['note']}")
     print(f"[{out['evidence_level']}] report: reports/mapping_plan.json")
     return 0 if plan else 1
