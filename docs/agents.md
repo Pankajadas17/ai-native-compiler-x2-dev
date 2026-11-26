@@ -131,10 +131,11 @@ The target is frozen: `classic_fabric_reram` from mole99/sky130-reram-fpga (SKY1
 Every A1 plan carries `plan["efpga"]`, and `validate_partition` recomputes it and rejects a plan over any budget:
 - **blocks:** each X2 layer needs the X2 engine and requant; an add needs `add`, a ReLU `relu`. Their resources are
   measured per block on real chip builds and summed (an estimate until the combined design is built).
-- **pins by role:** the engine's ports, parsed from its Verilog: clock 1, reset 1, control 7, select 6, data in 12,
-  data out 8 = 35 of 36. The 28 `all[...]` entries in `constraints.pcf` are example assignments, not the capacity.
-  Operators on the engine's result path are assumed to add no pins; operators without the engine keep their own
-  measured pins, so they add up (ReLU 17 + add 25 = 42: does not fit).
+- **pins by role:** parsed from the Verilog of the design that holds the blocks. The engine alone
+  (`x2_engine2_4bit.v`): clock 1, reset 1, control 7, select 6, data in 12, data out 8 = 35 of 36. The engine with
+  the operators (`x2_engine2_ops.v`, below): + `op_sel` = **36 of 36**. The 28 `all[...]` entries in
+  `constraints.pcf` are example assignments, not the capacity. Operators without the engine keep their own measured
+  pins, so they add up (ReLU 17 + add 25 = 42: does not fit).
 - **how data crosses the pins:** commands are **serialized** (22 bits in 2 beats over the 12-bit `cmd_data`); results
   are **multiplexed** (`acc_sel` + `byte_sel` pick one of 64 byte positions on the 8-bit `acc_byte`). The widths are
   checked against the engine's ports, so a changed engine is noticed.
@@ -142,6 +143,21 @@ Every A1 plan carries `plan["efpga"]`, and `validate_partition` recomputes it an
   not record) are listed in `uncosted_nodes`, never guessed.
 
 Matrix ops still go only to X2: no eFPGA design for them on the MACC blocks has been built and measured yet.
+
+**The combined design (`hardware/designs/x2_engine2_ops.v`, `x2c build --example x2_engine2_ops`).** The engine with
+requant, ReLU and add on its result path, in one design, so the chip flow measures them together instead of summing
+separate builds. One more pin, `op_sel`: with `op_sel = 1` the design reads the 4 bytes of the chosen accumulator
+itself (an internal sequencer drives the engine's `byte_sel`), and `acc_byte` carries one INT8 result 4 clocks later;
+the external `byte_sel` pins then choose the operation (bit 0: ReLU after requant, bit 1: + the residual, which is the
+result of the last read held for at least 5 clocks). A first version with a second adder for the residual did not
+route: after 52 minutes nextpnr's router still had about 30 unrouted connections, going up and down instead of to 0.
+**The one-adder version routes** (2026-11-26, after about 28 minutes of routing): pins 36/36, FABULOUS_LC 2013/2160,
+MACC 4/18, RERAM_CIM_32x32 2/2, GBUF 1/4, V0 audit 52621/52621 bits. So engine + requant + ReLU + add fit the chip
+together. `x2_engine2_rqrelu.v` (the same without the adder) is kept as a smaller variant. A plan whose operators a
+built combined design holds uses that design's measured numbers. With `op_sel = 0` it is exactly the engine. Checked as a gate netlist (Yosys,
+`verification/netsim.py`) with a stand-in for the engine on 400 random read sequences: requant, ReLU, the residual add
+and raw reads all exact. Once built, `x2c chip costs` stores its measured cells, MACC and pins, and every A1 plan with
+operators uses those numbers (`basis: MEASURED`) instead of the sum of the separate builds.
 
 ### Real model files: YOLO26n from its .tflite (`inputs/tflite_model.py`, `compiler/ir_from_tflite.py`)
 A `.tflite` file is read without running it (the `tflite` package: the flatbuffer schema in plain Python). Every op

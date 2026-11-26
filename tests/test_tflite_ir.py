@@ -127,5 +127,5 @@ def test_the_real_yolo26n_graph(hw):
     assert len(matrix) == 102 and sum(n.op == "depthwise_conv2d" for n in matrix) == 8
     plan = propose_partition_baseline(ir, hw)
     assert validate_partition(ir, plan, hw) == []
-    assert plan["efpga"]["pins"]["used"] == 35 and plan["efpga"]["fits"]
+    assert plan["efpga"]["pins"]["used"] == 36 and plan["efpga"]["fits"]          # engine + operators: x2_engine2_ops
     assert plan["chip"]["totals"]["tiles"] > 2 * hw["x2"]["blocks"]          # far more tiles than X2 blocks

@@ -52,6 +52,8 @@ class Netlist:
             elif t == "$_FF_":
                 raise NetlistError(f"{name} stores a value without the '{clock}' edge (a latch, e.g. an always @(*) that "
                                    "does not assign in every branch); every register must be clocked by posedge clk")
+            elif t == "$scopeinfo":
+                continue                                         # hierarchy metadata kept by `flatten`: no logic
             elif t.startswith(LATCHES):
                 raise NetlistError(f"{name} is a {t}: latches and asynchronous set/reset flops are not allowed")
             else:
