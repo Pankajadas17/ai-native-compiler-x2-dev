@@ -27,7 +27,11 @@ BLOCKS = {                       # what the eFPGA can host -> the design that im
     "relu": "chain_relu8",                       # ReLU / ReLU6 clamp on INT8
     "add": "chain_add8_sat",                     # residual add, saturating INT8
     "requant": "chain_requant_i32_i8",           # int32 accumulator -> int8 (multiplier, shift, zero point)
+    "engine_ops": "x2_engine2_ops",              # engine + requant + relu + add in ONE design (36 pins): measured together
+    "engine_rqrelu": "x2_engine2_rqrelu",        # engine + requant + relu (no add) in one design (36 pins)
 }
+COMBINED = (("engine_ops", ("requant", "relu", "add")), ("engine_rqrelu", ("requant", "relu")))
+OPERATORS = ("requant", "relu", "add")
 ADDITIVE = ("FABULOUS_LC", "MACC_8x8_20", "RAM_32x4_2R_1W", "RERAM_CIM_32x32", "SYS_RESET")
 NAMES = {"FABULOUS_LC": "logic_cells", "IOBUF": "pins", "MACC_8x8_20": "macc", "RAM_32x4_2R_1W": "ram32x4",
          "RERAM_CIM_32x32": "x2_blocks", "GBUF": "gbuf", "SYS_RESET": "sys_reset"}
@@ -82,8 +86,19 @@ def load(root=ROOT):
 def estimate(blocks, costs=None):
     """Resource use of one design holding these blocks (each once, time-shared) and whether it fits the budget."""
     costs = costs or load()
+    ops = set(blocks) - {"x2_engine", "engine_ops", "engine_rqrelu"}
+    if "x2_engine" in blocks and ops <= set(OPERATORS):
+        for name, holds in COMBINED:                                   # a real combined design that holds them all
+            combined = costs["blocks"].get(name) or {}
+            if ops <= set(holds) and combined.get("status") == "measured":
+                used = {k: v for k, v in combined["used"].items() if v is not None}
+                budget = costs.get("budget", {})
+                over = {k: f"{v} > {budget[k]}" for k, v in used.items() if k in budget and v > budget[k]}
+                return {"blocks": list(blocks), "used": used, "budget": budget, "fits": not over, "over": over,
+                        "missing_blocks": [], "fmax_upper_bound_mhz": combined.get("fmax_mhz"),
+                        "basis": f"MEASURED: {combined['design']} (engine + {' + '.join(holds)} in one design, built on the chip)"}
     total, fmax, missing = {}, [], []
-    for b in blocks:
+    for b in [x for x in blocks if x != "engine_ops"]:
         c = costs["blocks"].get(b)
         if not c or c.get("status") != "measured":
             missing.append(b)
@@ -134,7 +149,7 @@ def main():
         u = c.get("used", {})
         print(f"{b:10s} {c['design']:24s} {u.get('logic_cells', '-')!s:>6s} {u.get('pins', '-')!s:>5s} {u.get('macc', '-')!s:>5s} "
               f"{u.get('x2_blocks', '-')!s:>3s} {c.get('fmax_mhz') or ('comb.' if c.get('timing') else '-')!s:>9s}  {c['status']}")
-    e = estimate(list(BLOCKS), m)
+    e = estimate(["x2_engine", *OPERATORS], m)
     print(f"\nengine + relu + add + requant in one design (ESTIMATE): {e['used']}  budget {e['budget']}  "
           f"fits={e['fits']}{' over: ' + str(e['over']) if e['over'] else ''}"
           f"{' missing: ' + str(e['missing_blocks']) if e['missing_blocks'] else ''}")

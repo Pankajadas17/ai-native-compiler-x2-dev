@@ -22,6 +22,7 @@ from x2c.chip.chip_repo import ChipRepo  # noqa: E402
 
 PROFILE = ROOT / "specifications" / "chip_profile.json"
 EX = ROOT / "hardware" / "designs"
+OPS = ROOT / "hardware" / "operators"
 TEST = ROOT / "hardware" / "test_designs"      # small and deliberately broken designs for the flow tests
 # name -> (rtl source or list of sources, top, expected status, expected failure cause)
 EXAMPLES = {
@@ -42,6 +43,10 @@ EXAMPLES = {
     "x2_engine_4bit": ([EX / "x2_engine_4bit.v", EX / "x2_engine.v"], "x2_engine_4bit", "ok", None),
     "x2_engine2": (EX / "x2_engine2.v", "x2_engine2", "ok", None),
     "x2_engine2_4bit": ([EX / "x2_engine2_4bit.v", EX / "x2_engine2.v"], "x2_engine2_4bit", "ok", None),
+    "x2_engine2_ops": ([EX / "x2_engine2_ops.v", EX / "x2_engine2.v", OPS / "requant_i32_i8.v", OPS / "relu8.v",
+                        OPS / "add8_sat.v"], "x2_engine2_ops", "ok", None),     # engine + requant + ReLU + add: 36 pins
+    "x2_engine2_rqrelu": ([EX / "x2_engine2_rqrelu.v", EX / "x2_engine2.v", OPS / "requant_i32_i8.v", OPS / "relu8.v"],
+                          "x2_engine2_rqrelu", "ok", None),                  # engine + requant + ReLU (no add): 36 pins
 }
 
 

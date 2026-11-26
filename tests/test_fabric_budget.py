@@ -85,10 +85,17 @@ def test_a1_plans_carry_the_efpga_view_and_fit(hw):
     plan = propose_partition_baseline(g, hw)
     v = plan["efpga"]
     assert v["blocks"] == ["x2_engine", "requant", "relu", "add"]
-    assert v["pins"]["used"] == 35 and v["pins"]["free"] == 1 and v["fits"]
+    assert v["pins"]["used"] == 36 and v["pins"]["free"] == 0 and v["fits"]          # x2_engine2_ops: 35 + op_sel
+    assert v["pins"]["design"] == "x2_engine2_ops" and v["pins"]["by_role"]["select"] == 7
+    assert [s["kind"] for s in v["pins"]["protocol"]] == ["serialized", "multiplexed", "multiplexed"]
     assert v["used"]["logic_cells"] <= 2160 and v["uncosted_nodes"] == []
     assert validate_partition(g, plan, hw) == []
-    assert "pins 35/36" in fb.summary_line(v)
+    assert "pins 36/36" in fb.summary_line(v)
+
+
+def test_the_engine_alone_keeps_its_35_pins():
+    p = fb.io_plan(["x2_engine"], {"blocks": {}})
+    assert p["used"] == 35 and p["free"] == 1 and p["design"] == "x2_engine2_4bit"
 
 
 def test_nodes_without_a_measured_block_are_listed_not_guessed(hw):
