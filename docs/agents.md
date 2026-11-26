@@ -143,6 +143,29 @@ Every A1 plan carries `plan["efpga"]`, and `validate_partition` recomputes it an
 
 Matrix ops still go only to X2: no eFPGA design for them on the MACC blocks has been built and measured yet.
 
+### Real model files: YOLO26n from its .tflite (`inputs/tflite_model.py`, `compiler/ir_from_tflite.py`)
+A `.tflite` file is read without running it (the `tflite` package: the flatbuffer schema in plain Python). Every op
+becomes an IR node: CONV_2D and DEPTHWISE_CONV_2D are matrix ops (X2); a PAD in front of a stride-2 conv is folded into
+its padding; LOGISTIC + MUL(x, sigmoid(x)) is one SiLU node; ADD of two activations is `add`; MAX_POOL_2D is `pool`; every
+other op (CONCATENATION, SLICE, RESHAPE, TRANSPOSE, RESIZE, SOFTMAX, BATCH_MATMUL, ...) is an `other` node with the
+TFLite op name, its shape taken from the file. Node names carry the TFLite op index (`conv2`, `silu4`, ...).
+
+BMsemi's `Yolo26_INT8_mac/yolo26n_int8.tflite` (workload `bm_yolo26n_int8`): 413 TFLite ops -> 321 IR nodes, 0 IR
+errors; 102 matrix layers (94 conv, 8 depthwise) with INT8 weights and per-channel scales. Its activations are float
+(weight-only INT8). Each conv layer is compared with BMsemi's own `Yolo26n_full_model_spec.m`, matched by the TFLite op
+index the spec names ("Parsed from CONV_2D op 2"). On the chip (A1, 4-bit cells, both X2 blocks):
+
+| | |
+|---|---|
+| X2 tiles | 9,710 on 2 blocks: almost everything is reprogrammed every image |
+| A1 schedule | no resident layer, round robin: 5.17e9 cycles = about 369 s per image at 14 MHz (one block: 736 s) |
+| eFPGA blocks | engine + requant + add: 1961/2160 cells, 35/36 pins: fits |
+| not costed | 196 nodes: 87 SiLU, 26 SLICE, 23 CONCATENATION, 22 RESHAPE, 19 TRANSPOSE, 4 BATCH_MATMUL, ... |
+
+Programming is an upper bound (every cell once) and transfers between X2 and the fabric are not modelled (41 MB per
+image cross between them if activations are INT8), so the real time depends on the ReRAM programming time and the host
+link, both still open questions.
+
 ### Results (graphs built with `compiler.ir`)
 
 | graph | baseline (resident + one streaming block) | chosen | latency cut |

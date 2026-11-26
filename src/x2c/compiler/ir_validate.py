@@ -65,6 +65,9 @@ def validate_ir(g):
                         errors.append(f"{n.name}: groups={a['groups']} must divide C and K")
                     if n.op == "depthwise_conv2d" and not (a["groups"] == a["C"] == a["K"]):
                         errors.append(f"{n.name}: depthwise needs groups == C == K")
+        elif n.op == "other":
+            if not ins:
+                errors.append(f"{n.name}: an 'other' op needs at least 1 input")
         elif n.op == "add":
             if len(ins) < 2:
                 errors.append(f"{n.name}: add needs >= 2 inputs, has {len(ins)}")
@@ -73,6 +76,9 @@ def validate_ir(g):
     unused = [n.name for n in g.nodes if n.op not in ("output",) and not any(n.name in m.inputs for m in g.nodes)]
     if unused:
         warnings.append(f"nodes with no consumer: {unused[:5]}")
+    others = sum(1 for n in g.nodes if n.op == "other")
+    if others:
+        warnings.append(f"{others} 'other' node(s): source-model ops with no IR shape rule (shapes taken from the model file)")
     unknown_kinds = sum(1 for n in g.nodes if n.op == "shape_preserving" and n.origin.get("caveat"))
     if unknown_kinds:
         warnings.append(f"{unknown_kinds} node(s) classified by shape behaviour only (module kind not recorded in the artifact)")

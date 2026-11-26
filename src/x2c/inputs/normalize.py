@@ -67,6 +67,52 @@ def mnist_workload(repo):
         notes="Real bundled digit images and kernels; compared with the repo's own operation output.")
 
 
+YOLO_DIR = f"{EXAMPLES}/Yolo26_INT8_mac"
+YOLO_TFLITE = f"{YOLO_DIR}/yolo26n_int8.tflite"
+YOLO_SPEC = f"{YOLO_DIR}/Yolo26n_full_model_spec.m"
+
+
+def tflite_layers(ir):
+    """LayerSpecs of the matrix nodes of an IR built from a .tflite file (Y, X = OUTPUT size)."""
+    from x2c.compiler.ir import MATRIX_OPS
+    out = []
+    for n in ir.nodes:
+        if n.op in MATRIX_OPS:
+            a = n.attrs
+            out.append(LayerSpec(name=n.name, op=n.op, K=a["K"], C=a["C"], R=a["R"], S=a["S"], Y=n.out.shape[2],
+                                 X=n.out.shape[3], stride=a["stride"], padding=a["padding"], groups=a["groups"],
+                                 dtype=a.get("weight_dtype", "int8"), extra={"tflite_index": n.origin["tflite_index"]}))
+    return out
+
+
+def yolo26_workload(repo):
+    """YOLO26n INT8 (Ultralytics, 640 x 640, 80 classes) from the real .tflite file: the whole graph, INT8 weights."""
+    from x2c.compiler.ir_from_tflite import build_ir_from_tflite
+    from x2c.inputs import tflite_model
+    if not repo.exists(YOLO_TFLITE):
+        raise FileNotFoundError(YOLO_TFLITE)
+    ir = build_ir_from_tflite(tflite_model.load(repo.path(YOLO_TFLITE)), "bm_yolo26n_int8")
+    files = [YOLO_TFLITE] + ([YOLO_SPEC] if repo.exists(YOLO_SPEC) else [])
+    return WorkloadSpec(
+        id="bm_yolo26n_int8", title="YOLO26n INT8 detection (Ultralytics, 640x640): the real TFLite graph",
+        source_model="bm_models.models.yolo26:detect (Yolo26_INT8_mac/yolo26n_int8.tflite)", kind="tflite_graph",
+        data_source="real_weights", loader="tflite", layers=tflite_layers(ir), pe={"rows": 32, "cols": 32},
+        provenance=_prov(repo, files), stages=["S01", "S03", "S04"],
+        notes="Graph, shapes and INT8 weights read from the .tflite file (not run). Activations are float in this "
+              "file (weight-only INT8); the conv layers are checked against BMsemi's own Yolo26n_full_model_spec.m.")
+
+
+def tflite_workloads(repo):
+    """Workloads read from .tflite files. Kept apart from all_workloads(): they are planned (A1), not yet run on X2."""
+    out = []
+    for f in (yolo26_workload,):
+        try:
+            out.append(f(repo))
+        except (FileNotFoundError, RuntimeError):
+            continue                       # missing file, or the 'tflite' package is not installed
+    return out
+
+
 def all_workloads(repo):
     out = []
     for f in (compiler_v2_workload, deepgate_workload, mnist_workload):

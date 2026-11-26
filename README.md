@@ -136,6 +136,14 @@ uv run x2c eval a4-mutants --module compute           # free: auto-generated bug
 uv run x2c agent a2 --suite bench --llm openrouter    # A2 on an ALU, a multiply-accumulate and a FIFO (clocked)
 ```
 
+#### Plan a real model file (.tflite)
+
+```console
+uv sync --all-extras                                  # once: adds the 'tflite' reader (pure Python, no TensorFlow)
+uv run x2c agent a1 --workload bm_yolo26n_int8        # BMsemi's YOLO26n INT8: whole graph, checked against their spec
+uv run x2c agent a1 --tflite path/to/model.tflite     # any .tflite file
+```
+
 The default model is `qwen/qwen3-coder` (about US$0.06 for a whole run); pick another with `--model`.
 
 One table at the end: each agent's result, time and cost, and the total (`reports/agents/REPORT.md`; every run is also

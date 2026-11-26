@@ -16,6 +16,9 @@ agents = [
 chip = [              # the chip repo's bit_gen.py needs fasm
     "fasm",
 ]
+models = [            # reading .tflite model files (x2c agent a1 --workload bm_yolo26n_int8, --tflite FILE)
+    "tflite",
+]
 
 [dependency-groups]
 dev = [
