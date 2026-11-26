@@ -265,6 +265,24 @@ def write_bundle(folder, net, x, gold, programs, a1, chip, rows, extra):
     return bit
 
 
+def run_a3(net, gold, t, rows, matmul, llm_name="mock", model=None):
+    """A3 on the first step that is not exact; never breaks the deploy (a diagnosis is a hint)."""
+    from x2c.verification import deploy_debug
+    try:
+        llm = None
+        if llm_name == "openrouter":
+            from x2c.agents.harness import OpenRouter
+            llm = OpenRouter(model=model)
+        elif llm_name == "groq":
+            from x2c.agents.llm_client import GroqLLM
+            llm = GroqLLM(model=model)
+        return deploy_debug.diagnose(net, gold, t, rows, matmul, llm)
+    except Exception as e:  # noqa: BLE001
+        return {"facts": {"first_failing_step": "?", "kind": "?"}, "final_cause": "unknown",
+                "final_cause_source": f"A3 could not run: {type(e).__name__}: {e}", "known_fix": None,
+                "observed_failure_categories": [], "report": "-"}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--workload", choices=WORKLOADS, required=True)
@@ -275,6 +293,8 @@ def main(argv=None):
     ap.add_argument("--sim", action="store_true", help="also run every layer on the 1-bit two-block engine (Ubuntu, Icarus)")
     ap.add_argument("--max-tiles", type=int, default=64)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--a3-llm", choices=["mock", "groq", "openrouter"], default="mock",
+                    help="if a step is not exact, who answers for A3 (mock = the evidence rules: free)")
     a = ap.parse_args(argv)
     t0 = time.time()
     out = Path(a.out or f"deploy/{a.workload}")
@@ -296,6 +316,9 @@ def main(argv=None):
     programs = {}
     t4, rows4 = N.run(net, x, x2_4bit(hw4, programs), gold)
     checks["x2_4bit_all_steps_exact"] = all(r["exact"] for r in rows4)
+    a3 = None
+    if not checks["x2_4bit_all_steps_exact"]:                    # A3 in the simulation flow: name the cause (G23)
+        a3 = run_a3(net, gold, t4, rows4, x2_4bit(hw4, {}), a.a3_llm, a.model if hasattr(a, "model") else None)
     sim = None
     if a.sim:
         cycles = {}
@@ -345,7 +368,8 @@ def main(argv=None):
                                    "build": None if bit else "Ubuntu: x2c build --example x2_engine2_4bit, then deploy again",
                                    "status": (chip.get("designs") or {}).get(ENGINE)},
               "x2_facts_missing": chip.get("x2_facts_missing"), "fabric": fabric, "weights": info.get("weights"), "bundle_replay": replay, "simulation_1bit": sim, "notes": net.notes,
-              "input": info.get("input"), "module_kinds_inferred": info.get("module_kinds_inferred"), "seconds": round(time.time() - t0, 1), "evidence_level": evidence}
+              "input": info.get("input"), "module_kinds_inferred": info.get("module_kinds_inferred"), "a3": a3,
+              "seconds": round(time.time() - t0, 1), "evidence_level": evidence}
     (out / "report.json").write_text(json.dumps(report, indent=1, default=str))
     print(f"DEPLOY {a.workload} ({net.name}): {report['x2_layers']} X2 layers, {len(rows4)} steps")
     for k, v in checks.items():
@@ -363,6 +387,15 @@ def main(argv=None):
               f"{hs['used'].get('macc')}/{hs['budget'].get('macc')} MACC -> fits={hs['fits']}"
               + (f" (host-only: {', '.join(fabric['host_only_steps'])})" if fabric.get("host_only_steps") else ""))
     print(f"  bundle: {out.as_posix()}/  (plan.json, host_program.json, x2_program.npz, expected.npz, report.json)")
+    if a3:
+        f = a3["facts"]
+        print(f"  A3: first step not exact: {f['first_failing_step']} ({f['kind']}), in {f.get('where', 'a host step')}")
+        if f.get("hidden_earlier"):
+            print(f"      note: {f['hidden_earlier']}")
+        print(f"      ROOT CAUSE: {a3['final_cause']}  [{a3['final_cause_source']}] | patterns seen: "
+              f"{', '.join(a3['observed_failure_categories']) or 'none'}")
+        print(f"      fix: {a3['known_fix'] or 'no known fix: read ' + a3['report']}")
+        print(f"      (a code bug: the evidence is in {a3['report']}; nothing was changed or re-run)")
     print(f"DEPLOYMENT {'VERIFIED' if report['ok'] else 'FAILED'}   [{evidence}]")
     return 0 if report["ok"] else 1
 
