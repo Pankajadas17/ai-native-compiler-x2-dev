@@ -8,7 +8,8 @@ x2c pipeline: the WHOLE pipeline, in order, with ONE command, and one summary re
 
 Stages (all must pass for PASS; a failing stage does not stop the rest, the report shows all):
   1 environment  tools + versions, chip repo found and pinned, BMsemi_Model found
-  2 operators    A2's eFPGA operators through the chip chain (Yosys vs NumPy, chip flow, bitstream, V0 audit, netlist sim)
+  2 operators    A2's eFPGA operators through the chip chain (Yosys vs NumPy, chip flow, bitstream, V0 audit, netlist sim);
+                 a run that does not pass gets A3 + up to 2 mechanical repairs (x2c chain --repair 2)
   3 formal       proofs for all inputs (operators, chip netlist), Verilator lint, bounded engine check
   4 engine       the deployment engine bitstream (x2_engine2_4bit): reused if its source is unchanged, else rebuilt
   5 x2-model     the Python X2 golden == the X2 developer's Verilog model
@@ -106,12 +107,14 @@ def st_environment(ctx):
 
 
 def st_operators(ctx):
-    rc, sec = _run("operators", [PY, "-m", "x2c", "chain", "--op", "all", "--target", "chip", "--runner", "native"], ctx["log"])
+    rc, sec = _run("operators", [PY, "-m", "x2c", "chain", "--op", "all", "--target", "chip", "--runner", "native",
+                                 "--repair", "2"], ctx["log"])
     rep = _json("reports/chip_chain_report.json") or {}
     res = {r["op"]: r for r in rep.get("results", [])}
     v = {op: r.get("verdict") for op, r in res.items()}
     diag = {op: (r.get("diagnosis") or {}).get("rule_based_candidates") for op, r in res.items() if r.get("diagnosis")}
-    facts = {"verdicts": v, "a3_diagnosis": diag, "clock_target_mhz": rep.get("clock_target_mhz"),
+    repaired = {op: (r.get("repair") or {}).get("status") for op, r in res.items() if r.get("repair")}
+    facts = {"verdicts": v, "a3_diagnosis": diag, "repair": repaired, "clock_target_mhz": rep.get("clock_target_mhz"),
              "facts": {op: {"v0_audit": "{set_bits}/{required_bits}".format(**((r.get("facts") or {}).get("bitstream_audit") or
                                                                                    {"set_bits": "?", "required_bits": "?"})),
                             "fmax_mhz": [v.get("fmax_mhz") for v in ((r.get("facts") or {}).get("fmax") or {}).values()],
@@ -119,7 +122,8 @@ def st_operators(ctx):
     ok = rc == 0 and len(v) == 3 and all(x == "PASS" for x in v.values())
     if rc != 0 and not diag:
         return False, facts, f"the chain did not run: {_tail(ctx['log'])}"
-    return ok, facts, " | ".join(f"{op} {x}" for op, x in sorted(v.items())) + (f" | A3: {diag}" if diag else "")
+    return ok, facts, " | ".join(f"{op} {x}" for op, x in sorted(v.items())) + (f" | A3: {diag}" if diag else "") + \
+        (f" | repair: {repaired}" if repaired else "")
 
 
 def st_formal(ctx):

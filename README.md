@@ -145,6 +145,12 @@ uv run x2c agent a1 --tflite path/to/model.tflite     # any .tflite file
 uv run --with ai-edge-litert x2c eval yolo-layer0     # YOLO26n layer 0 on the X2 simulator: exact vs NumPy, vs TFLite
 ```
 
+#### When a chain run fails: A3 + automatic repair
+
+```console
+uv run x2c chain --op all --target chip --runner native --repair 2   # A3 names the cause; a mechanical fix runs (at most 2)
+```
+
 The default model is `qwen/qwen3-coder` (about US$0.06 for a whole run); pick another with `--model`.
 
 One table at the end: each agent's result, time and cost, and the total (`reports/agents/REPORT.md`; every run is also

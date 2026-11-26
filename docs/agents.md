@@ -230,6 +230,25 @@ The tests use four REAL chip-chain failures, recorded by breaking one thing at a
 | sim_signed_multiplier | the repo's unsigned multiplier map | chip_signed_multiplier |
 | sim_outputs_undefined | the repo's IOBUF sim model | chip_netlist_outputs_undefined |
 
+### Automatic repair: `x2c chain --repair N` (`agents/repair.py`)
+The feedback lane, closed where the fix is mechanical. After a run that does not pass, A3 names the cause (the agent
+with `--a3-llm`, default the rule stand-in: free; its answer counts only if the evidence rules support it). Then:
+
+| cause | repair | runs again from |
+|---|---|---|
+| `rtl_not_verified` | A2 writes new Verilog (`regen_rtl`), judged by the same checks | rtl |
+| `ubuntu_died_during_run` | run the stage that was cut short again | that stage |
+| `bitstream_not_loaded` | rebuild and copy the bitstream | flow |
+| `chip_flow_crashed` | run the chip flow again | flow |
+| `chip_sim_not_finished` | run the netlist simulation again | sim |
+| `timing_not_met`, `chip_timing_not_met` | none: the clock target is a design decision | - |
+| every other cause, and `unknown` | none: it prints the known fix for a person | - |
+
+Guards: at most N repairs per operator (0..5; the pipeline uses 2); the same repair for the same cause never runs
+twice (if the cause came back, the repair did not help); a repair never edits a check, the golden model or a test.
+The report keeps every attempt (`results[].repair`: cause, who named it, action, verdict after). With
+`--llm openrouter` the `regen_rtl` repair calls the paid model for A2, the same as `--regen-rtl`.
+
 ## A4: the verification agent on the chip
 
 The verification agent reports the chip work, the same way it reports the benchmark. The LLM chooses tools;
