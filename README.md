@@ -145,6 +145,13 @@ uv run x2c agent a1 --tflite path/to/model.tflite     # any .tflite file
 uv run --with ai-edge-litert x2c eval yolo-layer0     # YOLO26n layer 0 on the X2 simulator: exact vs NumPy, vs TFLite
 ```
 
+#### When a deploy is not exact: A3, then the fix agent
+
+```console
+uv run x2c fix --workload deepgate --demo-bug sign    # free demo: a known bug in a throw-away copy, found and undone
+uv run x2c fix --workload deepgate --llm openrouter   # real model: fixes the X2 path on a branch you review and merge
+```
+
 #### When a chain run fails: A3 + automatic repair
 
 ```console
