@@ -249,6 +249,22 @@ twice (if the cause came back, the repair did not help); a repair never edits a 
 The report keeps every attempt (`results[].repair`: cause, who named it, action, verdict after). With
 `--llm openrouter` the `regen_rtl` repair calls the paid model for A2, the same as `--regen-rtl`.
 
+### A3 in `x2c deploy` (`verification/deploy_debug.py`)
+When a deploy step is not exact (the X2 result differs from `expected.npz`), A3 runs by itself (`--a3-llm`, default
+the rule stand-in: free) and the deploy prints the root cause and its known fix. Nothing is changed or re-run.
+- **Which layer:** every X2 layer is re-run on its GOLDEN input, in order, up to the first wrong output; the first one
+  whose X2 sums are wrong is the one A3 looks at. Requantisation can hide an error (a +7 offset is rounded away in
+  DeepGate's first layers and shows only at fc2): the report then says so.
+- **Where:** X2 sums wrong -> the X2 path (packing, adapter, simulator, mapping); sums right but the INT8 output wrong
+  -> the epilogue (bias, shift, clamp); a host step (add, pool) -> its own output.
+- **Evidence:** `reports/deploy_debug_report.json`, in the format A3's tools read: expected and actual matrices
+  (channels x positions), so the same failure classifier names the pattern.
+- **Checked** with bugs injected into the X2 path of DeepGate: a flipped sign, a constant offset and a scale are each
+  named (`output_sign_inverted`, `constant_offset`, `output_scaled`); one dropped channel is honestly `unknown`
+  (the evidence names the channel).
+These are code bugs, so there is no automatic repair here: the fix agent (next step) proposes the code change on a
+branch, and a person merges it.
+
 ## A4: the verification agent on the chip
 
 The verification agent reports the chip work, the same way it reports the benchmark. The LLM chooses tools;

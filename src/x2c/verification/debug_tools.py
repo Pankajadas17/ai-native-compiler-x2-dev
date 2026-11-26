@@ -4,8 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
-from x2c.verification import tools, workloads
 from x2c.verification.failure_classifier import classify_failure
+from x2c.verification.report_paths import safe_report_path
 from x2c.verification.knowledge_base import CAUSES, rule_based_candidates
 
 MAX_SHOWN = 6
@@ -19,7 +19,7 @@ def set_blind_mode(on=True):
 
 
 def _load(report_path):
-    return json.loads(Path(tools._safe_report_path(report_path)).read_text())
+    return json.loads(Path(safe_report_path(report_path)).read_text())
 
 
 def _failures(rep):
@@ -51,6 +51,7 @@ def reproduce_failure(report_path: str, test_name: str):
     names = {r["test"] for r in _load(report_path)["results"]}
     if test_name not in names:
         return {"error": f"'{test_name}' is not in that report", "available": sorted(names)[:30]}
+    from x2c.verification import tools, workloads           # these run the X2 simulator: imported only when needed
     if test_name in workloads.WORKLOADS:
         r = workloads.run_workload(test_name)
     else:

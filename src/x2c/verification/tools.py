@@ -20,7 +20,7 @@ MODEL_WORKLOAD_REPORT = "reports/model_workload_report.json"
 GENERATED_REPORT = "reports/generated_report.json"
 BENCHMARK_REPORT = "reports/benchmark_report.json"
 _GENERATED = []     # test specs accepted so far (state used by coverage_gaps)
-REPORTS_DIR = Path("reports").resolve()
+from x2c.verification.report_paths import REPORTS_DIR  # noqa: E402  (one definition, shared with A3's tools)
 _BACKEND = {"fn": x2_matmul_report}
 
 
@@ -227,10 +227,8 @@ TOOL_SCHEMAS = [
 
 def _safe_report_path(p):
     """LLM-supplied paths may only point to a .json file inside the reports/ folder."""
-    q = Path(p).resolve()
-    if REPORTS_DIR not in q.parents or q.suffix != ".json":
-        raise ValueError("report_path must be a .json file inside the reports/ folder")
-    return str(Path(p))
+    from x2c.verification.report_paths import safe_report_path
+    return safe_report_path(p)
 
 
 def call_tool(name: str, arguments: dict):
