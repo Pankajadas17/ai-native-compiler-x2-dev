@@ -55,7 +55,24 @@ unary minus); each mutant is loaded **in memory** (the read-only BMsemi files ar
 Classes: invalid (does not load), no output change (left out), and for real bugs: caught by both, by the fixed suite
 only, by the generated tests only, or **missed by both** (shown with the battery case where it differs). The unchanged
 simulator must pass the battery and both suites, or the run stops. At most `--max` mutants (default 150, spread evenly
-over the module) are run; `--module`/`--function` pick another module (one module per run).
+over the module) are run.
+
+Each mutant runs in its own process, one per CPU core at a time (`--jobs`). A mutant still running after `--timeout`
+seconds (default: 4x the healthy run, at least 10 s) is killed and counted as caught, since a hang fails every test; a
+mutant that crashes the test run is counted the same way. Both are listed as "stopped" in the report. Before this, a
+60 s alarm ran inside the same process, and code that catches `Exception` swallowed it, so one hanging mutant could
+stop the whole run.
+
+Which code: `pe.py` is mostly input checks, timing and energy; the arithmetic is in the vendored chip model it imports
+(`bm_models/vendor/neuromorphic_x1/neuromorphic_x2.py`, class `NeuromorphicX2`). `--module compute` mutates that
+module and still calls `pe.simulate` (`--entry`): a fresh in-memory copy of `pe.py` is executed while `sys.modules`
+points at the mutant, so its `from ..vendor... import NeuromorphicX2` picks up the mutated code; `sys.modules` is
+restored afterwards.
+
+First run on BMsemi's `pe.py` (2026-11-25, mock planner): 110 mutants, 84 with no output change (timing, energy,
+unreachable checks), 26 real bugs; fixed suite 26/26, A4's generated tests 24/26, missed by both 0. The 2 caught only by
+the fixed suite reject 1-row weight matrices (K = 1): the baseline A4 plan has no K = 1 test. Most of those 26 are
+broken input checks that crash on valid input, so the arithmetic itself is tested with `--module compute`.
 
 Checked on `tests/toy_pe.py` (a stand-in with the same interface that computes like a crossbar: two 4-bit cells per
 weight, bit-serial inputs): 44 mutants, 41 real bugs, 41 caught by both suites, 3 with no output change (they only
