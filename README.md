@@ -142,6 +142,7 @@ uv run x2c agent a2 --suite bench --llm openrouter    # A2 on an ALU, a multiply
 uv sync --all-extras                                  # once: adds the 'tflite' reader (pure Python, no TensorFlow)
 uv run x2c agent a1 --workload bm_yolo26n_int8        # BMsemi's YOLO26n INT8: whole graph, checked against their spec
 uv run x2c agent a1 --tflite path/to/model.tflite     # any .tflite file
+uv run --with ai-edge-litert x2c eval yolo-layer0     # YOLO26n layer 0 on the X2 simulator: exact vs NumPy, vs TFLite
 ```
 
 The default model is `qwen/qwen3-coder` (about US$0.06 for a whole run); pick another with `--model`.
