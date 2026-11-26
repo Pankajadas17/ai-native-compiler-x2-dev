@@ -5,12 +5,15 @@ One command for the whole chain: NumPy golden -> A2 Verilog -> fabric wrapper ->
     x2c chain --op all                   # every operator that fits the fabric's 28 pins (add8_sat, relu8)
     x2c chain --op add8_sat --plan       # show the stages and the exact commands, run nothing
     x2c chain --op add8_sat --from-stage sim    # redo only sim + check (keeps the bitstream from the last flow)
+    x2c chain --op all --repair 2        # if a run does not pass: A3 names the cause, and a mechanical fix runs (at most 2)
     x2c chain --op all --target chip     # the BM Labs chip (sky130-reram-fpga) instead of the demo fabric:
                                                        # verification/chip_chain.py, jobs in reports/chip_jobs/, builds in chip_build/chain_<op>/
 
 Stages (stop at the first one that does not pass): rtl, prep, env, flow, sim, check. The flow and sim stages run
 reports/fab_jobs/<op>/run_fab_flow.sh and run_fab_sim.sh in Ubuntu through `wsl -d Ubuntu -- bash <script>`.
 Old result files are deleted first, so a failed run cannot be mistaken for an earlier pass.
+--repair N closes the feedback lane (agents/repair.py): A3 (--a3-llm, default the rule stand-in: free) names the cause;
+A2 regenerates the Verilog, or the stage that was cut short runs again; any other cause stops with its known fix.
 With the wsl runner, Windows' free memory is checked before the env and sim stages (the Ubuntu VM stops when Windows runs out of RAM):
 below 1 GB the stage is not started (NOT RUN, with what to close), below 4 GB there is a warning; --ignore-memory turns the check off.
 If a simulation ends without a result, the report says how low Windows' free RAM went while it ran.
@@ -298,6 +301,36 @@ def diagnose(op, r, target="demo"):
     return [f"  likely cause [{cands[0]}]: {c['suspect']}", f"    fix: {c['fix']}", f"    (from the evidence rules, no LLM. Second opinion: {ask})"]
 
 
+def repair(op, r, a, cfg, exec_fn, preflight):
+    """The feedback lane: A3 names the cause, agents/repair.py picks a mechanical fix, the chain runs again."""
+    from x2c.agents import repair as rp
+    from x2c.agents.chain_debug_agent import run_chain_debug_agent
+    from x2c.commands.agent_a3 import make_llm as make_a3_llm
+    chip = a.target == "chip"
+
+    def diagnose_with_a3(res):
+        return run_chain_debug_agent(make_a3_llm(a.a3_llm, a.model if a.a3_llm != "mock" else None), op, res, target=a.target)
+
+    def rerun(plan):
+        c2 = SimpleNamespace(**vars(cfg))
+        c2.regen_rtl, c2.from_stage = cfg.regen_rtl or plan.regen_rtl, plan.from_stage
+        removed = cc.clean_job(op, plan.from_stage) if chip else fc.clean_job(JOBS / op, op, plan.from_stage)
+        if removed:
+            say(f"  cleared old results: {', '.join(removed)}")
+        st = build_steps(op, c2, exec_fn, preflight)
+        if chip:
+            st = cc.build_chip_steps(op, c2, exec_fn, preflight, st["rtl"], say)
+        r2 = fc.run_chain(op, st, plan.from_stage, say)
+        say("\n".join(cc.format_summary(r2) if chip else fc.format_summary(r2)))
+        return r2
+
+    say(f"  A3 + repair (A3: {a.a3_llm}{' = the evidence rules, no model' if a.a3_llm == 'mock' else ''}; at most {a.repair}):")
+    final, rec = rp.repair_loop(r, diagnose_with_a3, rerun, a.repair, say)
+    final["repair"] = rec
+    say(f"  repair result for {op}: {rec['status']} -> {final['verdict']}")
+    return final
+
+
 def positive_mhz(text):
     """--freq-mhz value: a plain positive number (it is passed to a shell script, so nothing else is accepted)."""
     if not re.fullmatch(r"\d+(\.\d+)?", text or "") or float(text) <= 0:
@@ -356,7 +389,16 @@ def main(argv=None, exec_fn=fc.run_command, host_reader=wp.read_host_memory):
     ap.add_argument("--ignore-memory", action="store_true", help="do not check Windows' free memory before the env and sim stages")
     ap.add_argument("--target", choices=["demo", "chip"], default="demo",
                     help="demo: the FABulous demo fabric (28 pins, ~/work/demo). chip: the BM Labs chip, sky130-reram-fpga (36 pins, chip flow)")
+    ap.add_argument("--repair", type=int, default=0, metavar="N",
+                    help="after a run that did not pass: A3 names the cause and a mechanical repair runs, at most N times (0 = off)")
+    ap.add_argument("--a3-llm", choices=["mock", "groq", "openrouter"], default="mock",
+                    help="who answers for A3 during --repair (mock = the evidence rules: free)")
     a = ap.parse_args(argv)
+    if a.repair < 0 or a.repair > 5:
+        sys.exit("--repair must be 0..5")
+    if a.repair and a.a3_llm in KEYS and not os.environ.get(KEYS[a.a3_llm]):
+        from x2c.agents.llm_client import key_missing
+        sys.exit(key_missing(KEYS[a.a3_llm]))
 
     chip = a.target == "chip"
     wrappable, unwrappable = cc.wrappable_ops() if chip else wrappable_ops()
@@ -398,8 +440,10 @@ def main(argv=None, exec_fn=fc.run_command, host_reader=wp.read_host_memory):
         if chip:                                   # same rtl stage (A2 + Yosys vs NumPy); the other five run on the chip
             steps = cc.build_chip_steps(op, cfg, exec_fn, preflight, steps["rtl"], say)
         r = fc.run_chain(op, steps, cfg.from_stage, say)
-        results.append(r)
         say("\n".join(cc.format_summary(r) if chip else fc.format_summary(r)))
+        if a.repair and not r["verdict"].startswith("PASS"):
+            r = repair(op, r, a, cfg, exec_fn, preflight)
+        results.append(r)
         for line in diagnose(op, r, a.target):                  # A3's evidence rules (no LLM): demo or chip causes
             say(line)
     versions = (preflight.get("info") or {}).get("versions", {})
