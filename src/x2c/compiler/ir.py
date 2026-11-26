@@ -8,13 +8,17 @@ Node kinds (op):
   conv2d | depthwise_conv2d | pointwise_conv2d | linear      (matrix ops: candidates for the X2 crossbar)
   shape_preserving                                           (norm / activation / unknown module whose kind the
                                                               artifact does not record; only shape behaviour is checked)
+  other                                                      (an op of the source model with no IR shape rule, e.g. a
+                                                              TFLite CONCATENATION, SLICE, RESIZE, SOFTMAX or a matmul of
+                                                              two activations: attrs["source_op"] names it; its declared
+                                                              shape comes from the model file and is not re-derived)
 """
 import hashlib
 import json
 from dataclasses import dataclass, field
 
 MATRIX_OPS = ("conv2d", "depthwise_conv2d", "pointwise_conv2d", "linear")
-OPS = MATRIX_OPS + ("input", "output", "add", "flatten", "pool", "shape_preserving")
+OPS = MATRIX_OPS + ("input", "output", "add", "flatten", "pool", "shape_preserving", "other")
 
 
 @dataclass(frozen=True)

@@ -197,8 +197,13 @@ def blocks_for_plan(g, targets):
             elif n.op == "shape_preserving" and (n.attrs or {}).get("kind") == "relu":
                 need.append("relu")
             else:
-                why = {"shape_preserving": "norm / activation: kind not recorded in the artifact (ReLU would be 'relu')",
-                       "pool": "no pooling block has been built yet"}.get(n.op, "no measured eFPGA block for this op yet")
+                kind = (n.attrs or {}).get("kind")
+                why = ("SiLU: no eFPGA block yet (only ReLU is built)" if kind == "silu"
+                       else f"{kind} pooling: no eFPGA block yet" if n.op == "pool" and kind
+                       else f"{kind}: no eFPGA block yet" if kind
+                       else f"{(n.attrs or {}).get('source_op')}: no eFPGA block yet" if n.op == "other"
+                       else {"shape_preserving": "norm / activation: kind not recorded in the artifact (ReLU would be 'relu')",
+                             "pool": "no pooling block has been built yet"}.get(n.op, "no measured eFPGA block for this op yet"))
                 uncosted.append({"node": n.name, "op": n.op, "why": why})
     return list(dict.fromkeys(need)), uncosted
 

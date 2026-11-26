@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, asdict
 
 OPS = {"conv2d", "depthwise_conv2d", "pointwise_conv2d", "linear"}
 DATA_SOURCES = {"real_weights", "repo_bundled_vectors", "synthetic_values_real_geometry"}
-KINDS = {"conv_net_geometry", "int8_fc_network", "crossbar_conv"}
+KINDS = {"conv_net_geometry", "int8_fc_network", "crossbar_conv", "tflite_graph"}
 
 
 @dataclass
