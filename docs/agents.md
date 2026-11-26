@@ -123,6 +123,26 @@ The four one-block engine simulations ([x2.md](x2.md)) fit one formula within 1.
    legal and at least as fast as code's; otherwise code's, and the report says why (for example "llm schedule legal but 89.8 % slower").
 5. The final plan's `chip.resident` follows the chosen schedule, and the final plan is re-validated by `validate_partition`.
 
+### The fabric budget and the 36 pins (`chip/fabric_budget.py`)
+The target is frozen: `classic_fabric_reram` from mole99/sky130-reram-fpga (SKY130), at the commit in
+`specifications/chip_profile.json`. Budget: 2160 LUT4+FF cells, 36 I/O, 36 RAM 32x4, 18 MACC 8x8/20, 2 ReRAM 32x32,
+4 global buffers, 1 system reset. `check_profile` proves the numbers parsed from the chip repo are the same.
+
+Every A1 plan carries `plan["efpga"]`, and `validate_partition` recomputes it and rejects a plan over any budget:
+- **blocks:** each X2 layer needs the X2 engine and requant; an add needs `add`, a ReLU `relu`. Their resources are
+  measured per block on real chip builds and summed (an estimate until the combined design is built).
+- **pins by role:** the engine's ports, parsed from its Verilog: clock 1, reset 1, control 7, select 6, data in 12,
+  data out 8 = 35 of 36. The 28 `all[...]` entries in `constraints.pcf` are example assignments, not the capacity.
+  Operators on the engine's result path are assumed to add no pins; operators without the engine keep their own
+  measured pins, so they add up (ReLU 17 + add 25 = 42: does not fit).
+- **how data crosses the pins:** commands are **serialized** (22 bits in 2 beats over the 12-bit `cmd_data`); results
+  are **multiplexed** (`acc_sel` + `byte_sel` pick one of 64 byte positions on the 8-bit `acc_byte`). The widths are
+  checked against the engine's ports, so a changed engine is noticed.
+- **not costed:** eFPGA nodes no measured block implements (pooling, a norm/activation whose kind the artifact does
+  not record) are listed in `uncosted_nodes`, never guessed.
+
+Matrix ops still go only to X2: no eFPGA design for them on the MACC blocks has been built and measured yet.
+
 ### Results (graphs built with `compiler.ir`)
 
 | graph | baseline (resident + one streaming block) | chosen | latency cut |
