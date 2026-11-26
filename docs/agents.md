@@ -166,6 +166,17 @@ Programming is an upper bound (every cell once) and transfers between X2 and the
 image cross between them if activations are INT8), so the real time depends on the ReRAM programming time and the host
 link, both still open questions.
 
+**Layer 0 on the X2 (`x2c eval yolo-layer0`, `verification/tflite_conv.py`).** The input of YOLO26n is pixel / 255, so
+the pixel byte is the quantised activation (scale 1/255, zero point 0) and layer 0 is an exact INT8 x INT8 layer:
+`acc = sum(pixel * w)`, `out = acc * w_scale / 255 + bias`. With BMsemi's bus image (bus_R/G/B_channel_640x640.txt)
+and the real weights (16 x 3x3x3), the X2 simulator computes a sample of the 320 x 320 outputs (all 16 channels) with
+signed inputs (pixel - 128, corrected with 128 x the column sums, as BMsemi's README does). Checks:
+- X2 vs an independent NumPy integer conv: must be equal (0 different values);
+- the float layer vs TFLite's own interpreter (`--with ai-edge-litert`): max difference about 1e-5;
+- BMsemi's `layer0_weights.txt` (the INT8 weights) and `bias.txt` (int32 = round(bias x 255 / w_scale));
+- BMsemi's saved `yolo26n_layer0_output.txt` is reported, not required to match: at the first output it says
+  1.468755 where TFLite gives 16.602795 (their crossbar simulation, probably with ADC effects).
+
 ### Results (graphs built with `compiler.ir`)
 
 | graph | baseline (resident + one streaming block) | chosen | latency cut |
