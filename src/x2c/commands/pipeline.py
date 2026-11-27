@@ -16,7 +16,10 @@ Stages (all must pass for PASS; a failing stage does not stop the rest, the repo
   6 engine-sim   the two-block engine in simulation, exact, cycles vs the A1 cost model
   7 deploy       A1 plan + schedule, INT8 network, every tensor exact: MobileNetV2 + MNIST on the engine RTL, DeepGate
   8 replay       each bundle re-run from its files alone
-  9 status       A4's chip status (missing X2 facts included)
+  9 package      the chip program: the exact host bytes per X2 layer (x2c package), checked in Python; MNIST and
+                 MobileNetV2 (2 positions per layer) also replayed on the engine RTL (DeepGate: Python only, its layers
+                 take minutes each in Icarus)
+ 10 status       A4's chip status (missing X2 facts included)
  (tests)         optional: the full test suite
 On a failure the stage line names the log, and A3's rule diagnosis is shown where the stage produces one.
 Saved: reports/pipeline/REPORT.md (read this) + report.json; each stage keeps its own detailed files.
@@ -210,6 +213,32 @@ def st_replay(ctx):
     return rc == 0 and all(facts.values()), facts, " | ".join(f"{wl} {word[v]}" for wl, v in facts.items())
 
 
+PACKAGE_ARGS = {"mnist": ["--sim"], "mobilenetv2": ["--positions", "2", "--sim"], "deepgate": []}
+
+
+def st_package(ctx):
+    facts, ok = {}, True
+    for wl in WORKLOADS:
+        log = ctx["log"].with_name(f"package_{wl}.log")
+        extra = PUBLIC_DEPLOY[wl] if ctx.get("public") else []
+        rc, sec = _run(f"package {wl}", [PY, "-m", "x2c", "package", "--workload", wl, *PACKAGE_ARGS[wl], *extra], log)
+        m = _json(f"deploy/{wl}/chip_program/manifest.json") or {}
+        layers = m.get("layers", [])
+        rtl = [l for l in layers if (l.get("rtl") or {}).get("reads_match") is not None]
+        facts[wl] = {"ok": m.get("ok"), "layers": len(layers),
+                     "bytes": sum((l.get("counts") or {}).get("bytes", 0) for l in layers),
+                     "python_exact": sum(1 for l in layers if (l.get("python") or {}).get("reads_match_model")
+                                         and (l.get("python") or {}).get("rebuild_equals_numpy")),
+                     "rtl_exact": f"{sum(1 for l in rtl if l['rtl']['reads_match'])}/{len(rtl)}" if rtl else None,
+                     "engine_bitstream": (m.get("engine") or {}).get("bitstream"), "seconds": sec}
+        ok &= rc == 0 and m.get("ok") is True
+        if rc != 0:
+            facts[wl]["error"] = ([l for l in log.read_text().splitlines() if l.strip()] or ["?"])[-1][:160]
+    return ok, facts, " | ".join(
+        f"{wl} {'VERIFIED' if f['ok'] else 'FAILED'} ({f['layers']} layers, {f['bytes']} bytes"
+        + (f", RTL {f['rtl_exact']} exact" if f.get("rtl_exact") else ", Python check") + ")" for wl, f in facts.items())
+
+
 def st_status(ctx):
     from x2c.verification.chip_tools import chip_status
     s = chip_status()
@@ -238,6 +267,7 @@ STAGES = [
     ("engine-sim", "Two-block engine in simulation", "Icarus + A1 cost model", st_engine_sim),
     ("deploy", "Model deployment (3 models)", "A1 + compiler + X2 path + engine RTL", st_deploy),
     ("replay", "Bundles replayed from their files", "x2c replay", st_replay),
+    ("package", "Chip program: host bytes per X2 layer", "x2c package + engine RTL replay", st_package),
     ("status", "Chip status and read-only check", "A4 tools", st_status),
     ("tests", "Full test suite", "pytest", st_tests),
 ]
@@ -256,8 +286,9 @@ STAGE_FILES = {      # stage -> the files it saves its results in (globs, relati
     "deploy": [f"deploy/{wl}/{f}" for wl in WORKLOADS for f in ("report.json", "plan.json", "host_program.json", "x2_program.npz",
                                                                "expected.npz")] + ["deploy/mobilenetv2/engine/x2_engine2_4bit.bit"],
     "replay": [f"deploy/{wl}/replay_report.json" for wl in WORKLOADS],
+    "package": [f"deploy/{wl}/chip_program/{f}" for wl in WORKLOADS for f in ("manifest.json", "check.npz")],
     "status": ["reports/pipeline/chip_status.json"],
-    "tests": ["reports/pipeline/10_tests.log"],
+    "tests": ["reports/pipeline/11_tests.log"],
 }
 
 
