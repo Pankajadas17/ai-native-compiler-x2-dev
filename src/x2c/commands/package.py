@@ -11,6 +11,8 @@ Writes deploy/<workload>/chip_program/:
                        file, size, tiles and their X2 block, command counts, estimated cycles, check results
   <n>_<layer>.bin      the layer's program: 32-bit little-endian ops (compiler/chip_program.py), END last
   check.npz            per layer: the input patches used, every READ's expected int32, where each read goes in the output
+  cells.npz            per layer and tile: the 1-bit cells and the placement. They do not depend on the input: with
+                       host_program.json they are all `x2c run` needs to make the bytes for ANY input
 Per layer, for the deploy's test input (the golden model's tensors): the bytes are run on a Python model of the engine
 and two X2 blocks; every READ must equal the packer's model, and the host's rebuild must equal NumPy exactly. With --sim
 the same bytes run on hardware/designs/x2_engine2.v + the chip repo's behavioral X2 (layers up to --max-sim-ops ops).
@@ -113,7 +115,7 @@ def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, s
     for old in out.glob("*.bin"):
         old.unlink()
     replay = Replay(out / "sim", cfg) if sim and (out / "sim").mkdir(exist_ok=True) is None else None
-    arrays, layers = {}, []
+    arrays, cells, layers = {}, {}, []
     for i, (L, P) in enumerate(layer_inputs(net, x, gold)):
         X = P if positions is None else P[:positions]
         attrs = {k: L.attrs[k] for k in ("K", "C", "R", "S", "groups")}
@@ -135,8 +137,11 @@ def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, s
         got = cp.execute(cp.from_bytes((out / fname).read_bytes()), hw1, cfg)            # the bytes as written
         exp = cp.expected(pkg, X, prog)
         y_ok = bool(np.array_equal(cp.rebuild(pkg, X, prog, got), xp.reference(L.W, X, L.attrs)))
-        row.update(file=fname, tiles=pkg.tiles, tile_blocks=prog.tile_blocks, counts=prog.counts,
-                   required_tdc_time_out=pkg.required_tdc_time_out,
+        for ti, c in enumerate(pkg.cells):
+            cells[f"{L.name}__tile{ti}__cells"] = np.asarray(c, dtype=np.uint8)
+        cells[f"{L.name}__placement"] = np.asarray(json.dumps(pkg.placement))
+        row.update(file=fname, tiles=pkg.tiles, tile_blocks=prog.tile_blocks, counts=prog.counts, attrs=attrs,
+                   input_split_bits=pkg.input_split_bits, required_tdc_time_out=pkg.required_tdc_time_out,
                    python={"reads_match_model": got == exp, "rebuild_equals_numpy": y_ok})
         rmap = cp.read_map(pkg, prog)
         arrays[f"{L.name}__patches"] = X.astype(np.uint8)
@@ -157,6 +162,7 @@ def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, s
             + (f"  rtl {'exact' if r.get('reads_match') else 'WRONG'} {r.get('cycles')} cycles (est. {r.get('estimated_cycles')})"
                if "reads_match" in r else f"  rtl {r['skipped']}" if r else ""))
     np.savez_compressed(out / "check.npz", **arrays)
+    np.savez_compressed(out / "cells.npz", **cells)
     bit = ROOT / "chip_build" / cp.ENGINE_DESIGN / f"{cp.ENGINE_DESIGN}.bit"
     manifest = {
         "model": net.name, "input": "the deploy's test input (expected.npz of x2c deploy)",
@@ -165,6 +171,7 @@ def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, s
                    "bitstream": str(bit.relative_to(ROOT)) if bit.is_file() else None,
                    "build": None if bit.is_file() else "Ubuntu: x2c build --example x2_engine2",
                    "x2_config": {n.lower(): v for n, v in zip(X2_PARAMS, cfg.as_list())}},
+        "hw": {"x2": {k: hw1["x2"][k] for k in ("rows", "cols", "cell_bits", "input_bits")}, "weights": hw1["weights"]},
         "op_format": {"word": "32-bit little-endian", "bits_31_28": cp.OP_NAMES,
                       "CMD": "bit 27 block, bit 26 input slice, bits 21..0 X2 command word",
                       "CLEAR": "bit 27 bank", "READ": "bit 27 bank, bits 26..24 accumulator",

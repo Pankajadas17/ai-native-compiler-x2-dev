@@ -19,7 +19,9 @@ Stages (all must pass for PASS; a failing stage does not stop the rest, the repo
   9 package      the chip program: the exact host bytes per X2 layer (x2c package), checked in Python; MNIST and
                  MobileNetV2 (2 positions per layer) also replayed on the engine RTL (DeepGate: Python only, its layers
                  take minutes each in Icarus)
- 10 status       A4's chip status (missing X2 facts included)
+ 10 run          each deployed model on a NEW random input: bytes made for that input at run time (x2c run), checked
+                 against the independent 4-bit replay; MNIST on the engine RTL, the others on the Python engine model
+ 11 status       A4's chip status (missing X2 facts included)
  (tests)         optional: the full test suite
 On a failure the stage line names the log, and A3's rule diagnosis is shown where the stage produces one.
 Saved: reports/pipeline/REPORT.md (read this) + report.json; each stage keeps its own detailed files.
@@ -239,6 +241,26 @@ def st_package(ctx):
         + (f", RTL {f['rtl_exact']} exact" if f.get("rtl_exact") else ", Python check") + ")" for wl, f in facts.items())
 
 
+RUN_ENGINE = {"mnist": "rtl", "mobilenetv2": "python", "deepgate": "python"}
+
+
+def st_run(ctx):
+    facts, ok = {}, True
+    for wl in WORKLOADS:
+        log = ctx["log"].with_name(f"run_{wl}.log")
+        rc, sec = _run(f"run {wl}", [PY, "-m", "x2c", "run", f"deploy/{wl}", "--random", "1", "--engine", RUN_ENGINE[wl]], log)
+        r = _json(f"deploy/{wl}/run/run_report.json") or {}
+        steps = r.get("steps", [])
+        facts[wl] = {"ok": r.get("ok"), "engine": r.get("engine"), "input": r.get("input"),
+                     "steps_exact": f"{sum(1 for x in steps if x.get('exact'))}/{len(steps)}",
+                     "bytes": (r.get("totals") or {}).get("bytes"), "seconds": sec}
+        ok &= rc == 0 and r.get("ok") is True
+        if rc != 0:
+            facts[wl]["error"] = ([l for l in log.read_text().splitlines() if l.strip()] or ["?"])[-1][:160]
+    return ok, facts, "new random input | " + " | ".join(
+        f"{wl} {'EXACT' if f['ok'] else 'FAILED'} ({f['steps_exact']} steps, {f['engine']} engine)" for wl, f in facts.items())
+
+
 def st_status(ctx):
     from x2c.verification.chip_tools import chip_status
     s = chip_status()
@@ -268,6 +290,7 @@ STAGES = [
     ("deploy", "Model deployment (3 models)", "A1 + compiler + X2 path + engine RTL", st_deploy),
     ("replay", "Bundles replayed from their files", "x2c replay", st_replay),
     ("package", "Chip program: host bytes per X2 layer", "x2c package + engine RTL replay", st_package),
+    ("run", "Deployed models on a new input", "x2c run (host runner)", st_run),
     ("status", "Chip status and read-only check", "A4 tools", st_status),
     ("tests", "Full test suite", "pytest", st_tests),
 ]
@@ -286,9 +309,10 @@ STAGE_FILES = {      # stage -> the files it saves its results in (globs, relati
     "deploy": [f"deploy/{wl}/{f}" for wl in WORKLOADS for f in ("report.json", "plan.json", "host_program.json", "x2_program.npz",
                                                                "expected.npz")] + ["deploy/mobilenetv2/engine/x2_engine2_4bit.bit"],
     "replay": [f"deploy/{wl}/replay_report.json" for wl in WORKLOADS],
-    "package": [f"deploy/{wl}/chip_program/{f}" for wl in WORKLOADS for f in ("manifest.json", "check.npz")],
+    "package": [f"deploy/{wl}/chip_program/{f}" for wl in WORKLOADS for f in ("manifest.json", "check.npz", "cells.npz")],
+    "run": [f"deploy/{wl}/run/{f}" for wl in WORKLOADS for f in ("run_report.json", "output.npy")],
     "status": ["reports/pipeline/chip_status.json"],
-    "tests": ["reports/pipeline/11_tests.log"],
+    "tests": ["reports/pipeline/12_tests.log"],
 }
 
 

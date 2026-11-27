@@ -70,7 +70,8 @@ def _layer(step, notes):
     return L
 
 
-def replay(folder):
+def replay(folder, x=None):
+    """x: another input instead of the bundle's test input (then nothing is compared: see `tensors`)."""
     folder = Path(folder)
     prog = json.loads((folder / "host_program.json").read_text(encoding="utf-8"))
     arrays = np.load(folder / "x2_program.npz")
@@ -80,7 +81,7 @@ def replay(folder):
     if old:
         raise ValueError(f"bundle written by an older x2c deploy (no replay data for {old[0]}); deploy it again: "
                          f"x2c deploy --workload <model>")
-    t = {"input": np.asarray(expected["input"], dtype=np.int64)}
+    t = {"input": np.asarray(expected["input"] if x is None else x, dtype=np.int64)}
     rows, notes, stats = [], [], {"program_commands": 0, "compute_beats": 0}
     for step in prog["steps"]:
         if step["step"] == "x2_layer":
@@ -99,13 +100,13 @@ def replay(folder):
         else:
             t[step["writes"]] = N._host_step((step["step"], step["writes"], *step["reads"]), t)
             name, kind = step["writes"], step["step"]
-        exact = name in expected.files and np.array_equal(t[name], expected[name])
+        exact = x is None and name in expected.files and np.array_equal(t[name], expected[name])
         rows.append({"step": name, "kind": kind, "exact": bool(exact)})
     bad = next((r["step"] for r in rows if not r["exact"]), None)
     return {"bundle": folder.as_posix(), "model": prog.get("model"), "exact": bad is None, "steps": len(rows),
             "first_mismatch": bad, "rows": rows, "x2_stats": stats, "notes": notes,
             "uses": "bundle files only (host_program.json, x2_program.npz, expected.npz) + the 4-bit Python X2 model",
-            "output": prog.get("output")}
+            "output": prog.get("output"), "tensors": t}
 
 
 def main(argv=None):
@@ -121,6 +122,7 @@ def main(argv=None):
             print(f"CANNOT REPLAY {f}: {type(e).__name__}: {e}")
             rc = 1
             continue
+        r.pop("tensors")
         (Path(f) / "replay_report.json").write_text(json.dumps(r, indent=1), encoding="utf-8")
         print(f"REPLAY {r['bundle']} ({r['model']}): {sum(x['exact'] for x in r['rows'])}/{r['steps']} steps exact, "
               f"{r['x2_stats']['program_commands']} cell writes, {r['x2_stats']['compute_beats']} compute beats")

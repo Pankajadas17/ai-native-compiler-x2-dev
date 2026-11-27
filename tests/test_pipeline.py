@@ -8,7 +8,7 @@ import x2c.commands.pipeline as P
 
 def test_stage_order_is_the_pipeline_order():
     assert [k for k, *_ in P.STAGES] == ["environment", "operators", "formal", "engine", "x2-model", "engine-sim",
-                                          "deploy", "replay", "package", "status", "tests"]
+                                          "deploy", "replay", "package", "run", "status", "tests"]
 
 
 def _fake(monkeypatch, tmp_path, results):
@@ -24,17 +24,17 @@ def test_all_pass_gives_one_report(monkeypatch, tmp_path):
     _fake(monkeypatch, tmp_path, {})
     assert P.main([]) == 0
     ev = json.loads((tmp_path / "report.json").read_text())
-    assert ev["verdict"] == "PASS" and ev["stages_passed"] == "10/10" and ev["not_proven"]
+    assert ev["verdict"] == "PASS" and ev["stages_passed"] == "11/11" and ev["not_proven"]
     md = (tmp_path / "REPORT.md").read_text()
-    assert md.startswith("# Pipeline report: PASS (10/10 stages)") and "What this does NOT prove" in md
+    assert md.startswith("# Pipeline report: PASS (11/11 stages)") and "What this does NOT prove" in md
 
 
 def test_a_failing_stage_fails_the_pipeline_but_the_rest_still_runs(monkeypatch, tmp_path):
     _fake(monkeypatch, tmp_path, {"formal": False})
     assert P.main([]) == 1
     ev = json.loads((tmp_path / "report.json").read_text())
-    assert ev["verdict"] == "FAIL" and ev["stages_passed"] == "9/10"
-    assert [s["status"] for s in ev["stages"]][:10] == ["ran"] * 10
+    assert ev["verdict"] == "FAIL" and ev["stages_passed"] == "10/11"
+    assert [s["status"] for s in ev["stages"]][:11] == ["ran"] * 11
 
 
 def test_partial_runs_are_labelled(monkeypatch, tmp_path):
@@ -55,7 +55,7 @@ def test_a_failed_environment_stops_the_run(monkeypatch, tmp_path):
     assert P.main([]) == 1
     ev = json.loads((tmp_path / "report.json").read_text())
     assert ev["verdict"] == "FAIL" and ev["stages"][0]["status"] == "ran"
-    assert all(s["status"].startswith("not run") for s in ev["stages"][1:10])
+    assert all(s["status"].startswith("not run") for s in ev["stages"][1:11])
 
 
 def test_public_deploy_uses_only_public_graphs():
@@ -76,3 +76,12 @@ def test_the_package_stage_reads_each_manifest(monkeypatch, tmp_path):
     assert facts["mnist"]["rtl_exact"] == "1/1" and "VERIFIED" in summary
     man["ok"] = False
     assert P.st_package({"log": tmp_path / "09_package.log"})[0] is False
+
+
+def test_the_run_stage_uses_a_new_input(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(P, "_run", lambda name, cmd, log: (calls.append(cmd), log.write_text("ok\n"), (0, 0.1))[-1])
+    monkeypatch.setattr(P, "_json", lambda p: {"ok": True, "engine": "python", "steps": [{"exact": True}], "totals": {"bytes": 4}})
+    ok, facts, summary = P.st_run({"log": tmp_path / "10_run.log"})
+    assert ok and len(calls) == 3 and all("--random" in c for c in calls) and "new random input" in summary
+    assert [c[c.index("--engine") + 1] for c in calls] == [P.RUN_ENGINE[wl] for wl in P.WORKLOADS]

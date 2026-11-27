@@ -92,6 +92,27 @@ byte program yet. The engine is `x2_engine2` (1-bit). The compute beats carry th
 bundle's test input; the programming ops do not depend on the input. Host steps (epilogue, adds, pool) are not bytes:
 they are `host_program.json`.
 
+### Running a deployed model on any input: `x2c run` (the host runner)
+
+A `.bin` of `x2c package` holds one test input. `x2c run` is the host's side for **any** input: per X2 layer it cuts the
+input into patches, **makes the bytes for this input at run time**, sends them to an engine backend, reads the results
+back, adds the row folds and finishes the layer (offset correction, the stored epilogue); host steps (adds, pool) run on
+the host. It reads files only: `host_program.json` (x2c deploy) and `chip_program/cells.npz` + `manifest.json` (x2c
+package: the 1-bit cells of every tile, which do not depend on the input). The weight sums for the offset correction are
+**measured on the engine** with an all-ones input, so the host never needs the weights.
+
+```console
+uv run x2c run deploy/mnist                      # the test input: every tensor vs expected.npz
+uv run x2c run deploy/mobilenetv2 --random 5     # a new input: every tensor vs the 4-bit replay of the bundle
+uv run x2c run deploy/mnist --input x.npy --engine rtl   # Ubuntu: the engine RTL + the chip repo's X2 in Icarus
+```
+
+Engine backends: `python` (the bytes on a Python model of the engine and two X2 blocks) and `rtl`. A real chip board
+is a third backend with the same `run(tag, ops) -> reads` method, once the team says what drives the pins.
+A new input is checked against a second, independent route: the 4-bit Python replay of the same bundle (other cells,
+other packing, other executor). Results (public stand-in graphs, random input, seed 5): MNIST, MobileNetV2 and DeepGate
+all exact on the Python engine; MNIST (7 s) and MobileNetV2 (27 s) exact on the engine RTL. Writes `<bundle>/run/`.
+
 ### Still assumed or missing (reported in every `report.json`)
 
 - `cell_compute_4bit`: the 4-bit cell rule sum(pwm·level) is ASSUMED. The chip's X2 model is 1-bit only. Fill it in via `specifications/x2_overrides.json`.

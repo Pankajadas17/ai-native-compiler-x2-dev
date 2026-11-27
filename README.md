@@ -71,11 +71,11 @@ uv run x2c pipeline
 ```
 
 ```text
-[4/10] Deployment engine bitstream ... PASS
+[4/11] Deployment engine bitstream ... PASS
       1792/2160 cells, 35/36 pins, both X2, V0 audit 47236/47236, 14.45 MHz >= 14
         saved here: chip_build/x2_engine2_4bit/x2_engine2_4bit.bit
         ...
-PIPELINE PASS: 10/10 stages in about 7 min
+PIPELINE PASS: 11/11 stages in about 8 min
 summary saved here: reports/pipeline/REPORT.md
 ```
 
@@ -122,6 +122,13 @@ The bytes a host sends to the chip (1-bit cells), checked in Python and, with `-
 
 ```console
 uv run x2c package --workload mnist --sim        # deploy/mnist/chip_program/: manifest.json + one .bin per layer
+```
+
+Run a deployed model on any input: the bytes are made for that input at run time and sent to the engine:
+
+```console
+uv run x2c run deploy/mnist --random 5                # a new input; checked against the independent 4-bit replay
+uv run x2c run deploy/mnist --input image.npy --engine rtl   # your own input, on the engine RTL (Ubuntu)
 ```
 
 #### Simulate the X2 path
@@ -180,7 +187,7 @@ uv run pytest -q
 
 | | |
 |---|---|
-| Pipeline | 10/10 stages (the chip program added 2026-11-27); before that 9/9 in about 5 minutes |
+| Pipeline | 11/11 stages (the chip program and the host runner added 2026-11-27); before that 9/9 in about 5 minutes |
 | Formal | 21/21. The proof finds a signed-multiply bug in the chip's stock `MACC_8x8_20` multiplier map (acc = −2³¹ gives +127, not −128); a corrected map in `src/x2c/chip/techmap/` is used without editing the chip repo. The latest upstream fabulous-tiles still has the original map |
 | Engine | 1792/2160 cells, 35/36 pins, 14.45 MHz; two X2 blocks give 43–54 % lower latency than one; cycle model within 0.04 % |
 | Deployment | MobileNetV2: 17/17 layers exact on the engine RTL, 4.30 M cycles (model error 0.004 %) |
