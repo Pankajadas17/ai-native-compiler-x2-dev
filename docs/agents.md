@@ -194,6 +194,23 @@ signed inputs (pixel - 128, corrected with 128 x the column sums, as BMsemi's RE
 - BMsemi's saved `yolo26n_layer0_output.txt` is reported, not required to match: at the first output it says
   1.468755 where TFLite gives 16.602795 (their crossbar simulation, probably with ADC effects).
 
+**Every conv of the FULLY INT8 model on the X2 (`x2c eval yolo-int8`, `verification/tflite_int8.py`).** BMsemi's
+`Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite` has INT8 weights AND activations (411 of 443 activation tensors
+INT8 with a scale; input INT8, scale 1/255, zero point -128; output (1, 300, 6): the 300 final boxes, box selection
+inside the graph). Its 96 CONV_2D and 6 DEPTHWISE_CONV_2D layers (two CONV_2D are grouped, 128 groups) are checked on
+the TFLite interpreter's own input tensor of each layer:
+- **the integer formula vs TFLite:** `acc = sum((x - zp_in) * w) + bias`, then TFLite's `MultiplyByQuantizedMultiplier`
+  (double rounding) per channel, `+ zp_out`, clamp: **102/102 layers, all 17,505,600 INT8 outputs equal** (random input);
+- **the X2 path with 4-bit cells** (inputs `u = x + 128`, `acc = sum(u * w) - (128 + zp_in) * sum(w) + bias`):
+  102/102 layers exact at the sampled positions;
+- **the 1-bit chip bytes** (x2c package's format) on the engine model: 102/102 exact; `--rtl 4` also replays 4 layers'
+  bytes on the engine RTL with the chip repo's X2, all exact (including op 1, the first conv: 8 tiles, 352,697 cycles).
+The target is TFLite's **reference** kernels. Its optimized and XNNPACK kernels round some outputs differently by 1
+(97 and 9 of the 102 layers have at least one such value), so TFLite's own backends disagree with each other there.
+Still to do for the whole model on the chip: the host ops in INT8 (LOGISTIC, MUL, ADD, CONCATENATION with rescaling,
+RESIZE, MAX_POOL, the attention's BATCH_MATMUL and SOFTMAX, the box selection) chained, so `x2c deploy` / `x2c run` take
+the model end to end.
+
 ### Results (graphs built with `compiler.ir`)
 
 | graph | baseline (resident + one streaming block) | chosen | latency cut |

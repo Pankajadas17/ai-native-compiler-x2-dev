@@ -64,6 +64,7 @@ GROUPS = {
         "eval agents": ("commands.eval_agents", ANY, "A1-A4 in one go: one table with every result and the total cost"),
         "eval a4-mutants": ("commands.eval_a4_mutants", ANY, "A4 tests vs auto-generated bugs in the X2 simulator code (free with mock)"),
         "eval yolo-layer0": ("commands.eval_yolo_layer0", ANY, "YOLO26n layer 0 on the X2 simulator vs NumPy and TFLite (real weights, bus image)"),
+        "eval yolo-int8": ("commands.eval_yolo_int8", ANY, "YOLO26n fully INT8: all 102 convs on the X2 path, bit-exact vs TFLite (--rtl N: engine RTL)"),
         "eval mutation": ("commands.eval_mutation", ANY, "auto-generated bugs vs the RTL checker's tests (free; SAT labels survivors)"),
     },
     "Check the setup": {
