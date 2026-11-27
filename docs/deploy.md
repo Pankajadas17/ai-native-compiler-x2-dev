@@ -53,6 +53,45 @@ How a model reaches the X2: the X2 takes only uint8 inputs. A signed tensor goes
 With BMsemi_Model, the DeepGate check also requires our golden chain to equal the repo's own `fwd` chain, and MNIST requires
 it to equal the repo's `edge_filter` map.
 
+### The chip program: `x2c package` (`compiler/chip_program.py`)
+
+The bundle says *what* to compute; the chip program is the **exact bytes a host sends** to the engine's pins. Per X2
+layer, one file of 32-bit little-endian ops:
+
+| op (bits 31..28) | fields | what the host does on the pins |
+|---|---|---|
+| 1 `CMD` | bit 27 block, bit 26 input slice, bits 21..0 the X2 command word | wait `cmd_ready[block]`; two strobed beats: `cmd_data = word[11:0]`, then `{block, slice, word[21:12]}` with `cmd_hi = 1` |
+| 2 `CLEAR` | bit 27 bank | wait `idle[bank]` for 8 clocks; `acc_sel = {bank, 000}`, `acc_clear` for one clock |
+| 3 `READ` | bit 27 bank, bits 26..24 accumulator | wait `idle[bank]` for 8 clocks; `acc_sel = {bank, acc}`; 4 bytes with `byte_sel = 0..3` = the int32 |
+| 15 `END` | | stop |
+
+The X2 command word is the engine's: bits 1..0 mode, 6..2 row, 11..7 column, 19..12 pwm, 20 last, 21 all columns.
+Tiles alternate over the two X2 blocks; the two blocks' ops are merged into one stream so one block is programmed while
+the other computes (each block keeps its own order, so any merge gives the same results; only the time differs).
+
+```console
+uv run x2c package --workload mnist                 # bytes + Python check of the bytes
+uv run x2c package --workload deepgate --sim        # Ubuntu: also replay the bytes on the engine RTL
+```
+
+`deploy/<model>/chip_program/` holds `manifest.json` (format, pin protocol, engine and its X2 settings, per layer: file,
+tiles and their block, counts, estimated cycles, checks), one `.bin` per layer, and `check.npz` (input patches, expected
+reads, where each read goes in the output). Each layer is checked three ways: the bytes as written run on a Python model
+of the engine and two X2 blocks; every read equals the packer's own model; the host's rebuild equals NumPy. `--sim`
+replays the same bytes on `hardware/designs/x2_engine2.v` with the chip repo's behavioral X2
+(`hardware/sim/x2_engine2_replay_tb.v`), with the X2 settings the bitstream holds (the Verilog defaults).
+
+| workload | X2 layers | bytes | Python check | engine RTL replay |
+|---|---|---|---|---|
+| MNIST edge filter (stand-in data, all 784 positions) | 1 | 87,904 | exact | exact, 516,551 cycles (estimate 493,691) |
+| MobileNetV2 (real graph, seeded weights, first 2 positions per layer: `--positions 2`) | 17 | 105,492 | all exact | 17/17 exact, every layer within 1.6 % of the estimate |
+| DeepGate (stand-in data) | 10 | 6,108,228 | all exact | 8/8 exact (about 16 M cycles each, estimate within 1.4 %); the 2 layers of 1280 tiles are over `--max-sim-ops` |
+
+Limits: **1-bit cells only.** Writing a 4-bit level is not a chip command (`x2_pack.WRITE_LEVEL`), so the 4-bit plan has no
+byte program yet. The engine is `x2_engine2` (1-bit). The compute beats carry the layer's input, so a `.bin` is for the
+bundle's test input; the programming ops do not depend on the input. Host steps (epilogue, adds, pool) are not bytes:
+they are `host_program.json`.
+
 ### Still assumed or missing (reported in every `report.json`)
 
 - `cell_compute_4bit`: the 4-bit cell rule sum(pwm·level) is ASSUMED. The chip's X2 model is 1-bit only. Fill it in via `specifications/x2_overrides.json`.

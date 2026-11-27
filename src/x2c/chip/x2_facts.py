@@ -29,8 +29,9 @@ FACTS = {
         "replace_when": "the team confirms the silicon cell precision"},
     "clock_mhz": {
         "value": 14.0, "status": "decision", "unit": "MHz",
-        "source": ("highest clock every chip design meets, with margin: min nextpnr Fmax = 14.45 MHz (x2_engine2_4bit, "
-                   "2026-11-16); others: x2_engine2 16.67, x2_engine 17.51, relu8 151.5, add8_sat 42.2. requant_i32_i8 "
+        "source": ("highest clock every chip design meets: min nextpnr Fmax = 14.2 MHz (x2_engine2_ops, the engine + "
+                   "requant + ReLU + add, 2026-11-27, read and requant registered); x2_engine2_4bit 14.45 (2026-11-16), "
+                   "x2_engine2 16.67, x2_engine 17.51, relu8 151.5, add8_sat 42.2. requant_i32_i8 "
                    "has no register-to-register path through its multiplier, so nextpnr gives it no Fmax"),
         "used_by": ["verification/chip_chain.judge (timing check)", "compiler/x2_schedule (latency in microseconds)"],
         "replace_when": "a new design is slower, or the team fixes the system clock"},

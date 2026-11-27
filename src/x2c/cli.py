@@ -30,6 +30,7 @@ GROUPS = {
     "Deploy a model": {
         "deploy": ("commands.deploy", ANY, "model -> verified bundle (--workload mobilenetv2|deepgate|mnist; --sim on Linux)"),
         "replay": ("commands.replay", ANY, "re-run a bundle from its files alone (e.g. x2c replay deploy/mnist)"),
+        "package": ("commands.package", ANY, "the chip program: exact bytes per X2 layer for the host (--sim: replay on the engine RTL)"),
         "fix": ("commands.fix", ANY, "fix agent: a deploy that is not exact -> X2-path fix on a branch you merge (--demo-bug: free demo)"),
     },
     "Build and prove the chip design": {

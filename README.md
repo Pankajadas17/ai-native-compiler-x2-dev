@@ -118,6 +118,12 @@ uv run x2c replay deploy/mobilenetv2
 The bundle in `deploy/<model>/` holds `plan.json`, `host_program.json`, `x2_program.npz` (cell levels per tile),
 `expected.npz` and `report.json`. `--weights file.npz` loads real INT8 weights.
 
+The bytes a host sends to the chip (1-bit cells), checked in Python and, with `--sim`, replayed on the engine RTL:
+
+```console
+uv run x2c package --workload mnist --sim        # deploy/mnist/chip_program/: manifest.json + one .bin per layer
+```
+
 #### Simulate the X2 path
 
 ```console
