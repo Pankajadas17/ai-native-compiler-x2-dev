@@ -9,7 +9,9 @@ What you get (plain dataclasses, so the IR builder and the tests do not depend o
   TFLiteGraph.data(i)      the constant data of tensor i as a NumPy array (None for an activation)
 
 Options are read for the ops the compiler maps: CONV_2D / DEPTHWISE_CONV_2D (stride, padding SAME|VALID, dilation,
-fused activation, depth multiplier), MAX_POOL_2D (filter, stride, padding), CONCATENATION (axis).
+fused activation, depth multiplier), MAX_POOL_2D (filter, stride, padding), CONCATENATION (axis), and for the INT8
+executor (verification/tflite_exec.py): STRIDED_SLICE masks, BATCH_MATMUL adj_x/adj_y, RESIZE_NEAREST_NEIGHBOR flags,
+SOFTMAX beta, REDUCE_MAX keep_dims, GATHER axis, ADD/SUB/MUL fused activation.
 Shapes are TFLite's own (NHWC for 4-D activations); the IR builder converts.
 """
 from dataclasses import dataclass, field
@@ -107,6 +109,24 @@ def _options(tfl, op, kind):
         o = tfl.ConcatenationOptions()
         o.Init(t.Bytes, t.Pos)
         return {"axis": o.Axis(), "activation": _ACT.get(o.FusedActivationFunction())}
+    simple = {"STRIDED_SLICE": ("StridedSliceOptions", {"begin_mask": "BeginMask", "end_mask": "EndMask",
+                                                        "ellipsis_mask": "EllipsisMask", "new_axis_mask": "NewAxisMask",
+                                                        "shrink_axis_mask": "ShrinkAxisMask"}),
+              "BATCH_MATMUL": ("BatchMatMulOptions", {"adj_x": "AdjX", "adj_y": "AdjY"}),
+              "RESIZE_NEAREST_NEIGHBOR": ("ResizeNearestNeighborOptions", {"align_corners": "AlignCorners",
+                                                                          "half_pixel_centers": "HalfPixelCenters"}),
+              "SOFTMAX": ("SoftmaxOptions", {"beta": "Beta"}),
+              "REDUCE_MAX": ("ReducerOptions", {"keep_dims": "KeepDims"}),
+              "GATHER": ("GatherOptions", {"axis": "Axis", "batch_dims": "BatchDims"})}
+    if kind in simple:
+        cls, fields = simple[kind]
+        o = getattr(tfl, cls)()
+        o.Init(t.Bytes, t.Pos)
+        return {k: getattr(o, f)() for k, f in fields.items()}
+    if kind in ("ADD", "SUB", "MUL"):
+        o = getattr(tfl, kind.capitalize() + "Options")()
+        o.Init(t.Bytes, t.Pos)
+        return {"activation": _ACT.get(o.FusedActivationFunction())}
     return {}
 
 

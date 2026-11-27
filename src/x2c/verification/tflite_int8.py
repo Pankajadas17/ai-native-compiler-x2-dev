@@ -108,10 +108,23 @@ def conv_layer(g, op, x_hwc):
         lo = max(lo, zo + (int(round(-1 / To.scale[0])) if act == "RELU_N1_TO_1" else 0))
     if act in ("RELU6", "RELU_N1_TO_1"):
         hi = min(hi, zo + int(round((6 if act == "RELU6" else 1) / To.scale[0])))
-    y = np.clip(zo + multiply_by_quantized_multiplier(acc, [m for m, _ in mult], [s for _, s in mult]), lo, hi)
+    rq = {"M": [m for m, _ in mult], "shift": [s for _, s in mult], "zp_out": zo, "lo": lo, "hi": hi}
     attrs = {"K": K, "C": C, "R": R, "S": S, "groups": groups, "stride": sh, "padding": None, "op": "conv2d"}
-    return {"attrs": attrs, "w": w, "u": u, "acc": acc, "y": y.reshape(Ho, Wo, K), "zp_in": zi, "bias": bias,
-            "out_shape": (Ho, Wo, K)}
+    L = {"attrs": attrs, "w": w, "u": u, "acc": acc, "zp_in": zi, "bias": bias, "out_shape": (Ho, Wo, K), "requant": rq}
+    L["y"] = requantize(L, acc)
+    return L
+
+
+def requantize(L, acc):
+    """INT32 accumulators (positions, K) -> the layer's INT8 output (Ho, Wo, K): TFLite's per-channel requantization."""
+    r = L["requant"]
+    y = np.clip(r["zp_out"] + multiply_by_quantized_multiplier(acc, r["M"], r["shift"]), r["lo"], r["hi"])
+    return y.reshape(L["out_shape"])
+
+
+def offset_correction(L):
+    """What the host adds to the X2's sum(u * w): -(128 + zp_in) * sum(w) + bias, per output channel."""
+    return -(128 + L["zp_in"]) * L["w"].reshape(L["attrs"]["K"], -1).sum(axis=1) + L["bias"]
 
 
 # ---------------------------------------------------------------- the interpreter
@@ -185,7 +198,7 @@ def check(path, x=None, samples=4, seed=0, x2=("4bit", "1bit"), ops=None, say=la
         row = {"op": op.index, "type": op.type, "shape": [a["R"], a["S"], a["C"], a["K"]], "groups": a["groups"],
                "stride": a["stride"], "positions": P, "formula_mismatches": int((L["y"] != ref).sum()),
                "outputs": int(ref.size)}
-        bias_corr = -(128 + L["zp_in"]) * L["w"].reshape(a["K"], -1).sum(axis=1) + L["bias"]
+        bias_corr = offset_correction(L)
         for kind in x2:
             y_u, info = x2_sums(L, pos, 1 if kind == "1bit" else 4, hw)
             row[f"x2_{kind}"] = {"exact": bool(np.array_equal(y_u + bias_corr, L["acc"][pos])), "samples": len(pos), **info}

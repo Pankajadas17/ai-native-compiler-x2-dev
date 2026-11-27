@@ -207,9 +207,23 @@ the TFLite interpreter's own input tensor of each layer:
   bytes on the engine RTL with the chip repo's X2, all exact (including op 1, the first conv: 8 tiles, 352,697 cycles).
 The target is TFLite's **reference** kernels. Its optimized and XNNPACK kernels round some outputs differently by 1
 (97 and 9 of the 102 layers have at least one such value), so TFLite's own backends disagree with each other there.
-Still to do for the whole model on the chip: the host ops in INT8 (LOGISTIC, MUL, ADD, CONCATENATION with rescaling,
-RESIZE, MAX_POOL, the attention's BATCH_MATMUL and SOFTMAX, the box selection) chained, so `x2c deploy` / `x2c run` take
-the model end to end.
+
+**The whole model on our own code (`verification/tflite_exec.py`, part of `x2c eval yolo-int8`).** All 440 ops, the
+338 that are not convolutions written as TFLite's reference kernels compute them in integers: MUL and BATCH_MATMUL
+(`(a - zp_a)(b - zp_b)` requantized), ADD and SUB (both inputs `<< 20`, each scaled, summed, scaled), QUANTIZE
+int8->int8, LOGISTIC (a 256-entry float32 table), SOFTMAX (a float32 exp table), and the data movement and index ops
+(PAD with the zero point, STRIDED_SLICE, CONCATENATION, RESHAPE, TRANSPOSE, MAX_POOL_2D, RESIZE_NEAREST_NEIGHBOR,
+REDUCE_MAX, TOPK_V2, GATHER, GATHER_ND, TILE, CAST, FLOOR_MOD, LESS). Results (random inputs):
+- **op by op on TFLite's own inputs: 440/440 ops exact** (25 op types);
+- **chained from the input with our own tensors only: every tensor and the 300 output boxes equal TFLite's**;
+- with the 12 smallest conv layers computed WHOLE by the 1-bit chip bytes (or by the 4-bit X2 model), still every
+  tensor equal (`--chain-x2 N`, default 4).
+Work split: X2 = the 102 convolutions; host = 338 ops (88 LOGISTIC + 92 MUL are the SiLUs, then the slicing,
+concatenation, attention and box selection). The file's last QUANTIZE puts the boxes (0..1 coordinates), the scores
+(0..1) and the class ids (0..79) on ONE scale (0.306), so its INT8 output keeps only about 4 levels of each box
+coordinate and score: a property of this export, not of the chip.
+Still to do: put this into `x2c deploy` / `x2c package` / `x2c run` (bytes per layer for YOLO, the host ops in the
+runner) and move the cheap host ops (SiLU table, ADD, requant) onto the eFPGA operators.
 
 ### Results (graphs built with `compiler.ir`)
 
