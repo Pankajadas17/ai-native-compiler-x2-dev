@@ -150,7 +150,8 @@ def main():
         print(f"{b:10s} {c['design']:24s} {u.get('logic_cells', '-')!s:>6s} {u.get('pins', '-')!s:>5s} {u.get('macc', '-')!s:>5s} "
               f"{u.get('x2_blocks', '-')!s:>3s} {c.get('fmax_mhz') or ('comb.' if c.get('timing') else '-')!s:>9s}  {c['status']}")
     e = estimate(["x2_engine", *OPERATORS], m)
-    print(f"\nengine + relu + add + requant in one design (ESTIMATE): {e['used']}  budget {e['budget']}  "
+    print(f"\nengine + relu + add + requant in one design ({'MEASURED' if e['basis'].startswith('MEASURED') else 'ESTIMATE'}): "
+          f"{e['used']}  budget {e['budget']}  "
           f"fits={e['fits']}{' over: ' + str(e['over']) if e['over'] else ''}"
           f"{' missing: ' + str(e['missing_blocks']) if e['missing_blocks'] else ''}")
     return 0

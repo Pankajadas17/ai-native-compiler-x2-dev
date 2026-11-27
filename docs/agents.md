@@ -147,13 +147,14 @@ Matrix ops still go only to X2: no eFPGA design for them on the MACC blocks has 
 **The combined design (`hardware/designs/x2_engine2_ops.v`, `x2c build --example x2_engine2_ops`).** The engine with
 requant, ReLU and add on its result path, in one design, so the chip flow measures them together instead of summing
 separate builds. One more pin, `op_sel`: with `op_sel = 1` the design reads the 4 bytes of the chosen accumulator
-itself (an internal sequencer drives the engine's `byte_sel`), and `acc_byte` carries one INT8 result 4 clocks later;
+itself (an internal sequencer drives the engine's `byte_sel`), and `acc_byte` carries one INT8 result 7 clocks later;
 the external `byte_sel` pins then choose the operation (bit 0: ReLU after requant, bit 1: + the residual, which is the
-result of the last read held for at least 5 clocks). A first version with a second adder for the residual did not
+result of the last read held for at least 8 clocks). A first version with a second adder for the residual did not
 route: after 52 minutes nextpnr's router still had about 30 unrouted connections, going up and down instead of to 0.
 **The one-adder version routes** (2026-11-26, after about 28 minutes of routing): pins 36/36, FABULOUS_LC 2013/2160,
 MACC 4/18, RERAM_CIM_32x32 2/2, GBUF 1/4, V0 audit 52621/52621 bits. So engine + requant + ReLU + add fit the chip
-together. `x2_engine2_rqrelu.v` (the same without the adder) is kept as a smaller variant. A plan whose operators a
+together. Its fmax was 11.05 MHz, under the 14 MHz clock (the engine alone: 14.45): requant's multiply, the clamp, ReLU,
+the add and the output mux were one path. Requant is now registered (G26: 2025/2160 cells, 11.67 MHz). nextpnr's critical path then ran from an engine accumulator through the read mux to the `word` collector on the far side of the chip (about 24 ns of it just wire), so the engine's byte is registered too (G27, `raw_r`: 2000/2160 cells, 13.87 MHz). The slowest path then ended at `raw_r`: the engine's 16-to-1 accumulator mux plus the byte mux in one clock. G28 adds `READ_REG` to `x2_engine2.v` (off by default, so the engine and every other design are unchanged): the chosen accumulator is registered before the byte mux. 7 clocks per result; in raw mode a new `acc_sel` shows one clock later. `x2_engine2_rqrelu.v` (the same without the adder) is kept as a smaller variant. A plan whose operators a
 built combined design holds uses that design's measured numbers. With `op_sel = 0` it is exactly the engine. Checked as a gate netlist (Yosys,
 `verification/netsim.py`) with a stand-in for the engine on 400 random read sequences: requant, ReLU, the residual add
 and raw reads all exact. Once built, `x2c chip costs` stores its measured cells, MACC and pins, and every A1 plan with

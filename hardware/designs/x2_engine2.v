@@ -12,8 +12,11 @@
 // Accumulators (3-stage pipeline: decode+shift, read, add+write): one bank of NACC per block. acc_sel[3] picks the bank (for reading and for acc_clear), acc_sel[2:0]
 //   the accumulator. idle[b] = block b has no command pending and no result in flight: safe to read or clear bank b.
 // The column rule is the one of x2_engine.v (accumulator = column / CPW, sign and shift from column % CPW).
+// READ_REG = 1 registers the chosen accumulator before the byte mux (acc_byte then shows acc_sel's accumulator one clock
+//   later; byte_sel still acts at once). Off by default: every design that does not set it is unchanged. The combined
+//   designs (x2_engine2_ops.v) set it, so the 16-to-1 read mux has a clock of its own (it was their slowest path).
 module x2_engine2 #(
-    parameter integer CELL_BITS = 1,
+    parameter integer CELL_BITS = 1, parameter integer READ_REG = 0,
     parameter [15:0] TARGET_SET1 = 16'h6472, parameter [15:0] TARGET_SET2 = 16'h0003,
     parameter [15:0] TARGET_RESET1 = 16'h000B, parameter [15:0] TARGET_RESET2 = 16'h462B,
     parameter [9:0]  NO_OF_CLK_CYCLES = 10'd5, parameter [9:0] COUNTER_VALUE = 10'd5,
@@ -119,7 +122,15 @@ module x2_engine2 #(
         end
     end
     wire [31:0] sel_acc = acc[acc_sel[3] * NACC + (acc_sel[2:0] % NACC)];
-    assign acc_byte = sel_acc[8*byte_sel +: 8];
+    generate
+        if (READ_REG) begin : g_read_reg
+            reg [31:0] sel_r;
+            always @(posedge clk) sel_r <= sel_acc;
+            assign acc_byte = sel_r[8*byte_sel +: 8];
+        end else begin : g_read_direct
+            assign acc_byte = sel_acc[8*byte_sel +: 8];
+        end
+    endgenerate
     assign idle = {!pend1 && !rv[1] && x2_ready[1] && !(s1_valid &&  s1_blk) && !(s2_valid &&  s2_blk),
                    !pend0 && !rv[0] && x2_ready[0] && !(s1_valid && !s1_blk) && !(s2_valid && !s2_blk)};
 

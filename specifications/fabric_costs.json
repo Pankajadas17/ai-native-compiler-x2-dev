@@ -1,6 +1,6 @@
 {
  "source": "chip_build/<design>/flow_report.json + pnr.log (nextpnr's model of the chip, not silicon)",
- "generated": "2026-11-26T12:13:17+0000",
+ "generated": "2026-11-27T04:06:28+0000",
  "budget": {
   "logic_cells": 2160,
   "pins": 36,
@@ -79,7 +79,7 @@
    "design": "x2_engine2_ops",
    "status": "measured",
    "used": {
-    "logic_cells": 2013,
+    "logic_cells": 2000,
     "pins": 36,
     "ram32x4": 0,
     "macc": 4,
@@ -87,9 +87,9 @@
     "gbuf": 1,
     "sys_reset": 0
    },
-   "fmax_mhz": 11.05,
+   "fmax_mhz": 14.2,
    "timing": null,
-   "built": "2026-11-26"
+   "built": "2026-11-27"
   },
   "engine_rqrelu": {
    "design": "x2_engine2_rqrelu",

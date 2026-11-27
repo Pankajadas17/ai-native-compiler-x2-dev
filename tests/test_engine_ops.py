@@ -43,28 +43,31 @@ def rq(a):
 
 def test_operator_reads_residual_and_raw_reads(net):
     rng = np.random.default_rng(1)
-    L, T = 300, 14
+    L, T = 300, 22
     A, B, mA, mB, raw = (rng.integers(0, 16, L), rng.integers(0, 16, L), rng.integers(0, 2, L),
                          rng.integers(0, 4, L), rng.integers(0, 4, L))
     ins = {k: np.zeros((T, L), np.int64) for k in ("rst", "cmd_data", "cmd_hi", "cmd_strobe", "acc_clear",
                                                    "acc_sel", "byte_sel", "op_sel")}
     ins["rst"][0] = 1
-    for t in range(1, 6):                               # read A in op mode, held 5 clocks (it becomes the residual)
+    for t in range(1, 9):                               # read A in op mode, held 8 clocks (it becomes the residual)
         ins["acc_sel"][t], ins["byte_sel"][t], ins["op_sel"][t] = A, mA, 1
-    ins["acc_sel"][6] = A                               # op_sel low: the residual is latched
-    for t in range(7, 11):                              # read B (4 clocks)
+    ins["acc_sel"][9] = A                               # op_sel low: the residual is latched
+    for t in range(10, 17):                             # read B (7 clocks)
         ins["acc_sel"][t], ins["byte_sel"][t], ins["op_sel"][t] = B, mB, 1
-    for t in range(11, 14):                             # raw reads: exactly the engine
+    for t in range(17, 20):                             # raw reads of B (acc_sel unchanged)
         ins["acc_sel"][t], ins["byte_sel"][t] = B, raw
+    for t in range(20, 22):                             # raw reads of A: a new acc_sel shows one clock later
+        ins["acc_sel"][t], ins["byte_sel"][t] = A, raw
     out = net.run(ins, T, L)["acc_byte"]
     s8 = lambda v: ((int(v) + 128) % 256) - 128
     for i in range(L):
         ra = rq(word(A[i])); ra = max(0, ra) if mA[i] & 1 else ra
         rb = rq(word(B[i])); rb = max(0, rb) if mB[i] & 1 else rb
         rb = int(np.clip(rb + ra, -128, 127)) if mB[i] & 2 else rb
-        assert (s8(out[4, i]), s8(out[5, i]), s8(out[10, i])) == (ra, ra, rb), i
-        assert int(out[12, i]) == (word(B[i]) >> (8 * int(raw[i]))) & 0xFF
-    assert not out[1:4].any() and not out[7:10].any()    # 0 until the 4 bytes are in
+        assert (s8(out[7, i]), s8(out[8, i]), s8(out[16, i])) == (ra, ra, rb), i
+        assert int(out[18, i]) == (word(B[i]) >> (8 * int(raw[i]))) & 0xFF
+        assert int(out[21, i]) == (word(A[i]) >> (8 * int(raw[i]))) & 0xFF
+    assert not out[1:7].any() and not out[10:16].any()   # 0 until the 4 bytes are in (sel_r, raw_r, word, requant)
 
 
 def test_the_combined_design_has_36_pins():
@@ -85,19 +88,19 @@ def test_the_version_without_adder_reads_requant_and_relu(tmp_path):
                     f"{LOWER}; write_json n.json"], cwd=tmp_path, check=True, capture_output=True, text=True)
     net = Netlist(json.loads((tmp_path / "n.json").read_text()), "x2_engine2_rqrelu")
     rng = np.random.default_rng(2)
-    L, T = 200, 8
+    L, T = 200, 11
     A, m, raw = rng.integers(0, 16, L), rng.integers(0, 2, L), rng.integers(0, 4, L)
     ins = {k: np.zeros((T, L), np.int64) for k in ("rst", "cmd_data", "cmd_hi", "cmd_strobe", "acc_clear",
                                                    "acc_sel", "byte_sel", "op_sel")}
     ins["rst"][0] = 1
-    for t in range(1, 5):
+    for t in range(1, 8):
         ins["acc_sel"][t], ins["byte_sel"][t], ins["op_sel"][t] = A, m, 1
-    for t in range(5, 8):
+    for t in range(8, 11):
         ins["acc_sel"][t], ins["byte_sel"][t] = A, raw
     out = net.run(ins, T, L)["acc_byte"]
     s8 = lambda v: ((int(v) + 128) % 256) - 128
     for i in range(L):
         r = rq(word(A[i]))
-        assert s8(out[4, i]) == (max(0, r) if m[i] else r)
-        assert int(out[6, i]) == (word(A[i]) >> (8 * int(raw[i]))) & 0xFF
-    assert not out[1:4].any()
+        assert s8(out[7, i]) == (max(0, r) if m[i] else r)
+        assert int(out[9, i]) == (word(A[i]) >> (8 * int(raw[i]))) & 0xFF
+    assert not out[1:7].any()
