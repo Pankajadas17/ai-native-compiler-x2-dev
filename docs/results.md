@@ -26,7 +26,7 @@ the chip repo's behavioral model and the engine runs as RTL in simulation, not y
 | Engine | 1790/2160 logic cells, 35/36 pins, both X2, 15.3 MHz; two blocks cut latency 43-54 %; cycle model within 0.04 % | `x2c build`, `x2c sim engine2 --sim` |
 | Formal | 25/25 proofs and checks | `x2c formal` |
 | Pipeline | 11/11 stages | `x2c pipeline` |
-| Test strength | planted bugs: RTL checkers 107/107 caught, compiler Python 1346/1346 caught (harmless ones explained) | `x2c eval mutation`, `x2c eval code-mutants` |
+| Test strength | planted bugs: RTL checkers 107/107 caught, compiler Python 1395/1395 caught (harmless ones explained) | `x2c eval mutation`, `x2c eval code-mutants` |
 
 ## A real detector, fully INT8: YOLO26n
 
@@ -141,7 +141,7 @@ proven harmless (RTL: by Yosys SAT) or explained with a written reason (Python),
 | suite | mutants | caught | harmless | missed |
 |---|---|---|---|---|
 | RTL checkers: 7 reference designs (`x2c eval mutation`) | 122 | 107 | 15 (SAT-proven) | 0 |
-| compiler Python: 7 modules (`x2c eval code-mutants`) | 1553 | 1346 | 207 (each explained) | 0 |
+| compiler Python: 7 modules (`x2c eval code-mutants`) | 1603 | 1395 | 208 (each explained) | 0 |
 
 The first runs did miss bugs, and each one led to a fix:
 - no test hit a rounding tie, so the 16 tie inputs were added;

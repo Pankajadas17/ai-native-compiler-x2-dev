@@ -116,3 +116,34 @@ def save_gray(arr, path, min_size=280):
 def save_json(obj, path):
     Path(path).write_text(json.dumps(obj, indent=1), encoding="utf-8")
     return path
+
+
+def save_wav(samples, path, rate=16000, scale=None, zero_point=0):
+    """A model's output as a 16-bit PCM WAV file (Python's wave module: no extra package).
+    Shape: (N,) or (1, N) is mono, (N, C) or (1, N, C) with C <= 8 channels. Values: INT8 with the output's scale and
+    zero point -> (q - zp) x scale, as TFLite defines them; float -> clipped to -1..1; other integers -> divided by
+    their peak (the file is never silent unless the output is). Returns the path."""
+    import wave
+    y = np.asarray(samples)
+    while y.ndim > 1 and y.shape[0] == 1:
+        y = y[0]
+    if y.ndim == 1:
+        y = y[:, None]
+    if y.ndim != 2 or not 1 <= y.shape[1] <= 8 or y.shape[0] < 1:
+        raise ValueError(f"not audio-shaped: {list(np.shape(samples))} (a WAV needs (N,), (1, N) or (N, C) with C <= 8)")
+    if scale is not None:
+        f = (y.astype(np.float64) - zero_point) * float(scale)
+    elif np.issubdtype(y.dtype, np.floating):
+        f = y.astype(np.float64)
+    else:
+        peak = float(np.abs(y).max())
+        f = y.astype(np.float64) / peak if peak else y.astype(np.float64)
+    pcm = np.round(np.clip(f, -1.0, 1.0) * 32767).astype("<i2")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(y.shape[1])
+        w.setsampwidth(2)
+        w.setframerate(int(rate))
+        w.writeframes(pcm.tobytes())
+    return path

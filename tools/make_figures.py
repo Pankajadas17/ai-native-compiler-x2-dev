@@ -56,7 +56,7 @@ def mutation():
           ("first run", "now (0 unexplained survivors)"), lambda v: f"{v} %", 118)
     ax.set_xticks(range(0, 101, 20), [f"{v} %" for v in range(0, 101, 20)])
     ax.set_title("Planted bugs the tests catch, per module", loc="left", color=INK, fontsize=12, pad=26)
-    ax.text(0, -0.09, "1553 single-change mutants; harmless ones are explained with a reason and not counted.\n"
+    ax.text(0, -0.09, "1603 single-change mutants; harmless ones are explained with a reason and not counted.\n"
             "Source: x2c eval code-mutants", transform=ax.transAxes, fontsize=8, color=INK2, va="top")
     fig.tight_layout()
     fig.savefig(OUT / "mutation_scores.png")

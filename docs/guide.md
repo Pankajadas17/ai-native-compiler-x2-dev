@@ -88,6 +88,7 @@ uv run x2c run deploy/mnist --input x.npy              # your input (.npy, the t
 uv run --with pillow x2c run deploy/mnist --image digit.png
 uv run x2c run deploy/mnist --random 5 --engine rtl    # chip tools: the engine RTL instead of its Python model
 uv run --with ai-edge-litert --with pillow x2c run deploy/mynet --image photo.jpg   # a .tflite bundle
+uv run --with ai-edge-litert x2c run deploy/myaudio --input clip.npy --wav --sample-rate 16000   # audio out
 ```
 
 For each X2 layer the host makes the bytes for *this* input at run time, sends them to the engine, reads the results
@@ -99,6 +100,12 @@ input against a second, independent route (the 4-bit replay of the bundle), a `.
 | a detector `.tflite` (output (1, N, 6), e.g. YOLO26n) | letterboxed to the model's size (grey padding) | `result.png` (boxes and COCO names on your picture), `detections.json` |
 | MNIST edge filter | 28 x 28, binary | `edge_map.png` |
 | a classifier | resized, scaled into the input's range | `top5.json` |
+
+With `--wav` (any bundle) the output is also written as `run/output.wav`: 16-bit PCM, mono for an output shaped
+(N,) or (1, N), up to 8 channels for (N, C). An INT8 output is converted with its own scale and zero point, as TFLite
+defines it; floats are clipped to -1..1; other integers are divided by their peak. The sample rate is not in a
+`.tflite` file, so give it with `--sample-rate` (default 16000). An output that is not audio-shaped is refused with a
+message, never written as a broken file.
 
 Every run also writes `output.npy` and `run_report.json`.
 

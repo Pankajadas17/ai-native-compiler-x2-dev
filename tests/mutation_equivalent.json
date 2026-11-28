@@ -58,6 +58,7 @@
    "Sub_to_Add@12 | return (np.asarray(img_640, dtype=np.int16) - 128).astype(np.int8)[None]": "x - 128 and x + 128 differ by 256: the same int8 after the cast",
    "int_minus_1@11 | if k > 1:": "k = 1: resizing by 1 gives the same picture",
    "int_minus_1@12 | k = max(1, -(-min_size // max(im.size)))": "k is at least 1 already (a ceiling of a positive number): max with 0 or 1 is the same",
+   "int_minus_1@14 | y = y[0]": "only reached when the first dimension is 1: y[-1] is y[0]",
    "int_minus_1@29 | d.rectangle([x1, max(0, y1 - 14), x1 + tw, max(14, y1)], fill=(255, 64, 0))": "row -1 is outside the picture: Pillow clips the label at row 0 either way",
    "int_minus_1@30 | y = (np.asarray(out_int8)[0].astype(np.float64) - zero_point) * scale": "the output is a batch of one: [-1] is [0]",
    "int_minus_1@56 | d.rectangle([x1, y1, x2, y2], outline=(255, 64, 0), width=w)": "Pillow clamps colour values to 0..255: 256 is 255, -1 is 0",

@@ -183,6 +183,8 @@ def _main(argv=None):
     g.add_argument("--random", type=int, metavar="SEED", help="a random input in the test input's value range")
     g.add_argument("--image", help="a picture (PNG/JPG, or BMsemi's *_R_channel_*.txt): needs  uv run --with pillow")
     ap.add_argument("--engine", choices=sorted(ENGINES), default="python")
+    ap.add_argument("--wav", action="store_true", help="also write the output as run/output.wav (an audio model)")
+    ap.add_argument("--sample-rate", type=int, default=16000, metavar="HZ", help="for --wav (default 16000)")
     ap.add_argument("--check-bytes", type=int, default=1, metavar="N",
                     help=".tflite bundles: positions per conv whose exact chip bytes are made and checked (default 1)")
     a = ap.parse_args(argv)
@@ -213,6 +215,8 @@ def _main(argv=None):
     out = folder / "run"
     np.save(out / "output.npy", y)
     files = write_outputs(np.asarray(y), out) if a.image else []
+    if a.wav:
+        files.append(wav_output(np.asarray(y), out, a.sample_rate))
     rep = {"bundle": folder.as_posix(), "input": source, "engine": r["engine"], "ok": ok, "checked_against": against,
            "steps": r["rows"], "totals": r["totals"], "notes": r["notes"], "seconds": round(time.time() - t0, 1),
            "output_shape": list(np.shape(y)), "evidence_level": r["evidence"] + "; NOT the configured fabric, NOT silicon"}
@@ -252,6 +256,16 @@ def write_outputs(y, out):
     return []
 
 
+def wav_output(y, out, rate, q=None):
+    """--wav: the output as run/output.wav; q = the output tensor's quantization (scale, zero point lists) if known."""
+    from x2c import media
+    try:
+        return media.save_wav(y, out / "output.wav", rate, scale=q["scale"][0] if q else None,
+                              zero_point=q["zero_point"][0] if q else 0)
+    except ValueError as e:
+        raise SystemExit(f"--wav: the output is {e}") from e
+
+
 def run_tflite_bundle(folder, a):
     """x2c run on a bundle of x2c deploy --tflite (any INT8 .tflite model)."""
     from x2c.commands import deploy_tflite as DT
@@ -289,6 +303,8 @@ def run_tflite_bundle(folder, a):
         print(f"  {len(dets)} detections (score >= 0.25): "
               + ", ".join(f"{d['name']} {d['score']}" for d in dets[:8]) + (" ..." if len(dets) > 8 else ""))
         print(f"  wrote {(out / 'result.png').as_posix()} and detections.json")
+    if a.wav:
+        print(f"  wrote {wav_output(y, out, a.sample_rate, man['output']).as_posix()} ({a.sample_rate} Hz)")
     t = r.get("tflite")
     ok = r["bytes_checked_layers"]["exact"] == r["bytes_checked_layers"]["layers"] and (t is None or t["anchored_chain_exact"])
     rep = {"bundle": folder.as_posix(), "input": source, "ok": ok, **r,

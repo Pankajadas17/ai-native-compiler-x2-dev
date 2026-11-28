@@ -65,12 +65,12 @@ Result (2026-11-27, `x2c eval code-mutants`, all seven modules):
 | `tflite_exec` | INT8 executor, 23 op types | 424 | 375 | 49 | 0 | **100%** | 45% |
 | `tflite_int8` | INT8 convs + requantization | 353 | 286 | 67 | 0 | **100%** | 48% |
 | `bundle_repair` | self-repair of deployed bundles | 79 | 75 | 4 | 0 | **100%** | 95% |
-| `media` | images in, pictures / JSON out | 131 | 111 | 20 | 0 | **100%** | 45% |
+| `media` | images and audio out, pictures / JSON / WAV | 181 | 160 | 21 | 0 | **100%** | 45% |
 | `epilogue` | the conv epilogue's arithmetic (requant + table) | 98 | 90 | 8 | 0 | **100%** | 87% |
-| **total** | | **1553** | **1346** | **207** | **0** | **100%** | |
+| **total** | | **1603** | **1395** | **208** | **0** | **100%** | |
 
 "First run" is before the tests below were added (and with the bytecode fault of finding 1, so only roughly right).
-The 207 explained mutants are listed with their reason in `tests/mutation_equivalent.json`; the commonest reasons are
+The 208 explained mutants are listed with their reason in `tests/mutation_equivalent.json`; the commonest reasons are
 `[-1]` for `[0]` on a one-element list, a branch that cannot run (e.g. the saturation case needs a negative
 multiplier), padding past the last row that no window reads, the host-time estimate that only orders the two blocks'
 ops, progress text and timing.

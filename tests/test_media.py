@@ -176,3 +176,56 @@ def test_a_box_at_the_top_keeps_its_label_inside_the_picture(tmp_path):
     tw = 6 * len("dog 0.70") + 6
     col = (a[:, 20 + tw - 1] == [255, 64, 0]).all(axis=1)             # inside the label, inside the box's width
     assert col[0:15].all() and not col[15]                            # the label: rows 0..14 (pushed down to fit)
+
+
+# ---------------------------------------------------------------- audio out
+def _read_wav(p):
+    import wave
+    with wave.open(str(p), "rb") as w:
+        frames = np.frombuffer(w.readframes(w.getnframes()), "<i2")
+        return w.getframerate(), w.getnchannels(), w.getsampwidth(), frames.reshape(-1, w.getnchannels())
+
+
+def test_wav_from_an_int8_output_uses_its_scale_and_zero_point(tmp_path):
+    q = np.array([[-128, -3, 5, 13, 127]], np.int8)                       # (1, N): mono
+    p = media.save_wav(q, tmp_path / "a.wav", rate=22050, scale=0.125, zero_point=5)
+    rate, ch, width, f = _read_wav(p)
+    assert (rate, ch, width) == (22050, 1, 2)
+    want = np.round(np.clip((q[0].astype(float) - 5) * 0.125, -1, 1) * 32767)
+    assert f[:, 0].tolist() == want.tolist() == [-32767, -32767, 0, 32767, 32767]
+
+
+def test_wav_from_floats_ints_and_channels(tmp_path):
+    _, _, _, f = _read_wav(media.save_wav(np.array([0.5, -0.25, 2.0, -3.0]), tmp_path / "f.wav"))
+    assert f[:, 0].tolist() == [16384, -8192, 32767, -32767]              # clipped to -1..1
+    _, _, _, f = _read_wav(media.save_wav(np.array([100, -400, 200]), tmp_path / "i.wav"))
+    assert f[:, 0].tolist() == [8192, -32767, 16384]                       # divided by the peak, 400
+    _, _, _, f = _read_wav(media.save_wav(np.zeros(4, np.int32), tmp_path / "z.wav"))
+    assert f[:, 0].tolist() == [0, 0, 0, 0]
+    rate, ch, _, f = _read_wav(media.save_wav(np.array([[[0.0, 1.0], [0.5, -0.5]]]), tmp_path / "s.wav", rate=8000))
+    assert (rate, ch, f.tolist()) == (8000, 2, [[0, 32767], [16384, -16384]])
+
+
+@pytest.mark.parametrize("shape", [(2, 3, 4), (1, 10, 9), (0,), (4, 0)])
+def test_wav_refuses_outputs_that_are_not_audio(tmp_path, shape):
+    with pytest.raises(ValueError, match="not audio-shaped"):
+        media.save_wav(np.zeros(shape), tmp_path / "x.wav")
+    assert not (tmp_path / "x.wav").exists()
+
+
+def test_run_writes_a_wav_or_says_why_not(tmp_path):
+    from x2c.commands import run as R
+    p = R.wav_output(np.array([[1, -2, 3]], np.int8), tmp_path, 16000, {"scale": [0.25], "zero_point": [0]})
+    assert _read_wav(p)[3][:, 0].tolist() == [8192, -16384, 24575]
+    with pytest.raises(SystemExit, match="--wav: the output is not audio-shaped"):
+        R.wav_output(np.zeros((1, 28, 28)), tmp_path, 16000)
+
+
+def test_wav_lengths_and_channel_limits(tmp_path):
+    clip = np.sin(np.arange(1000) / 7.0)                                  # a real clip: 1000 samples, mono
+    rate, ch, _, f = _read_wav(media.save_wav(clip[None], tmp_path / "c.wav"))
+    assert (ch, len(f)) == (1, 1000) and f[:, 0].tolist() == np.round(clip * 32767).astype(int).tolist()
+    _, ch, _, f = _read_wav(media.save_wav(np.array([0.5]), tmp_path / "one.wav"))
+    assert (ch, f.tolist()) == (1, [[16384]])                              # a single sample is still a WAV
+    _, ch, _, f = _read_wav(media.save_wav(np.zeros((300, 8)), tmp_path / "eight.wav"))
+    assert (ch, len(f)) == (8, 300)                                        # 8 channels: the most allowed
