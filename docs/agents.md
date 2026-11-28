@@ -340,6 +340,11 @@ the rule stand-in: free) and the deploy prints the root cause and its known fix.
   (the evidence names the channel).
 These are code bugs: the fix agent below proposes the code change on a branch, and a person merges it.
 
+**Known limit.** A3 runs when a step of the 4-bit X2 path is not exact. A bug that every layer's requantization
+rounds away passes those steps and is caught only by the bundle replay: the deploy then says DEPLOYMENT FAILED with no
+named cause. Example: the `offset` demo bug on the public DeepGate stand-in (`tests/fixtures/ir_public/mlp_chain.json`);
+on the team's DeepGate graph the same bug reaches a step and A3 names `constant_offset`.
+
 ### The fix agent: `x2c fix` (`agents/fix_agent.py`)
 The last step of the feedback lane, for code bugs. It runs the deploy in a separate git worktree (`.x2c_fix/`, branch
 `fix/<workload>-<time>`), takes A3's cause and evidence, and lets a model read the code and edit **only the X2 path**

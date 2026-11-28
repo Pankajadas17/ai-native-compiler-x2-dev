@@ -77,12 +77,21 @@ def measure(root=ROOT):
 
 
 def load(root=ROOT):
-    """Fresh measurement when chip_build/ exists (Ubuntu side), else the stored table (Windows side, tests)."""
+    """Per block: the fresh measurement where chip_build/ has a successful build of it, else the stored table's value
+    (specifications/fabric_costs.json). A machine with only some designs built (or a copy where the tests built a
+    few) keeps the known costs of the rest instead of losing them."""
     m = measure(root)
-    if any(b.get("status") == "measured" for b in m["blocks"].values()):
-        return m
     p = Path(root) / "specifications" / "fabric_costs.json"
-    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else m
+    stored = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+    measured = {k: b for k, b in m["blocks"].items() if b.get("status") == "measured"}
+    if stored is None:
+        return m
+    if not measured:
+        return stored
+    blocks = {**m["blocks"], **stored.get("blocks", {}), **measured}
+    return {**stored, "source": "chip_build/ where a block is built (nextpnr's model), else the stored table",
+            "budget": {**stored.get("budget", {}), **m["budget"]}, "blocks": blocks,
+            "measured_blocks": sorted(measured)}
 
 
 def estimate(blocks, costs=None):

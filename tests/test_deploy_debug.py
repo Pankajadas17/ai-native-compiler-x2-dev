@@ -68,7 +68,7 @@ def test_deploy_prints_a3_when_a_step_is_not_exact(tmp_path, monkeypatch, capsys
         good = real(hw4, programs)
         return lambda L, P: -np.asarray(good(L, P), dtype=np.int64)
     monkeypatch.setattr(D, "x2_4bit", broken)
-    ir = Path(__file__).resolve().parent / "fixtures" / "ir" / "deepgate.json"
+    ir = Path(__file__).resolve().parent / "fixtures" / "ir_public" / "mlp_chain.json"   # public stand-in: in every copy
     rc = D.main(["--workload", "deepgate", "--ir", str(ir), "--synthetic", "--out", str(tmp_path / "bundle")])
     out = capsys.readouterr().out
     assert rc == 1 and "ROOT CAUSE: output_sign_inverted" in out and "DEPLOYMENT FAILED" in out

@@ -11,7 +11,7 @@ from x2c.agents import fix_agent as fa
 from x2c.agents.llm_client import Action
 
 ROOT = Path(__file__).resolve().parents[1]
-IR = ROOT / "tests" / "fixtures" / "ir" / "deepgate.json"
+IR = ROOT / "tests" / "fixtures" / "ir_public" / "mlp_chain.json"      # DeepGate's public stand-in: in every copy
 EXTRA = ("--ir", str(IR), "--synthetic")
 FAST = ("tests/test_x2_recombine.py",)
 
@@ -23,8 +23,20 @@ def clone(tmp_path):
     dst = tmp_path / "repo"
     # --no-hardlinks: the project may sit on another drive than /tmp (WSL: /mnt/e), where git cannot hard-link
     subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(dst)], check=True)
+    # the code ON DISK, committed or not: a fresh public copy is tested before its files are committed
+    files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                           capture_output=True, text=True, check=True).stdout.split("\0")
+    for rel in filter(None, files):
+        if (ROOT / rel).is_file():
+            (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / rel, dst / rel)
+    for rel in subprocess.run(["git", "ls-files", "-z"], cwd=dst, capture_output=True, text=True, check=True).stdout.split("\0"):
+        if rel and not (ROOT / rel).is_file():                          # deleted on disk: deleted here too
+            (dst / rel).unlink(missing_ok=True)
     for k, v in (("user.email", "test@example.com"), ("user.name", "test")):
         subprocess.run(["git", "config", k, v], cwd=dst, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=dst, check=True)
+    subprocess.run(["git", "commit", "-qm", "the code on disk", "--allow-empty"], cwd=dst, check=True)   # the agent's HEAD
     bare = tmp_path / "remote.git"                      # a bare copy of the clone stands in for GitHub
     subprocess.run(["git", "clone", "-q", "--bare", str(dst), str(bare)], check=True)
     subprocess.run(["git", "remote", "set-url", "origin", str(bare)], cwd=dst, check=True)
@@ -59,8 +71,10 @@ def test_the_demo_bug_is_found_fixed_and_checked_by_code(clone):
 
 
 def test_a_real_fix_is_committed_and_pushed_to_its_own_branch(clone):
-    """No demo commit this time: the bug is committed on main of the clone, as a real one would be."""
-    f, good, bad = fa.DEMO_BUGS["offset"]
+    """No demo commit this time: the bug is committed on main of the clone, as a real one would be. The sign bug: on
+    the public DeepGate stand-in the offset bug is rounded away inside every layer and only the replay sees it, where
+    A3 does not run (docs/agents.md, known limits)."""
+    f, good, bad = fa.DEMO_BUGS["sign"]
     p = clone / f
     p.write_text(p.read_text().replace(good, bad))
     subprocess.run(["git", "commit", "-qam", "a real bug"], cwd=clone, check=True)
@@ -71,7 +85,7 @@ def test_a_real_fix_is_committed_and_pushed_to_its_own_branch(clone):
     main = subprocess.run(["git", "show", "HEAD:" + f], cwd=clone, capture_output=True, text=True).stdout
     assert bad in main                                                          # main itself is untouched
     log = subprocess.run(["git", "log", "-1", "--format=%B", rec["branch"]], cwd=clone, capture_output=True, text=True).stdout
-    assert log.startswith("fix(constant_offset)") and "review before merging" in log
+    assert log.startswith("fix(output_sign_inverted)") and "review before merging" in log
 
 
 def test_the_agent_cannot_change_tests_golden_or_checkers(clone):

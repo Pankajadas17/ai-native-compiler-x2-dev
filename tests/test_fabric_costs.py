@@ -45,3 +45,20 @@ def test_blocks_a_network_needs():
     net = N.build_chain("t", [{"name": "a", "W": rng.integers(-8, 8, size=(4, 6)), "requant": lambda a: np.clip(a, -128, 127)}], (6,), True)
     need, host_only = fc.blocks_for(net)
     assert need == ["x2_engine", "requant"] and host_only == []
+
+
+def test_load_takes_each_block_from_its_build_else_the_stored_table(tmp_path):
+    (tmp_path / "specifications").mkdir()
+    stored = {"source": "stored", "budget": {"logic_cells": 2160}, "blocks": {
+        "x2_engine": {"design": "x2_engine2_4bit", "status": "measured", "used": {"logic_cells": 1790}},
+        "relu": {"design": "chain_relu8", "status": "measured", "used": {"logic_cells": 15}}}}
+    (tmp_path / "specifications" / "fabric_costs.json").write_text(json.dumps(stored))
+    assert fc.load(tmp_path) == stored                                      # nothing built: the stored table
+    build(tmp_path, "chain_relu8", {"FABULOUS_LC": 21, "IOBUF": 17, "GBUF": 1}, 150.0)   # only one block built
+    c = fc.load(tmp_path)
+    assert c["blocks"]["relu"]["used"]["logic_cells"] == 21                 # the build wins where it exists
+    assert c["blocks"]["x2_engine"]["used"]["logic_cells"] == 1790          # the rest is kept, not lost
+    assert c["blocks"]["add"]["status"] == "not built" and c["measured_blocks"] == ["relu"]
+    assert c["budget"]["logic_cells"] == 2160 and c["budget"]["pins"] == 36
+    (tmp_path / "specifications" / "fabric_costs.json").unlink()
+    assert fc.load(tmp_path)["blocks"]["x2_engine"]["status"] == "not built"   # no table: the measurement as it is
