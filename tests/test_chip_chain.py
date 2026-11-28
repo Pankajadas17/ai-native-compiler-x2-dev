@@ -248,7 +248,6 @@ def test_plan_through_run_fab_chain(capsys):
 
 
 def test_live_chain(tmp_path):
-    import os
     tools = all(shutil.which(t) for t in ("yosys", "nextpnr-generic", "iverilog", "vvp", "make"))
     import importlib.util
     fasm = importlib.util.find_spec("fasm") is not None                     # uv sync --all-extras

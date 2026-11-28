@@ -1,8 +1,6 @@
 """The deployment path on PUBLIC stand-in graphs (tests/fixtures/ir_public/, written by tools/make_public_fixtures.py).
 Runs in every checkout, team or public, so a public clone tests the same code the team's real graphs exercise."""
 import json
-import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np

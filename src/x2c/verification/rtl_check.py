@@ -189,8 +189,36 @@ def fix_hints(errors, verilog):
     return out
 
 
-def check_rtl(op, verilog):
-    """Returns {status: pass|fail, stage: screen|structure|function, errors: [...], ...}. Never raises on bad Verilog."""
+def try_vectors(op, inputs=None, n=16, seed=1):
+    """Inputs for A2's test tool: the agent's own list of {port: value}, or a small default set: corner values plus
+    random ones from a DIFFERENT seed than the final checker, so passing the test is not passing the grading set."""
+    s = OPS[op]
+    names = list(s["inputs"])
+    if inputs:
+        if not isinstance(inputs, list) or len(inputs) > 64:
+            raise ValueError("inputs must be a list of at most 64 {port: integer} objects")
+        out = {k: [] for k in names}
+        for row in inputs:
+            if not isinstance(row, dict) or set(row) != set(names):
+                raise ValueError(f"each input must give exactly the ports {names}")
+            for k in names:
+                w = s["inputs"][k]
+                lo, hi = (0, (1 << w) - 1) if k in s.get("unsigned", ()) else (-(1 << (w - 1)), (1 << (w - 1)) - 1)
+                v = int(row[k])
+                if not lo <= v <= hi:
+                    raise ValueError(f"{k}={v} is outside {lo}..{hi}")
+                out[k].append(v)
+        return {k: np.asarray(v, dtype=np.int64) for k, v in out.items()}
+    full = vectors_for(op, seed=seed)
+    m = len(next(iter(full.values())))
+    rng = np.random.default_rng(seed + 100)
+    pick = np.unique(np.r_[np.arange(min(n // 2, m)), rng.choice(m, size=min(n - n // 2, m), replace=False)])
+    return {k: np.asarray(v)[pick] for k, v in full.items()}
+
+
+def check_rtl(op, verilog, vectors=None, show=0):
+    """Returns {status: pass|fail, stage: screen|structure|function, errors: [...], ...}. Never raises on bad Verilog.
+    vectors: other test inputs (A2's test tool); show: also return the first `show` results (inputs, expected, got)."""
     if op not in OPS:
         return {"status": "fail", "stage": "screen", "errors": [f"unknown op '{op}'; known: {sorted(OPS)}"]}
     if not isinstance(verilog, str) or not verilog.strip():
@@ -220,10 +248,10 @@ def check_rtl(op, verilog):
         if seq:
             return {"status": "fail", "stage": "structure", "errors": [f"combinational module expected; found state elements {seq}"]}
 
-        vec = checker_vectors(op)
+        vec = checker_vectors(op) if vectors is None else vectors
         n = len(next(iter(vec.values())))
         oname, owidth = s["output"]
-        lines = [f"read_verilog -sv dut.v", f"hierarchy -top {s['top']}", "proc", "opt"]
+        lines = ["read_verilog -sv dut.v", f"hierarchy -top {s['top']}", "proc", "opt"]
         for i in range(n):
             sets = " ".join(f"-set {k} {s['inputs'][k]}'b{(int(vec[k][i]) & ((1 << s['inputs'][k]) - 1)):0{s['inputs'][k]}b}" for k in s["inputs"])
             lines.append(f"eval {sets} -show {oname}")
@@ -236,13 +264,16 @@ def check_rtl(op, verilog):
         if r.returncode != 0 or len(found) != n:
             return {"status": "fail", "stage": "function", "errors": [f"could not evaluate all vectors ({len(found)}/{n})"]}
         gold = s["golden"](vec)
-        bad = []
+        bad, table = [], []
         for i, (w, bits) in enumerate(found):
-            if set(bits) - {"0", "1"}:
-                bad.append({"inputs": {k: int(vec[k][i]) for k in vec}, "expected": int(gold[i]), "got": f"undefined ({bits})"})
-            elif _signed(int(bits, 2), int(w)) != int(gold[i]):
-                bad.append({"inputs": {k: int(vec[k][i]) for k in vec}, "expected": int(gold[i]), "got": _signed(int(bits, 2), int(w))})
+            got = f"undefined ({bits})" if set(bits) - {"0", "1"} else _signed(int(bits, 2), int(w))
+            row = {"inputs": {k: int(vec[k][i]) for k in vec}, "expected": int(gold[i]), "got": got}
+            if got != int(gold[i]):
+                bad.append(row)
+            if i < show:
+                table.append(row)
+        extra = {"results": table} if show else {}
         if bad:
             return {"status": "fail", "stage": "function", "errors": [f"{len(bad)}/{n} vectors differ from the golden model"],
-                    "mismatches": bad[:4], "vectors": n}
-        return {"status": "pass", "stage": "function", "errors": [], "vectors": n, "evidence_level": EVIDENCE_LEVEL}
+                    "mismatches": bad[:4], "vectors": n, **extra}
+        return {"status": "pass", "stage": "function", "errors": [], "vectors": n, "evidence_level": EVIDENCE_LEVEL, **extra}

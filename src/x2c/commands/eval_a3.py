@@ -25,7 +25,6 @@ UNSEEN = [  # bugs the knowledge base has never seen: the honest answer is "unkn
     ("UNSEEN_stale_accumulator",    "matmul", faults.stale_accumulator, "unknown"),
 ]
 
-import numpy as np
 
 HOLDOUT = [  # created AFTER the prompt/rules were tuned on UNSEEN: do NOT tune on these
     ("HOLDOUT_swap_first_two_columns", "matmul", faults.swap_first_two_columns, "unknown"),

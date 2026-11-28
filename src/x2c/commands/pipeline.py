@@ -5,6 +5,8 @@ x2c pipeline: the WHOLE pipeline, in order, with ONE command, and one summary re
     x2c pipeline --rebuild        # also rebuild the engine bitstream (+10-15 min)
     x2c pipeline --with-tests     # also the full test suite (+20 min)
     x2c pipeline --only deploy,replay   /   --skip formal
+    x2c pipeline --model mnist                                     # ONE model end to end (any terminal)
+    uv run --with ai-edge-litert --with pillow x2c pipeline --model model.tflite --image photo.jpg
 
 Stages (all must pass for PASS; a failing stage does not stop the rest, the report shows all):
   1 environment  tools + versions, chip repo found and pinned, BMsemi_Model found
@@ -280,6 +282,93 @@ def st_tests(ctx):
     return rc == 0, {"summary": last}, last[0] if last else "no output"
 
 
+# ---------------------------------------------------------------- one model: x2c pipeline --model FILE.tflite | WORKLOAD
+def _model_name(model):
+    return Path(model).stem if str(model).endswith(".tflite") else str(model)
+
+
+def st_model_env(ctx):
+    """The model file and the Python packages the model's stages need (no chip tools: they are not used here)."""
+    m = ctx["model"]
+    need = {"numpy": "numpy"}
+    if str(m).endswith(".tflite"):
+        need.update({"tflite": "the 'models' extra (uv sync --extra models)",
+                     "ai_edge_litert": "uv run --with ai-edge-litert x2c pipeline --model ..."})
+    if ctx.get("image"):
+        need["PIL"] = "uv run --with pillow ..."
+    missing = {}
+    for mod, how in need.items():
+        try:
+            __import__(mod)
+        except ImportError:
+            missing[mod] = how
+    facts = {"model": str(m), "model_found": (ROOT / m).is_file() if str(m).endswith(".tflite") else m in WORKLOADS,
+             "image": ctx.get("image"), "missing": missing, "python": platform.python_version()}
+    ctx["log"].write_text(json.dumps(facts, indent=1) + "\n", encoding="utf-8")
+    if not facts["model_found"]:
+        return False, facts, f"model not found: {m} (a .tflite path, or one of {', '.join(WORKLOADS)})"
+    if missing:
+        return False, facts, "missing: " + "; ".join(f"{k} ({v})" for k, v in missing.items())
+    ctx["repo"] = None
+    return True, facts, f"{m} found; packages ready"
+
+
+def st_model_deploy(ctx):
+    m, name = ctx["model"], ctx["name"]
+    if str(m).endswith(".tflite"):
+        rc, sec = _run("deploy", [PY, "-m", "x2c", "deploy", "--tflite", str(m), "--name", name], ctx["log"])
+        r, man = _json(f"deploy/{name}/report.json") or {}, _json(f"deploy/{name}/manifest.json") or {}
+        c = r.get("checks") or {}
+        facts = {"ok": r.get("ok"), "x2_ops": sum((man.get("split") or {}).get("x2", {}).values()),
+                 "host_ops": sum((man.get("split") or {}).get("host", {}).values()), "per_input": man.get("per_input"),
+                 "a1_latency_s": round(((man.get("a1") or {}).get("latency_us") or 0) / 1e6, 1), "checks": c, "seconds": sec}
+        summary = (f"{facts['x2_ops']} convs on the X2, {facts['host_ops']} host ops; chained "
+                   f"{'EXACT' if c.get('chained_exact') else 'NOT exact'}; chip bytes == X2 model on "
+                   f"{c.get('bytes_match_layers')}/{c.get('layers')} layers; A1: {facts['a1_latency_s']} s per input")
+    else:
+        extra = PUBLIC_DEPLOY[m] if ctx.get("public") else []
+        rc, sec = _run("deploy", [PY, "-m", "x2c", "deploy", "--workload", m, *extra], ctx["log"])
+        r = _json(f"deploy/{m}/report.json") or {}
+        facts = {"ok": r.get("ok"), "checks": r.get("checks"), "x2_layers": r.get("x2_layers"), "seconds": sec}
+        if rc == 0:
+            prc, _ = _run("package", [PY, "-m", "x2c", "package", "--workload", m, *extra],
+                          ctx["log"].with_name(ctx["log"].stem + "_package.log"))
+            pm = _json(f"deploy/{m}/chip_program/manifest.json") or {}
+            facts["package_ok"] = prc == 0 and pm.get("ok") is True
+            rc = rc or prc
+        summary = f"{r.get('x2_layers')} X2 layers, every step exact: {r.get('ok')}; chip program: {facts.get('package_ok')}"
+    ok = rc == 0 and facts.get("ok") is True and facts.get("package_ok", True) is True
+    return ok, facts, summary if ok or facts.get("ok") is not None else f"deploy did not run: {_tail(ctx['log'])}"
+
+
+def st_model_run(ctx):
+    name = ctx["name"]
+    args = ["--image", ctx["image"]] if ctx.get("image") else ["--random", "1"]
+    for old in ("result.png", "detections.json", "edge_map.png", "top5.json"):          # no picture from an older run
+        (ROOT / "deploy" / name / "run" / old).unlink(missing_ok=True)
+    rc, sec = _run("run", [PY, "-m", "x2c", "run", f"deploy/{name}", *args], ctx["log"])
+    r = _json(f"deploy/{name}/run/run_report.json") or {}
+    t = r.get("tflite") or {}
+    dets = r.get("detections")
+    facts = {"ok": r.get("ok"), "input": r.get("input"), "tflite": t or None, "repair": (r.get("repair") or {}).get("status"),
+             "detections": dets[:10] if dets else None, "seconds": sec}
+    if t:
+        summary = (f"{r.get('input')}: vs TFLite {t.get('output_values_different')}/{t.get('output_values')} output "
+                   f"values differ, anchored chain {'EXACT' if t.get('anchored_chain_exact') else 'NOT exact'}")
+    else:
+        steps = r.get("steps") or []
+        summary = f"{r.get('input')}: {sum(1 for s_ in steps if s_.get('exact'))}/{len(steps)} steps exact"
+    if dets is not None:
+        summary += f"; {len(dets)} detections: " + ", ".join(f"{d['name']} {d['score']}" for d in dets[:6])
+    return rc == 0 and r.get("ok") is True, facts, summary
+
+
+def model_stages(model):
+    return [("model-env", "Model file and packages", "python", st_model_env),
+            ("model-deploy", "Deploy the model (verified)", "A1 + compiler + X2 path", st_model_deploy),
+            ("model-run", "Run it on a new input", "x2c run (host runner + self-repair)", st_model_run)]
+
+
 STAGES = [
     ("environment", "Environment and inputs", "tools", st_environment),
     ("operators", "eFPGA operators on the chip", "A2 + chip flow + A3 rules", st_operators),
@@ -375,7 +464,11 @@ def main(argv=None):
     ap.add_argument("--with-tests", action="store_true", help="also run the full test suite")
     ap.add_argument("--only", help="comma list of stage keys")
     ap.add_argument("--skip", help="comma list of stage keys")
+    ap.add_argument("--model", help="ONE model end to end: a fully INT8 .tflite file, or mnist / deepgate / mobilenetv2")
+    ap.add_argument("--image", help="with --model: run it on this picture (needs  uv run --with pillow)")
     a = ap.parse_args(argv)
+    if a.model:
+        return model_main(a)
     if platform.system() != "Linux":
         print("the pipeline needs the chip tools: run it in the Ubuntu terminal:  x2c pipeline")
         return 2
@@ -424,6 +517,59 @@ def main(argv=None):
     print(f"summary saved here: {(OUT / 'REPORT.md').relative_to(ROOT).as_posix()}  (+ report.json, one log per stage)")
     print("not proven: " + "; ".join(NOT_PROVEN[:3]) + " ... (see REPORT.md)")
     return 0 if data["verdict"] != "FAIL" else 1
+
+
+def model_main(a):
+    """x2c pipeline --model M [--image FILE]: the model's own stages, one report in reports/pipeline/<model>/."""
+    global OUT, STAGES
+    name = _model_name(a.model)
+    saved = (OUT, STAGES, dict(STAGE_FILES))
+    OUT, STAGES = saved[0] / name, model_stages(a.model)
+    STAGE_FILES.update({"model-env": [f"reports/pipeline/{name}/01_model-env.log"],
+                        "model-deploy": [f"deploy/{name}/{f}" for f in ("report.json", "manifest.json", "cells.npz",
+                                                                        "host_program.json", "chip_program/manifest.json")],
+                        "model-run": [f"deploy/{name}/run/{f}" for f in ("run_report.json", "output.npy", "result.png",
+                                                                         "detections.json", "edge_map.png")]})
+    try:
+        OUT.mkdir(parents=True, exist_ok=True)
+        ctx = {"model": a.model, "name": name, "image": a.image}
+        try:
+            import BMsemi_Model  # noqa: F401
+        except ImportError:
+            ctx["public"] = True
+        rows, t0 = [], time.time()
+        print(f"PIPELINE --model {a.model}  {time.strftime('%Y-%m-%d %H:%M')}  ({len(STAGES)} stages)")
+        for i, (key, title, who, fn) in enumerate(STAGES, 1):
+            log = OUT / f"{i:02d}_{key}.log"
+            row = {"key": key, "title": title, "who": who, "log": log.relative_to(ROOT).as_posix(), "status": "skipped",
+                   "ok": None, "summary": "skipped", "facts": {}}
+            print(f"[{i}/{len(STAGES)}] {title} ...", end="", flush=True)
+            ctx["log"], t = log, time.time()
+            try:
+                ok, facts, summary = fn(ctx)
+            except Exception as e:  # noqa: BLE001
+                ok, facts, summary = False, {"error": f"{type(e).__name__}: {e}"}, f"error: {type(e).__name__}: {e}"
+            row.update(status="ran", ok=bool(ok), summary=summary, facts=facts, seconds=round(time.time() - t, 1),
+                       files=stage_files(key, t))
+            rows.append(row)
+            print(f" {'PASS' if ok else 'FAIL'} ({row['seconds']} s)\n      {summary}")
+            for e in row["files"]:
+                if e["state"] != "not found":
+                    print(f"        {'saved here' if e['state'] == 'saved' else e['state']}: {e['file']}")
+            if not ok:
+                print(f"      log: {row['log']}")
+                for k2, t2, w2, _ in STAGES[i:]:
+                    rows.append({"key": k2, "title": t2, "who": w2, "log": "", "status": f"not run ({key} failed)",
+                                 "ok": None, "summary": "not run", "facts": {}})
+                break
+        data = write_report(rows, ctx, round(time.time() - t0, 1))
+        print(f"\nPIPELINE {a.model}: {data['verdict']} ({data['stages_passed']} stages, {data['seconds'] / 60:.1f} min)")
+        print(f"summary saved here: {(OUT / 'REPORT.md').relative_to(ROOT).as_posix()}")
+        return 0 if data["verdict"] == "PASS" else 1
+    finally:
+        OUT, STAGES = saved[0], saved[1]
+        STAGE_FILES.clear()
+        STAGE_FILES.update(saved[2])
 
 
 if __name__ == "__main__":

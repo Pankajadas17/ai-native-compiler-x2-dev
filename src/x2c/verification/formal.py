@@ -2,7 +2,8 @@
 Formal checks and lint (review item 4): proofs over ALL inputs / all behaviours instead of chosen test vectors.
 
   spec      each A2 operator (hardware/operators/<op>.v) == an independently written Verilog spec, for EVERY input (Yosys SAT);
-            a deliberately broken copy must give a counterexample (shows the check has teeth)
+            a deliberately broken copy must give a counterexample (shows the check has teeth). Also the conv epilogue's
+            add-and-shift requant == TFLite's C code for every product and shift (hardware/formal/epilogue_requant_equiv.v)
   netlist   the operator synthesized by the CHIP's own synthesis (repo techmaps + our signed multiplier map) is equivalent
             to its RTL for EVERY input, using the repo's primitive models (LUTs, carry, MACC). The same with the repo's
             original multiplier map must give a counterexample for requant_i32_i8 (the bug the override fixes)
@@ -53,6 +54,8 @@ LINT_DESIGNS = {             # top -> files (ours); the X2 primitive declaration
     "x2_engine_4bit": ["hardware/designs/x2_engine_4bit.v", "hardware/designs/x2_engine.v"],
     "x2_engine2_4bit": ["hardware/designs/x2_engine2_4bit.v", "hardware/designs/x2_engine2.v"],
     "x2_vendor_cfg": ["hardware/designs/x2_vendor_cfg.sv"],
+    "x2_epilogue": ["hardware/operators/x2_epilogue.v"],
+    "x2_engine2_epi1": ["hardware/designs/x2_engine2_epi.v", "hardware/designs/x2_engine2.v", "hardware/operators/x2_epilogue.v"],
 }
 SERIOUS = {"UNDRIVEN", "MULTIDRIVEN", "LATCH", "COMBDLY", "BLKSEQ", "BLKANDNBLK", "CASEINCOMPLETE", "CASEX", "IMPLICIT",
            "SELRANGE", "ALWCOMBORDER", "INITIALDLY", "SYNCASYNCNET", "UNOPTFLAT", "MULTIDRIVEN", "PINMISSING"}
@@ -100,6 +103,25 @@ def _miter(gold_cmds, gate_cmds, gold, gate):
     return "; ".join(gate_cmds + [f"rename {gate[0]} {gate[1]}"] + gold_cmds + [f"rename {gold[0]} {gold[1]}", "proc",
                      f"miter -equiv -flatten -make_outputs {gold[1]} {gate[1]} miter", "hierarchy -top miter", "flatten",
                      "opt -fast", "sat -verify -prove trigger 0 -show-inputs -show-outputs -set-init-zero miter"])
+
+
+EPILOGUE_PROOF = FORMAL_DIR / "epilogue_requant_equiv.v"
+EPILOGUE_MUTANT = ("? r - 34'sd1 : r;", "? r : r;")          # the negative correction of the rounding removed
+
+
+def prove_epilogue(work, env, mutate=False, yosys="yosys"):
+    """The epilogue's add-and-shift requant == TFLite's C code for EVERY 64-bit product and shift 0..31 (Yosys SAT on
+    hardware/formal/epilogue_requant_equiv.v). mutate: a broken copy, which must give a counterexample."""
+    work.mkdir(parents=True, exist_ok=True)
+    text = EPILOGUE_PROOF.read_text(encoding="utf-8")
+    if mutate:
+        assert EPILOGUE_MUTANT[0] in text
+        text = text.replace(*EPILOGUE_MUTANT)
+    (work / "equiv.v").write_text(text, encoding="utf-8")
+    script = "read_verilog -sv equiv.v; prep -top epilogue_requant_equiv; flatten; sat -prove ok 1 -verify -show-inputs"
+    rc, out, sec = _run([yosys, "-p", script], work, env)
+    (work / "yosys.log").write_text(out, encoding="utf-8")
+    return {**parse_sat(out), "seconds": sec}
 
 
 def prove_spec(op, rtl_text, work, env):

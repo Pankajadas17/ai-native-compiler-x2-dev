@@ -1,0 +1,174 @@
+# Results
+
+Every number on this page comes from a run of a command in this repository; the command is named so the number can be
+reproduced. "Exact" means every value equal, not close. Each result also states how far its evidence goes: the X2 is
+the chip repo's behavioral model and the engine runs as RTL in simulation, not yet as the configured fabric or silicon
+([what is not proven](#not-proven-yet)).
+
+- [At a glance](#at-a-glance)
+- [A real detector, fully INT8: YOLO26n](#a-real-detector-fully-int8-yolo26n)
+- [Three models deployed and run](#three-models-deployed-and-run)
+- [The engine: two X2 blocks](#the-engine-two-x2-blocks)
+- [Chip builds](#chip-builds)
+- [The conv epilogue on the chip](#the-conv-epilogue-on-the-chip)
+- [Formal proofs](#formal-proofs)
+- [The agents with a real model](#the-agents-with-a-real-model)
+- [Are the tests strong enough? Mutation testing](#are-the-tests-strong-enough-mutation-testing)
+- [Findings for the chip team](#findings-for-the-chip-team)
+- [Not proven yet](#not-proven-yet)
+
+## At a glance
+
+| | result | command |
+|---|---|---|
+| YOLO26n (fully INT8, 640 x 640) | all 102 convs exact on the X2 path; all 440 ops exact chained; new images: 0 of 1800 output values differ from TFLite | `x2c eval yolo-int8`, `x2c deploy --tflite`, `x2c run` |
+| Deployment | MobileNetV2 17/17 layers exact on the engine RTL; MNIST, DeepGate exact | `x2c deploy --sim` |
+| Engine | 1790/2160 logic cells, 35/36 pins, both X2, 15.3 MHz; two blocks cut latency 43-54 %; cycle model within 0.04 % | `x2c build`, `x2c sim engine2 --sim` |
+| Formal | 25/25 proofs and checks | `x2c formal` |
+| Pipeline | 11/11 stages | `x2c pipeline` |
+| Test strength | planted bugs: RTL checkers 107/107 caught, compiler Python 1346/1346 caught (harmless ones explained) | `x2c eval mutation`, `x2c eval code-mutants` |
+
+## A real detector, fully INT8: YOLO26n
+
+BMsemi's `yolo26n_full_integer_quant.tflite`: weights and activations INT8, input 640 x 640 x 3, output the 300 final
+boxes (box selection inside the graph). The target is TFLite's reference kernels.
+
+| check | result |
+|---|---|
+| every conv's integer formula vs TFLite (96 CONV_2D + 6 depthwise) | 102/102 layers, all 17,505,600 INT8 outputs equal |
+| the X2 path, 4-bit cells | 102/102 layers exact at the sampled positions |
+| the exact chip bytes (1-bit cells) on the engine model | 102/102 layers exact; 4 layers also replayed on the engine RTL, exact |
+| the whole model on our own code, op by op on TFLite's inputs | every op exact, except TFLite's float32 SOFTMAX: 2 of 7,680,000 values off by 1, each at a rounding edge |
+| the whole model chained from the input (SOFTMAX values from TFLite) | 440/440 ops exact |
+| deployed and run on new inputs | every conv whole on the fast X2 model; 0 of 1800 output values differ from TFLite; about 1 minute per image |
+
+The work split is 102 convolutions on the X2 and 338 ops on the host (SiLU, slicing, attention, box selection).
+
+**Size, the finding that matters most:** 38,034 X2 tiles (1-bit cells), 43.9 M matrix-vector products and about
+5.9 GB of host bytes per image; A1's schedule gives about 369 s per image at 14 MHz. A detector this size on two
+32 x 32 crossbars means every weight is reprogrammed for every image, so ReRAM programming time and the host link
+decide whether it is practical.
+
+**A limit of the file itself:** its INT8 output puts box coordinates, scores and class ids on one scale (0.306), so
+each box edge can take only about 4 positions and class ids above 78 cannot be represented.
+
+## Three models deployed and run
+
+`x2c deploy --sim`, then `x2c run` on a new random input (seed 5); each input is checked against a second, independent
+route (the 4-bit replay of the same bundle).
+
+| model | X2 layers | 4-bit path | engine RTL (1-bit) | new input | A1 latency |
+|---|---|---|---|---|---|
+| MobileNetV2 (real graph, seeded weights) | 17 | all exact | 17/17 exact; 4,295,897 cycles measured vs 4,296,056 predicted (0.004 %) | exact (RTL, 27 s) | 254 ms, 46 % below one block |
+| MNIST edge filter | 1 | exact | full 28 x 28 exact, 461,564 cycles | exact (RTL, 7 s) | 32.8 ms |
+| DeepGate | 10 | all exact | 2 small layers simulated; 8 stay on the 4-bit path (640 1-bit tiles each) | exact (Python engine) | 13.8 s: the weights cannot stay resident |
+
+## The engine: two X2 blocks
+
+![Engine cycles per layer, one vs two X2 blocks](figures/engine_two_blocks.png)
+
+| layer | tiles | one block | two blocks | cut | predicted cut | model error |
+|---|---|---|---|---|---|---|
+| conv | 4 | 374,437 | 172,450 | 53.9 % | 53.9 % | ≤ 0.01 % |
+| depthwise | 4 | 135,146 | 68,315 | 49.5 % | 49.5 % | ≤ 0.03 % |
+| pointwise | 8 | 238,406 | 122,496 | 48.6 % | 48.6 % | ≤ 0.04 % |
+| fully connected | 5 | 309,211 | 174,880 | 43.4 % | 43.4 % | ≤ 0.02 % |
+
+One block programs while the other computes. A1 assumed this; the RTL measurement confirms it, and A1's cost model
+predicts every cut. Source: `x2c sim engine2 --sim` (BM behavioral X2, 1-bit cells).
+
+## Chip builds
+
+| design | logic cells | pins | X2 | Fmax | V0 bitstream audit |
+|---|---|---|---|---|---|
+| `x2_engine2` (1-bit) | 710 / 2160 | 35 / 36 | 2 / 2 | 16.7 MHz | 18177/18177 bits |
+| `x2_engine2_4bit` (the deployment engine) | 1790 / 2160 | 35 / 36 | 2 / 2 | 15.3 MHz | 47451/47451 bits |
+| A2's operators (`relu8`, `add8_sat`, `requant_i32_i8`) | per operator | ≤ 36 | — | ≥ 14 MHz | complete; netlist simulation = NumPy |
+
+The first 4-bit engine reached only 7.8 MHz (an accumulator multiplexer and a 32-bit adder in one clock); a registered
+read stage with forwarding fixed it. Source: `x2c build --example x2_engine2_4bit`, [chip.md](chip.md).
+
+## The conv epilogue on the chip
+
+The chip finishing a conv itself (TFLite-exact requant, then SiLU as a 256-entry table) so the host reads 1 byte
+per output instead of a 4-byte sum ([x2.md](x2.md#the-conv-epilogue-on-the-chip-x2_engine2_epi)).
+
+| check | result |
+|---|---|
+| YOLO26n convs whose whole sum fits one tile | 16 of 102 (11 followed by SiLU), 25.1 % of the conv output values |
+| those 16 finished the operator's way vs TFLite | 16/16 exact, 4,392,000 values |
+| requant as adds and shifts vs TFLite's C code | proved for every input (Yosys SAT) |
+| Verilog vs model in simulation | 5,136/5,136 values; 9 planted bugs caught |
+| 4-bit engine + epilogue on the chip | does not fit: 2419/2160 logic cells |
+| 1-bit engine + epilogue on the chip | fits: 1378/2160 logic cells, 26/36 RAM, 4/18 multipliers, 36/36 pins, 17.36 MHz, audit 37602/37602 bits |
+| YOLO26n read-back saved | 3.8 % (351.0 to 337.8 MB per image) |
+
+The finding is negative, and measured. Read-back is dominated by the convs whose sums are split over several tiles,
+which the epilogue cannot reach, so for a YOLO-size model it is not worth its cells (beside the 4-bit engine it does not fit
+at all). It does pay for models
+whose layers fit one tile (the small MobileNetV2: all 17 layers), and a bigger crossbar or on-chip partial-sum storage
+would extend it to the big convs.
+
+## Formal proofs
+
+25/25 (`x2c formal`): the operators and the epilogue's requant equal independent specifications for **all** inputs (Yosys SAT), the
+chip-synthesized netlists equal their RTL, Verilator lint is clean, the engine handshake passes a bounded check, and
+deliberately broken copies are caught. The proof found a real bug in the chip's stock signed-multiply map (below).
+
+## The agents with a real model
+
+`qwen/qwen3-coder` through OpenRouter, 3 runs, about US$0.05 per full run (`x2c eval agents --llm openrouter
+--repeat 3`). The model proposes; a validator, checker or oracle decides.
+
+| agent | over 3 runs | note |
+|---|---|---|
+| A1 | legal plan 3/3 | the small MobileNetV2 has one legal plan: this shows rule-following, not choice |
+| A2 | 11/12 operators; 20/20 after a fix hint | the failures were one Verilog mistake (`8'sd-128`), now explained by a hint |
+| A2 bench (clocked) | 5/9: MAC 3/3, ALU 2/3, FIFO 0/3 | clocked designs are a real step up |
+| A3 | the model alone 34/36 causes; with the evidence checks 36/36 | its 2 wrong guesses were rejected by the evidence |
+| A4 | 13/13 planted bugs caught every run | 3 were caught only by the model's own generated tests |
+
+GPT and Claude models are not measured yet (the OpenRouter key in use is refused by them).
+
+## Are the tests strong enough? Mutation testing
+
+A test suite is only worth what it catches, so bugs are planted on purpose, one small change at a time (a flipped
+comparison, `+` for `-`, a constant off by one), and the tests must fail. A change that cannot alter any result is
+proven harmless (RTL: by Yosys SAT) or explained with a written reason (Python), and not counted.
+
+![Planted bugs the tests catch, per module](figures/mutation_scores.png)
+
+| suite | mutants | caught | harmless | missed |
+|---|---|---|---|---|
+| RTL checkers: 7 reference designs (`x2c eval mutation`) | 122 | 107 | 15 (SAT-proven) | 0 |
+| compiler Python: 7 modules (`x2c eval code-mutants`) | 1553 | 1346 | 207 (each explained) | 0 |
+
+The first runs did miss bugs, and each one led to a fix:
+- no test hit a rounding tie, so the 16 tie inputs were added;
+- the INT8 code was only checked by a test that is skipped without TFLite, so per-op tests were added;
+- the tool itself ran stale cached code, which is now fixed.
+
+Details: [verification.md](verification.md).
+
+## Findings for the chip team
+
+1. **Signed multiplies on the hard multiplier are wrong in the chip's stock map**: acc = -2³¹ gives +127 instead
+   of -128. A corrected map is used here without editing the chip repo; the latest upstream still has the original
+   ([chip.md](chip.md#signed-multiplies-on-the-hard-multipliers)).
+2. The repo's IOBUF simulation model has the enable inverted (simulation only), and `prims.v` LUTFF_SSE uses an
+   undeclared `R` ([verification.md](verification.md#operators-on-the-chip-x2c-chain---target-chip)).
+3. A 640 x 640 detector needs every weight reprogrammed per image and about 5.9 GB of host traffic per image (above).
+4. Finishing conv outputs on the chip (requant + SiLU) reaches only the convs whose sum fits one 32-row tile: 16 of
+   YOLO26n's 102, 3.8 % of its read-back. More crossbar rows, or partial-sum storage next to the engine, would change
+   that.
+5. Still needed from the team: the 4-bit cell programming commands and cell rule, ReRAM programming time, what drives
+   the pins on a real board, and how INT8 values become PWM.
+
+## Not proven yet
+
+- the configured fabric (the chip's tile RTL loaded with the bitstream) in simulation;
+- timing-annotated simulation;
+- silicon;
+- the 4-bit cell rule, which is assumed (the chip's X2 model is 1-bit; all 1-bit results are computed);
+- the engine beyond 10 clocks in the bounded check;
+- the agents with more than one model, and on designs or bugs from real users.

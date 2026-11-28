@@ -1,6 +1,8 @@
 """
 RTL agent (A2). The LLM writes Verilog for one eFPGA-side operator; verification.rtl_check decides pass/fail by running it in Yosys
 against a NumPy golden model. The LLM sees the checker's verdict (stage, errors, a few mismatching vectors) and may retry.
+Before submitting it can test drafts with test_verilog (free, up to 10): expected vs got on inputs it chooses, or on a
+default set drawn with another seed than the checker's, so a draft test is never the grading set.
 
 Rule: only a checker 'pass' counts. Nothing the LLM says about its own code is evidence. Verilog is saved only after a pass.
 Evidence level: Yosys RTL evaluation vs NumPy golden (NOT nextpnr, NOT bitstream, NOT silicon).
@@ -14,12 +16,17 @@ from x2c.verification.rtl_bench import EVIDENCE_LEVEL as BENCH_EVIDENCE
 from x2c.verification.rtl_check import EVIDENCE_LEVEL, OPS, check_rtl, describe_op
 
 MAX_SUBMISSIONS = 4
+MAX_TESTS = 10                      # test_verilog calls: free (not submissions), bounded
 
 RTL_PROMPT = """You are the RTL agent (A2) for an eFPGA compiler flow. You write small, synthesizable, purely combinational Verilog.
 Rules:
 1. Call get_spec first. Use exactly the module name and ports it lists (names, directions, widths); declare them signed.
-2. Call submit_verilog with the complete module text. The checker runs it in Yosys on test vectors against a golden model.
-3. If it fails, read the stage and errors, fix the code, and submit again. Only a checker 'pass' counts.
+2. Test your draft with test_verilog before submitting: it compiles the module and shows expected vs got on a few
+   inputs; give your own `inputs` (a list of {port: value}) to try corner cases: overflow, the most negative value,
+   rounding ties. Tests are free (up to 10) and do not count as submissions.
+3. Call submit_verilog with the complete module text only when your tests pass. The checker runs it in Yosys on many
+   more vectors against a golden model. If it fails, read the stage and errors, test the fix, and submit again
+   (at most 4 submissions). Only a checker 'pass' counts.
 4. No clocks, registers, latches, memories, `include, or system tasks. Mind widths: sums and products need extra bits before saturating.
 5. Never claim the design is verified, synthesized or tested on hardware; say only what the checker reported.
 6. Finish with one plain sentence on the outcome."""
@@ -27,9 +34,11 @@ Rules:
 BENCH_PROMPT = """You are the RTL agent (A2) for an eFPGA compiler flow. You write synthesizable Verilog for one hardware block.
 Rules:
 1. Call get_spec first. Use exactly the module name and ports it lists (names, directions, widths, signedness).
-2. Call submit_verilog with the complete module text. The checker turns it into gates and flip-flops with Yosys and
-   simulates it, cycle by cycle, against a golden model on many test sequences.
-3. If it fails, read the stage, errors and mismatches (cycle, output, expected, got, inputs), fix it, submit again.
+2. Test your draft with test_verilog before submitting (free, up to 10): it builds and simulates the design on
+   other random sequences than the final checker and reports mismatches.
+3. Call submit_verilog with the complete module text when your tests pass. The checker turns it into gates and
+   flip-flops with Yosys and simulates it, cycle by cycle, against a golden model on many test sequences. If it fails,
+   read the stage, errors and mismatches (cycle, output, expected, got, inputs), fix it, submit again (at most 4).
    Only a checker 'pass' counts.
 4. Clocked blocks: registers only in always @(posedge clk); synchronous active-high rst; registers start at random
    values in the test, so reset every register the outputs depend on. Combinational blocks: no clock, registers or
@@ -62,6 +71,11 @@ def reference(op):
 RTL_TOOL_SCHEMAS = [
     {"name": "get_spec", "description": "Return the operator specification (module name, ports, behaviour).",
      "input_schema": {"type": "object", "properties": {}}},
+    {"name": "test_verilog", "description": "Free draft test (not a submission, up to 10): compile the module and show "
+     "expected vs got on a few inputs. Optional `inputs`: your own list of {port: integer} (fabric operators only).",
+     "input_schema": {"type": "object", "properties": {"verilog": {"type": "string"},
+                                                       "inputs": {"type": "array", "items": {"type": "object"}}},
+                      "required": ["verilog"]}},
     {"name": "submit_verilog", "description": "Check a complete Verilog module; returns pass/fail with stage and errors.",
      "input_schema": {"type": "object", "properties": {"verilog": {"type": "string"}}, "required": ["verilog"]}},
 ]
@@ -100,16 +114,35 @@ class MockRTLLLM:
     def send_tool_results(self, results, force_final=False):
         name, res = results[0]
         if name == "get_spec":
+            return Action("tool_calls", calls=[("test_verilog", {"verilog": reference(self.op)})])
+        if name == "test_verilog":
             return Action("tool_calls", calls=[("submit_verilog", {"verilog": reference(self.op)})])
-        return Action("final", text=f"[mock] submitted reference Verilog for {self.op}")
+        return Action("final", text=f"[mock] tested, then submitted the reference Verilog for {self.op}")
 
 
 class _Session:
     def __init__(self, op):
-        self.op, self.attempts, self.last, self.best_pass = op, 0, None, None
+        self.op, self.attempts, self.last, self.best_pass, self.tests = op, 0, None, None, 0
 
     def get_spec(self):
         return describe(self.op)
+
+    def test_verilog(self, verilog, inputs=None):
+        """A draft test: other inputs than the grading set; never saves, never counts as a submission."""
+        if self.tests >= MAX_TESTS:
+            return {"status": "fail", "errors": [f"test limit ({MAX_TESTS}) reached: submit with submit_verilog"]}
+        self.tests += 1
+        if suite_of(self.op) == "bench":
+            if inputs:
+                return {"error": "own inputs are for the fabric operators; for this block test_verilog runs other "
+                                 "random sequences than the final checker"}
+            res = check_bench(self.op, verilog, seed=7)
+        else:
+            from x2c.verification.rtl_check import try_vectors
+            res = check_rtl(self.op, verilog, vectors=try_vectors(self.op, inputs), show=16)
+        out = {k: v for k, v in res.items() if k != "evidence_level"}
+        out["note"] = f"draft test {self.tests}/{MAX_TESTS}: not a submission; the checker uses more vectors"
+        return out
 
     def submit_verilog(self, verilog):
         if self.best_pass is not None:
@@ -187,7 +220,7 @@ def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path=
             f"// The checker rejected it at stage '{last.get('stage')}': {(last.get('errors') or [''])[0]}\n"
             "// Saved only to diagnose the failure; nothing uses this file.\n" + last["verilog"], encoding="utf-8")
     return {"op": op, "verified": ok, "verilog_path": path, "failed_attempt_path": failed_path,
-            "last_mismatches": (last.get("mismatches") or [])[:6] if not ok else [], "attempts": session.attempts, "stopped": stopped, "steps": steps,
+            "last_mismatches": (last.get("mismatches") or [])[:6] if not ok else [], "attempts": session.attempts, "draft_tests": session.tests, "stopped": stopped, "steps": steps,
             "llm_error": llm_error, "last_stage": last.get("stage"), "last_errors": (last.get("errors") or [])[:4],
             "last_hints": last.get("hints") or [],
             "vectors": (session.best_pass or {}).get("vectors"), "llm_summary_unverified": text[:600],

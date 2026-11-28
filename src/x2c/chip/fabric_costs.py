@@ -29,6 +29,8 @@ BLOCKS = {                       # what the eFPGA can host -> the design that im
     "requant": "chain_requant_i32_i8",           # int32 accumulator -> int8 (multiplier, shift, zero point)
     "engine_ops": "x2_engine2_ops",              # engine + requant + relu + add in ONE design (36 pins): measured together
     "engine_rqrelu": "x2_engine2_rqrelu",        # engine + requant + relu (no add) in one design (36 pins)
+    "engine_epi": "x2_engine2_epi1",             # 1-bit engine + the conv epilogue (requant + SiLU table), 36 pins
+                                                 # (with the 4-bit engine: 2601/2160 cells, does not fit)
 }
 COMBINED = (("engine_ops", ("requant", "relu", "add")), ("engine_rqrelu", ("requant", "relu")))
 OPERATORS = ("requant", "relu", "add")
@@ -86,7 +88,7 @@ def load(root=ROOT):
 def estimate(blocks, costs=None):
     """Resource use of one design holding these blocks (each once, time-shared) and whether it fits the budget."""
     costs = costs or load()
-    ops = set(blocks) - {"x2_engine", "engine_ops", "engine_rqrelu"}
+    ops = set(blocks) - {"x2_engine", "engine_ops", "engine_rqrelu", "engine_epi"}
     if "x2_engine" in blocks and ops <= set(OPERATORS):
         for name, holds in COMBINED:                                   # a real combined design that holds them all
             combined = costs["blocks"].get(name) or {}
@@ -136,7 +138,11 @@ def blocks_for(net):
     return list(dict.fromkeys(need)), sorted(set(unknown))
 
 
-def main():
+def main(argv=None):
+    import argparse
+    argparse.ArgumentParser(prog="x2c chip costs", description="Measured fabric cost per block (engine, relu, add, "
+                            "requant, the combined designs) from chip_build/<design>/ -> specifications/fabric_costs.json; "
+                            "without builds, the stored table.").parse_args(argv)
     m = measure()
     if not any(b.get("status") == "measured" for b in m["blocks"].values()):
         print("no chip builds in chip_build/ here (run this in Ubuntu after the builds); stored table:")

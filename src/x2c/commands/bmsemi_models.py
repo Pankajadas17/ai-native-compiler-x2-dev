@@ -1,6 +1,8 @@
 """x2c bmsemi models [--full]
 Runs real-model workloads (MNIST edge filter, DeepGate INT8 autoencoder) on the X2 simulator.
 --full computes the entire 28x28 MNIST map (784 X2 passes per digit) instead of the 10x10 crop."""
+from x2c.script_help import help_requested
+help_requested(__doc__)
 import json, sys
 from x2c.verification import tools
 out = tools.run_model_workloads(full="--full" in sys.argv)

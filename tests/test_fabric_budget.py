@@ -116,11 +116,25 @@ def test_the_validator_recomputes_the_efpga_view(hw):
     assert any("plan.efpga is missing" in e for e in validate_partition(g, gone, hw))
 
 
-def test_a_plan_over_the_frozen_budget_is_rejected(hw, monkeypatch):
-    big = copy.deepcopy(fabric_costs.load())
-    big["blocks"]["x2_engine"]["used"]["logic_cells"] = 2100       # engine + requant + relu + add > 2160
-    monkeypatch.setattr(fabric_costs, "load", lambda root=None: big)
-    g = graph()
+def _over_budget_errors(g, hw, monkeypatch, costs):
+    monkeypatch.setattr(fabric_costs, "load", lambda root=None: costs)
     plan = plan_from_targets(g, hw, {n.name: t for n, t in zip(g.nodes, ["io", "x2", "efpga", "x2", "efpga", "io"])})
-    errs = validate_partition(g, plan, hw)
-    assert any(e.startswith("over the frozen fabric budget: logic_cells") for e in errs)
+    return [e for e in validate_partition(g, plan, hw) if e.startswith("over the frozen fabric budget: logic_cells")]
+
+
+def test_a_plan_over_the_frozen_budget_is_rejected(hw, monkeypatch):
+    """Both routes of fabric_costs.estimate, whatever chip_build/ holds on this machine (a laptop with the combined
+    engine builds measures them fresh; the stored table has none)."""
+    g = graph()
+    base = fabric_costs.load()
+    # 1. no combined design built: the per-block sum, engine + requant + relu + add > 2160
+    big = copy.deepcopy(base)
+    for name, _ in fabric_costs.COMBINED:
+        big["blocks"].pop(name, None)
+    big["blocks"]["x2_engine"]["used"]["logic_cells"] = 2100
+    assert _over_budget_errors(g, hw, monkeypatch, big)
+    # 2. a combined design built on the chip (engine + all three operators in one design) that is over the budget
+    combined = copy.deepcopy(base)
+    combined["blocks"]["engine_ops"] = {"design": "x2_engine2_ops", "status": "measured", "fmax_mhz": 14.0,
+                                        "used": {"logic_cells": 2200, "pins": 35, "x2_blocks": 2}}
+    assert _over_budget_errors(g, hw, monkeypatch, combined)

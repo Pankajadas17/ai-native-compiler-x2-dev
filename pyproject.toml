@@ -39,3 +39,10 @@ x2c = "x2c.cli:main"
 testpaths = ["tests"]
 pythonpath = [".", "src"]
 markers = ['slow: heavier tests (real-model workloads); skip with -m "not slow"']
+
+[tool.ruff.lint]                      # uvx ruff check src tests  (the checks the code is kept clean against)
+select = ["F", "E9", "B006", "B904"]  # pyflakes (unused / undefined / redefined), syntax errors, two bug-prone patterns
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["F811"]                  # pytest fixtures imported by name and used as parameters
+"tests/toy_*.py" = ["F841"]           # deliberately simple fixtures that mutation testing runs as they are

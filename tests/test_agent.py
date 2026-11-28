@@ -156,7 +156,6 @@ def test_agent_reports_workload_facts(tmp_path):
 
 # ------------------------------------------------------------ the agent on OpenAI's Agents SDK (stand-in model, no key)
 def _scripted(steps):
-    from tests.fake_model import calls_so_far
     def s(messages, request):
         n = sum(1 for m in messages if m.get("role") == "assistant")
         kind, value = steps[min(n, len(steps) - 1)]

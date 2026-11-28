@@ -4,7 +4,6 @@ Plan = generated ONCE against the healthy backend from coverage gaps only, then 
 (--llm mock uses the deterministic baseline planner; groq/openrouter let a real model write the specs.)
 """
 import argparse, os, sys
-import numpy as np
 from x2c.agents.harness import OpenRouter
 from x2c.agents.llm_client import MockPlannerLLM, GroqLLM
 from x2c.agents.test_agent import plan_tests

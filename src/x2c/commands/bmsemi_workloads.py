@@ -1,4 +1,6 @@
 """x2c bmsemi workloads  -> runs the conv workloads and prints a table + writes reports/workload_report.json"""
+from x2c.script_help import help_requested
+help_requested(__doc__)
 from x2c.verification import tools
 out = tools.run_workloads()
 rep = __import__("json").load(open(out["report_path"]))

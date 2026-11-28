@@ -7,7 +7,10 @@ written here the way TFLite's reference kernels compute it in integers:
   ADD / SUB            both inputs << 20, each scaled by s_i / (2 max s), summed, scaled by 2 max s / (2^20 s_out)
   QUANTIZE int8->int8  (x - zp_in) -> MultiplyByQuantizedMultiplier(s_in / s_out) + zp_out
   LOGISTIC             a 256-entry table built in float32: round(sigmoid(s_in (q - zp_in)) / s_out) + zp_out
-  SOFTMAX              exp table in float32 over (max - x), sum, round(e / (sum s_out)) + zp_out
+  SOFTMAX              exp table in float32 over (max - x), round(e / (sum s_out)) + zp_out. TFLite computes this in
+                       FLOAT32 and its sum's rounding depends on how TFLite was compiled, so a value that lands within
+                       1e-4 of x.5 can round the other way (measured: 2 of 7,680,000 values). check_ops reports such a
+                       value as a rounding edge, and run(anchor=FLOAT_OPS) proves every other op chained.
   data movement        PAD (with the zero point), STRIDED_SLICE, CONCATENATION, RESHAPE, TRANSPOSE, MAX_POOL_2D,
                        RESIZE_NEAREST_NEIGHBOR, REDUCE_MAX, GATHER, GATHER_ND, TILE, TOPK_V2, CAST, ...
 check_ops(): each op on the interpreter's OWN inputs must give the interpreter's output, bit for bit.
@@ -119,16 +122,34 @@ def _logistic(g, op, x):
     return [_out(g, op.outputs[0], lut[x.astype(np.int64) + 128])]
 
 
-def _softmax(g, op, x):
-    (si, _), (so, zo) = _q(g, op.inputs[0]), _q(g, op.outputs[0])
+def softmax_rescaled(g, op, x):
+    """The float value TFLite rounds for each output: e / (sum(e) s_out), e from an exp table over (max - x)."""
+    (si, _), (so, _) = _q(g, op.inputs[0]), _q(g, op.outputs[0])
     beta = op.options.get("beta", 1.0)
-    table = np.exp(np.float32(-si * beta) * np.arange(256, dtype=np.float32)).astype(np.float32)   # table[d] = e^(-s b d)
+    table = np.exp(np.float32(-np.float32(si) * np.float32(beta)) * np.arange(256, dtype=np.float32))
     xi = x.astype(np.int64)
-    d = xi.max(axis=-1, keepdims=True) - xi
-    e = table[d]
+    e = table[xi.max(axis=-1, keepdims=True) - xi]
     total = e.sum(axis=-1, dtype=np.float32, keepdims=True)
-    inv = np.float32(1) / (total * np.float32(so))
-    return [_out(g, op.outputs[0], np.clip(_round(e * inv) + zo, -128, 127))]
+    return e * (np.float32(1) / (total * np.float32(so)))
+
+
+def _softmax(g, op, x):
+    zo = _q(g, op.outputs[0])[1]
+    return [_out(g, op.outputs[0], np.clip(_round(softmax_rescaled(g, op, x)) + zo, -128, 127))]
+
+
+FLOAT_OPS = ("SOFTMAX",)            # computed in float32 by TFLite: the sum's rounding depends on its build
+EDGE = 1e-4                         # a difference is a rounding edge if our value is within EDGE of x.5
+
+
+def rounding_edges(g, op, ins, ours, theirs):
+    """For a float op: are ALL differences +-1 at a rounding edge (our pre-rounding value within EDGE of x.5)?"""
+    diff = np.asarray(ours).astype(np.int64) - np.asarray(theirs).astype(np.int64)
+    where = diff != 0
+    if not where.any():
+        return True, 0
+    v = softmax_rescaled(g, op, ins[0])[where]
+    return bool(np.all(np.abs(diff[where]) == 1) and np.all(np.abs(np.abs(v - np.floor(v)) - 0.5) < EDGE)), int(where.sum())
 
 
 # ---------------------------------------------------------------- data movement
@@ -233,19 +254,20 @@ OPS = {
 
 def conv_op(g, op, x, x2=None):
     """CONV_2D / DEPTHWISE_CONV_2D. x2=None: the integer formula (the X2 reproduces its accumulators, see
-    tflite_int8.check). x2=(cell_bits, hw): the accumulators of EVERY position come from the X2 path (1-bit: the exact
-    chip bytes on the engine model), then the offset correction and TFLite's requantization."""
+    tflite_int8.check). x2=(cell_bits, hw[, fast]): the accumulators of EVERY position come from the X2 path (1-bit: the
+    exact chip bytes on the engine model; fast: compiler/x2_fast, the same arithmetic as matrix products), then the
+    offset correction and TFLite's requantization."""
     L = T.conv_layer(g, op, x[0])
     if x2 is None:
         return [L["y"][None].astype(np.int8)]
-    y_u, _ = T.x2_sums(L, np.arange(L["u"].shape[0]), x2[0], x2[1])
+    y_u, _ = T.x2_sums(L, np.arange(L["u"].shape[0]), x2[0], x2[1], fast=len(x2) > 2 and x2[2])
     return [T.requantize(L, y_u + T.offset_correction(L))[None].astype(np.int8)]
 
 
-def execute(g, op, ins, x2=None):
-    """One op: inputs (arrays, None for an absent input) -> outputs."""
+def execute(g, op, ins, x2=None, conv=None):
+    """One op: inputs (arrays, None for an absent input) -> outputs. conv(g, op, ins): another conv executor."""
     if op.type in T.CONV_OPS:
-        return conv_op(g, op, ins[0], x2)
+        return conv(g, op, ins) if conv else conv_op(g, op, ins[0], x2)
     if op.type not in OPS:
         raise NotImplementedError(f"op {op.index}: {op.type} is not implemented")
     return OPS[op.type](g, op, *[x for x in ins if x is not None])
@@ -256,17 +278,30 @@ def _inputs(g, op, get):
             for i in op.inputs]
 
 
-def check_ops(g, it, types=None):
-    """Each op on the interpreter's own inputs == the interpreter's outputs. Returns rows per op."""
+def check_ops(g, it, types=None, evidence_dir=None):
+    """Each op on the interpreter's own inputs == the interpreter's outputs. Returns rows per op. With evidence_dir, a
+    mismatching op's inputs, TFLite's outputs and ours are saved there (op<N>_<TYPE>.npz) to debug without the image."""
     rows = []
     for op in g.ops:
         if types and op.type not in types:
             continue
         try:
-            outs = execute(g, op, _inputs(g, op, it.get_tensor))
+            ins = _inputs(g, op, it.get_tensor)
+            outs = execute(g, op, ins)
             diff = [int(np.sum(np.asarray(y) != it.get_tensor(o))) for y, o in zip(outs, op.outputs)]
+            edge = None
+            if sum(diff) and op.type in FLOAT_OPS:
+                edge = rounding_edges(g, op, [x for x in ins if x is not None], outs[0], it.get_tensor(op.outputs[0]))[0]
+            if evidence_dir is not None and sum(diff):
+                from pathlib import Path
+                Path(evidence_dir).mkdir(parents=True, exist_ok=True)
+                np.savez_compressed(Path(evidence_dir) / f"op{op.index}_{op.type}.npz",
+                                    **{f"in{k}": v for k, v in enumerate(ins) if v is not None},
+                                    **{f"tflite_out{k}": it.get_tensor(o) for k, o in enumerate(op.outputs)},
+                                    **{f"ours_out{k}": np.asarray(y) for k, y in enumerate(outs)})
             rows.append({"op": op.index, "type": op.type, "mismatches": sum(diff),
-                         "values": int(sum(np.asarray(it.get_tensor(o)).size for o in op.outputs))})
+                         "values": int(sum(np.asarray(it.get_tensor(o)).size for o in op.outputs)),
+                         **({"rounding_edges_only": edge} if edge is not None else {})})
         except NotImplementedError as e:
             rows.append({"op": op.index, "type": op.type, "error": str(e)})
     return rows
@@ -289,13 +324,18 @@ def x2_cost(g, op):
     return Ho * Wo * chip_x2.layer_tiles(a, hw)
 
 
-def run(g, x, it=None, on_op=None, x2_ops=(), x2=None):
+def run(g, x, it=None, on_op=None, x2_ops=(), x2=None, anchor=(), conv=None):
     """The whole model from input x with our own tensors only. With the interpreter `it`, every tensor is compared.
-    x2_ops: conv op indices whose accumulators come from the X2 path over the whole layer (x2 = (cell_bits, hw))."""
+    x2_ops: conv op indices whose accumulators come from the X2 path over the whole layer (x2 = (cell_bits, hw)).
+    anchor: op types whose outputs are TFLite's (e.g. FLOAT_OPS), so the rest of the chain is checked exactly.
+    conv: an executor for every conv (e.g. the X2 model over programmed cells, commands/deploy_tflite.x2_conv)."""
     t = {g.inputs[0]: np.asarray(x)}
     rows = []
     for op in g.ops:
-        outs = execute(g, op, _inputs(g, op, t.__getitem__), x2 if op.index in set(x2_ops) else None)
+        if op.type in anchor and it is not None:
+            outs = [it.get_tensor(o) for o in op.outputs]
+        else:
+            outs = execute(g, op, _inputs(g, op, t.__getitem__), x2 if op.index in set(x2_ops) else None, conv)
         for y, o in zip(outs, op.outputs):
             t[o] = np.asarray(y)
         if it is not None:

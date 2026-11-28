@@ -20,7 +20,6 @@ MODEL_WORKLOAD_REPORT = "reports/model_workload_report.json"
 GENERATED_REPORT = "reports/generated_report.json"
 BENCHMARK_REPORT = "reports/benchmark_report.json"
 _GENERATED = []     # test specs accepted so far (state used by coverage_gaps)
-from x2c.verification.report_paths import REPORTS_DIR  # noqa: E402  (one definition, shared with A3's tools)
 _BACKEND = {"fn": x2_matmul_report}
 
 

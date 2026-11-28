@@ -3,19 +3,29 @@ X2 adapter - the ONLY file in x2c that talks to the BMsemi X2 simulator.
 
 It calls the ORIGINAL simulator inside the (read-only) BMsemi_Model clone.
 There is deliberately NO fallback: if the real simulator cannot be imported,
-we crash loudly instead of silently using a NumPy stand-in.
+we crash loudly instead of silently using a NumPy stand-in. The import happens when the simulator is first USED, so
+the commands that load this file still start (and show --help) where BMsemi_Model is not present.
 
 Level of verification: Python behavioral simulation (NOT RTL, NOT silicon).
 """
 import numpy as np
 
-try:
-    from BMsemi_Model.bm_models.core.pe import simulate
-except ModuleNotFoundError as e:  # no silent fallback on purpose
-    raise ModuleNotFoundError(
-        "Cannot import the real BMsemi simulator. Run this from the project folder "
-        "and make sure the BMsemi_Model folder is inside it (see README)."
-    ) from e
+_SIMULATE = None
+
+
+def simulate(cfg):
+    """The BMsemi simulator's simulate(cfg), imported on first use (no fallback: a clear error if it is missing)."""
+    global _SIMULATE
+    if _SIMULATE is None:
+        try:
+            from BMsemi_Model.bm_models.core.pe import simulate as real
+        except ModuleNotFoundError as e:  # no silent fallback on purpose
+            raise ModuleNotFoundError(
+                "Cannot import the real BMsemi simulator. Run this from the project folder "
+                "and make sure the BMsemi_Model folder is inside it (see README)."
+            ) from e
+        _SIMULATE = real
+    return _SIMULATE(cfg)
 
 
 def x2_vecmat_full(weights, vec):

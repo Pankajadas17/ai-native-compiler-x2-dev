@@ -149,7 +149,7 @@ def test_session_rejects_unknown_tools_arguments_and_garbage():
 def test_audit_log_written(out):
     run_rtl_agent(MockRTLLLM("relu8"), "relu8", **out)
     rows = [json.loads(l) for l in open(out["log_path"], encoding="utf-8")]
-    assert [r["tool"] for r in rows] == ["get_spec", "submit_verilog"] and rows[1]["status"] == "pass"
+    assert [r["tool"] for r in rows] == ["get_spec", "test_verilog", "submit_verilog"] and rows[2]["status"] == "pass"
 
 
 def test_unknown_op_raises():
@@ -186,7 +186,7 @@ def test_on_the_harness_a_rejected_design_is_sent_back_until_the_checker_passes(
     with FakeModel(_a2_model([("submit", bad), ("say", "Done, relu8 is correct."), ("submit", REFERENCE_VERILOG["relu8"]),
                               ("say", "relu8 passed the checker.")])) as fm:
         r = run_rtl_agent(harness.OpenRouter(model="fake", base_url=fm.url), "relu8", **out)
-    assert fm.tools_offered() == ["get_spec", "submit_verilog"]
+    assert sorted(fm.tools_offered()) == ["get_spec", "submit_verilog", "test_verilog"]
     assert r["verified"] and r["attempts"] == 2 and r["end_of_turn_sendbacks"] == 1 and r["model"] == "fake"
     assert (tmp_path / "rtl" / "relu8.v").read_text() == REFERENCE_VERILOG["relu8"]
     reasons = [m["content"] for m in fm.all_chat() if "checker rejected" in str(m.get("content"))]
@@ -230,3 +230,46 @@ def test_the_hint_reaches_the_model_in_the_send_back():
     s.submit_verilog(REFERENCE_VERILOG["add8_sat"].replace("-8'sd128", "8'sd-128"))
     msg = end_check(s, ["submit_verilog"])
     assert "Hint:" in msg and "8'sd-128" in msg and "submit it again" in msg
+
+
+# ------------------------------------------------------------ A2's free draft test (test before submitting)
+def test_draft_tests_do_not_use_submissions_and_show_expected_vs_got():
+    s = _Session("add8_sat")
+    bad = REFERENCE_VERILOG["add8_sat"].replace("? 8'sd127 :", "? 8'sd126 :")      # saturates to 126, not 127
+    assert bad != REFERENCE_VERILOG["add8_sat"]
+    r = s.call("test_verilog", {"verilog": bad, "inputs": [{"a": 100, "b": 100}, {"a": 1, "b": 2}]})
+    assert r["status"] == "fail" and s.attempts == 0 and s.tests == 1
+    assert r["results"][0] == {"inputs": {"a": 100, "b": 100}, "expected": 127, "got": 126}
+    assert r["results"][1] == {"inputs": {"a": 1, "b": 2}, "expected": 3, "got": 3}
+    ok = s.call("test_verilog", {"verilog": REFERENCE_VERILOG["add8_sat"]})
+    assert ok["status"] == "pass" and len(ok["results"]) == ok["vectors"] <= 16 and s.attempts == 0
+
+
+def test_draft_test_inputs_are_checked():
+    s = _Session("add8_sat")
+    for bad in ([{"a": 1}], [{"a": 1, "b": 2, "c": 3}], [{"a": 300, "b": 0}], "not a list"):
+        assert "error" in s.call("test_verilog", {"verilog": REFERENCE_VERILOG["add8_sat"], "inputs": bad})
+
+
+def test_the_default_draft_set_is_not_the_grading_set():
+    from x2c.verification.rtl_check import checker_vectors, try_vectors
+    for op in ("requant_i32_i8", "x2_acc_step", "add8_sat"):
+        tv, cv = try_vectors(op), checker_vectors(op)
+        names = list(tv)
+        grading = set(zip(*[cv[k].tolist() for k in names]))
+        draft = list(zip(*[tv[k].tolist() for k in names]))
+        assert len(draft) <= 16 and sum(row not in grading for row in draft) > 0
+
+
+def test_draft_tests_are_bounded():
+    from x2c.agents.rtl_agent import MAX_TESTS
+    s = _Session("relu8")
+    for _ in range(MAX_TESTS):
+        s.call("test_verilog", {"verilog": REFERENCE_VERILOG["relu8"]})
+    r = s.call("test_verilog", {"verilog": REFERENCE_VERILOG["relu8"]})
+    assert r["status"] == "fail" and "limit" in r["errors"][0] and s.attempts == 0
+
+
+def test_the_mock_tests_then_submits(out):
+    r = run_rtl_agent(MockRTLLLM("relu8"), "relu8", **out)
+    assert r["verified"] and r["attempts"] == 1

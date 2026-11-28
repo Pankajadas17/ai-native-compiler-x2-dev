@@ -85,3 +85,46 @@ def test_the_run_stage_uses_a_new_input(monkeypatch, tmp_path):
     ok, facts, summary = P.st_run({"log": tmp_path / "10_run.log"})
     assert ok and len(calls) == 3 and all("--random" in c for c in calls) and "new random input" in summary
     assert [c[c.index("--engine") + 1] for c in calls] == [P.RUN_ENGINE[wl] for wl in P.WORKLOADS]
+
+
+def _fake_model_run(monkeypatch, tmp_path, run_ok=True):
+    calls = []
+    monkeypatch.setattr(P, "ROOT", tmp_path)
+    monkeypatch.setattr(P, "OUT", tmp_path / "pipeline")
+    monkeypatch.setattr(P, "_run", lambda name, cmd, log: (calls.append(cmd), log.write_text("ok\n"), (0, 0.1))[-1])
+    reports = {"deploy/mnist/report.json": {"ok": True, "x2_layers": 1, "checks": {}},
+               "deploy/mnist/chip_program/manifest.json": {"ok": True},
+               "deploy/mnist/run/run_report.json": {"ok": run_ok, "input": "random", "steps": [{"exact": run_ok}]}}
+    monkeypatch.setattr(P, "_json", lambda p: reports.get(p))
+    return calls
+
+
+def test_model_mode_runs_deploy_package_and_run_and_writes_its_own_report(monkeypatch, tmp_path):
+    calls = _fake_model_run(monkeypatch, tmp_path)
+    stages_before = P.STAGES
+    assert P.main(["--model", "mnist"]) == 0
+    assert [c[3] for c in calls] == ["deploy", "package", "run"] and "--random" in calls[2]
+    ev = json.loads((tmp_path / "pipeline" / "mnist" / "report.json").read_text())
+    assert ev["verdict"] == "PASS" and ev["stages_passed"] == "3/3"
+    assert P.STAGES is stages_before and P.OUT == tmp_path / "pipeline"          # the full pipeline is left as it was
+
+
+def test_model_mode_stops_at_the_first_failing_stage(monkeypatch, tmp_path):
+    _fake_model_run(monkeypatch, tmp_path, run_ok=False)
+    assert P.main(["--model", "mnist"]) == 1
+    ev = json.loads((tmp_path / "pipeline" / "mnist" / "report.json").read_text())
+    assert ev["verdict"] == "FAIL" and ev["stages"][-1]["key"] == "model-run" and not ev["stages"][-1]["ok"]
+
+
+def test_model_mode_rejects_an_unknown_model(monkeypatch, tmp_path):
+    _fake_model_run(monkeypatch, tmp_path)
+    assert P.main(["--model", "no_such_model"]) == 1
+    ev = json.loads((tmp_path / "pipeline" / "no_such_model" / "report.json").read_text())
+    assert "not found" in ev["stages"][0]["summary"] and ev["stages"][1]["status"].startswith("not run")
+
+
+def test_model_mode_passes_the_picture_to_the_run(monkeypatch, tmp_path):
+    pytest.importorskip("PIL")
+    calls = _fake_model_run(monkeypatch, tmp_path)
+    P.main(["--model", "mnist", "--image", "photo.png"])
+    assert calls[-1][-2:] == ["--image", "photo.png"]

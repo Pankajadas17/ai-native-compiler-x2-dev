@@ -1,0 +1,180 @@
+{
+ "bundle_repair": {
+  "lines": {
+   "print(f\"    x2c {' '.join(cmd)}  ->  {tail[0][:140]}\", flush=True)": "how much of a progress line is printed"
+  },
+  "mutants": {
+   "int_minus_1@44 | keep, it = [\"package\"], iter(deploy[1:])": "deploy[0] is the word 'deploy', which is not a flag: reading it too changes nothing"
+  }
+ },
+ "chip_program": {
+  "lines": {
+   "busy[b] = start + cost.get(kind, host_time[kind])": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)",
+   "cost = {\"program\": xs.PROGRAM_CMD, \"beat\": xs.BEAT, \"last\": xs.BEAT + xs.MVM}": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)",
+   "host_time = {\"program\": 2, \"beat\": 2, \"last\": 2, \"clear\": IDLE_CLOCKS + 1, \"read\": IDLE_CLOCKS + 4}": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)",
+   "now = start + host_time[kind]": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)"
+  },
+  "mutants": {
+   "Add_to_Sub@25 | out.append(((acc[d[\"bank\"]][d[\"acc\"]] + (1 << 31)) % (1 << 32)) - (1 << 31))      # the engine's int32": "a + 2^31 and a - 2^31 differ by 2^32: the same value modulo 2^32",
+   "FloorDiv_to_Mult@34 | half, nacc, split = cpw // 2, hw[\"x2\"][\"cols\"] // cpw, ENGINE_SPLIT[cb]": "more accumulators than the engine has: the real ones (0..nacc-1) hold the same values; reading a missing one still fails (tested)",
+   "Mult_to_FloorDiv@34 | val = r.count << ((slot % half) * cb + d[\"slice\"] * split)": "byte programs exist for 1-bit cells only (cb = 1): x * 1 is x // 1",
+   "int_minus_1@18 | n_slices = -(-8 // pkg.input_split_bits)": "1-bit cells: 8-bit slices, and -(-7 // 8) is 1 like -(-8 // 8)",
+   "int_minus_1@32 | acc = [[0] * nacc for _ in (0, 1)]": "the values of the 2-element tuple (0, 1) are not used, it only counts the two X2 blocks",
+   "int_minus_1@35 | acc = [[0] * nacc for _ in (0, 1)]": "the values of the 2-element tuple (0, 1) are not used, it only counts the two X2 blocks",
+   "int_minus_1@37 | i, busy, now = {0: 0, 1: 0}, {0: 0, 1: 0}, 0": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)",
+   "int_minus_1@40 | state = {b: np.zeros_like(pkg.cells[0]) for b in (0, 1)}": "every tile's cells have the same shape: zeros like the last tile are zeros like the first",
+   "int_minus_1@43 | i, busy, now = {0: 0, 1: 0}, {0: 0, 1: 0}, 0": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)",
+   "int_minus_1@47 | i, busy, now = {0: 0, 1: 0}, {0: 0, 1: 0}, 0": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)",
+   "int_minus_1@81 | blk = [X2Golden(cfg, rows=hw[\"x2\"][\"rows\"], cols=hw[\"x2\"][\"cols\"]) for _ in (0, 1)]": "the values of the 2-element tuple (0, 1) are not used, it only counts the two X2 blocks",
+   "int_minus_1@84 | blk = [X2Golden(cfg, rows=hw[\"x2\"][\"rows\"], cols=hw[\"x2\"][\"cols\"]) for _ in (0, 1)]": "the values of the 2-element tuple (0, 1) are not used, it only counts the two X2 blocks",
+   "int_plus_1@32 | acc = [[0] * nacc for _ in (0, 1)]": "the values of the 2-element tuple (0, 1) are not used, it only counts the two X2 blocks",
+   "int_plus_1@35 | acc = [[0] * nacc for _ in (0, 1)]": "the values of the 2-element tuple (0, 1) are not used, it only counts the two X2 blocks",
+   "int_plus_1@37 | i, busy, now = {0: 0, 1: 0}, {0: 0, 1: 0}, 0": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)",
+   "int_plus_1@43 | i, busy, now = {0: 0, 1: 0}, {0: 0, 1: 0}, 0": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)",
+   "int_plus_1@47 | i, busy, now = {0: 0, 1: 0}, {0: 0, 1: 0}, 0": "the host-time estimate that chooses how the two blocks' ops interleave: any interleaving that keeps each block's own order gives the same reads (test_each_block_keeps_its_own_order, the bytes tests)",
+   "int_plus_1@81 | blk = [X2Golden(cfg, rows=hw[\"x2\"][\"rows\"], cols=hw[\"x2\"][\"cols\"]) for _ in (0, 1)]": "the values of the 2-element tuple (0, 1) are not used, it only counts the two X2 blocks",
+   "int_plus_1@84 | blk = [X2Golden(cfg, rows=hw[\"x2\"][\"rows\"], cols=hw[\"x2\"][\"cols\"]) for _ in (0, 1)]": "the values of the 2-element tuple (0, 1) are not used, it only counts the two X2 blocks"
+  }
+ },
+ "epilogue": {
+  "lines": {},
+  "mutants": {
+   "Add_to_Sub@12 | acc = ((acc + (1 << 31)) % (1 << 32)) - (1 << 31)                      # the operator adds in 32 bits": "a + 2^31 and a - 2^31 differ by 2^32: the same value modulo 2^32",
+   "Add_to_Sub@22 | return p[\"table\"][x + 128]": "x - 128 is x + 128 - 256: NumPy's negative index into the 256 entries picks the same one",
+   "Lt_to_LtE@34 | return ((r + half - np.where((r < 0) & (e > 0), 1, 0)) >> e).astype(np.int64)": "they differ from r < 0 only at r = 0, where (0 + 2^(e-1) - 1) >> e and (0 + 2^(e-1)) >> e are both 0",
+   "int_minus_1@36 | s = E.execute(g, logistic, [x])[0]": "E.execute returns one output for LOGISTIC and MUL: [-1] is [0]",
+   "int_minus_1@45 | return np.asarray(E.execute(g, mul, ins)[0], dtype=np.int8)": "E.execute returns one output for LOGISTIC and MUL: [-1] is [0]",
+   "int_minus_1@62 | half = np.where(e > 0, np.left_shift(1, np.maximum(e - 1, 0).astype(np.int64)).astype(object), 0)": "the value under e = 0 is computed but np.where takes 0 there",
+   "int_plus_1@24 | x = np.arange(-128, 128, dtype=np.int8)": "a 257th table entry (129 wraps to -128 in int8) that no index x + 128 <= 255 reads",
+   "int_plus_1@38 | return ((r + half - np.where((r < 0) & (e > 0), 1, 0)) >> e).astype(np.int64)": "they differ from r < 0 only at r = 0, where (0 + 2^(e-1) - 1) >> e and (0 + 2^(e-1)) >> e are both 0"
+  }
+ },
+ "media": {
+  "lines": {
+   "d.text((x1 + 3, max(0, y1 - 13)), label, fill=(255, 255, 255))": "the label text's place (1 pixel) and colour (1 level of 255): cosmetic; the tests check the text sits inside its label"
+  },
+  "mutants": {
+   "Gt_to_GtE@7 | if k > 1:": "k = 1: resizing by 1 gives the same picture",
+   "Sub_to_Add@12 | return (np.asarray(img_640, dtype=np.int16) - 128).astype(np.int8)[None]": "x - 128 and x + 128 differ by 256: the same int8 after the cast",
+   "int_minus_1@11 | if k > 1:": "k = 1: resizing by 1 gives the same picture",
+   "int_minus_1@12 | k = max(1, -(-min_size // max(im.size)))": "k is at least 1 already (a ceiling of a positive number): max with 0 or 1 is the same",
+   "int_minus_1@29 | d.rectangle([x1, max(0, y1 - 14), x1 + tw, max(14, y1)], fill=(255, 64, 0))": "row -1 is outside the picture: Pillow clips the label at row 0 either way",
+   "int_minus_1@30 | y = (np.asarray(out_int8)[0].astype(np.float64) - zero_point) * scale": "the output is a batch of one: [-1] is [0]",
+   "int_minus_1@56 | d.rectangle([x1, y1, x2, y2], outline=(255, 64, 0), width=w)": "Pillow clamps colour values to 0..255: 256 is 255, -1 is 0",
+   "int_minus_1@80 | d.rectangle([x1, max(0, y1 - 14), x1 + tw, max(14, y1)], fill=(255, 64, 0))": "Pillow clamps colour values to 0..255: 256 is 255, -1 is 0",
+   "int_plus_1@47 | d.rectangle([x1, y1, x2, y2], outline=(255, 64, 0), width=w)": "Pillow clamps colour values to 0..255: 256 is 255, -1 is 0",
+   "int_plus_1@71 | d.rectangle([x1, max(0, y1 - 14), x1 + tw, max(14, y1)], fill=(255, 64, 0))": "Pillow clamps colour values to 0..255: 256 is 255, -1 is 0"
+  }
+ },
+ "tflite_exec": {
+  "lines": {
+   "constant_values=-(1 << 40))                                          # padding never wins": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
+   "if x.dtype.kind == \"f\" and dt.startswith(\"int\"):": "NumPy's float-to-int cast already truncates toward zero, so trunc + cast and a plain cast agree (the branch documents TFLite's rule)"
+  },
+  "mutants": {
+   "Add_to_Sub@39 | return [_out(g, op.outputs[0], lut[x.astype(np.int64) + 128])]": "x - 128 is x + 128 - 256: NumPy's negative index into the 256-entry table picks the same entry",
+   "GtE_to_Gt@20 | return np.where(x >= 0, np.floor(x + 0.5), np.ceil(x - 0.5))": "x = 0: floor(0.5) and ceil(-0.5) are both 0",
+   "Lt_to_LtE@60 | return bool(np.all(np.abs(diff[where]) == 1) and np.all(np.abs(np.abs(v - np.floor(v)) - 0.5) < EDGE)), int(where.sum())": "a value exactly 1e-4 from x.5: < or <= only differ on that single float, a tolerance choice, not a result",
+   "Sub_to_Add@55 | xp = np.pad(x.astype(np.int64), ((0, 0), (ph // 2, ph - ph // 2), (pw // 2, pw - pw // 2), (0, 0)),": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
+   "Sub_to_Add@80 | xp = np.pad(x.astype(np.int64), ((0, 0), (ph // 2, ph - ph // 2), (pw // 2, pw - pw // 2), (0, 0)),": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
+   "int_minus_1@114 | edge = rounding_edges(g, op, [x for x in ins if x is not None], outs[0], it.get_tensor(op.outputs[0]))[0]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@18 | t = {g.inputs[0]: np.asarray(x)}": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@19 | o = op.outputs[0]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@25 | return float(t.scale[0]), int(t.zero_point[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@26 | zo = _q(g, op.outputs[0])[1]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@27 | if g.tensors[op.inputs[0]].dtype == \"float32\":": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@27 | s, z = _q(g, op.inputs[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@29 | return np.maximum(v, 0) if o[\"half_pixel_centers\"] else v": "with half-pixel centers (i + 0.5) x scale is never negative, so the index is already >= 0 (TFLite keeps the guard too)",
+   "int_minus_1@29 | si, zi = _q(g, op.inputs[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@30 | L = T.conv_layer(g, op, x[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@30 | dt = g.tensors[op.outputs[0]].dtype": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@31 | return [_out(g, op.outputs[0], lut[x.astype(np.int64) + 128])]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@31 | return [_out(g, op.outputs[0], np.clip(_round(softmax_rescaled(g, op, x)) + zo, -128, 127))]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@31 | return [_out(g, op.outputs[0], np.clip(win.max(axis=(-1, -2)), lo, hi))]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@34 | Ho, Wo = g.tensors[op.outputs[0]].shape[1:3]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@36 | v = softmax_rescaled(g, op, ins[0])[where]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@38 | lo, hi = _act_range(g, op.outputs[0], o.get(\"activation\"))": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@39 | (si, _), (so, _) = _q(g, op.inputs[0]), _q(g, op.outputs[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@41 | (si, zi), (so, zo) = _q(g, op.inputs[0]), _q(g, op.outputs[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@47 | return float(t.scale[0]), int(t.zero_point[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@61 | (si, _), (so, _) = _q(g, op.inputs[0]), _q(g, op.outputs[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@63 | (si, zi), (so, zo) = _q(g, op.inputs[0]), _q(g, op.outputs[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_minus_1@85 | edge = rounding_edges(g, op, [x for x in ins if x is not None], outs[0], it.get_tensor(op.outputs[0]))[0]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
+   "int_plus_1@23 | return np.clip(q, -128, 127)": "a LUT is only built for LOGISTIC: sigmoid >= 0, so q >= the zero point >= -128 and the lower clip never acts",
+   "int_plus_1@24 | v = np.arange(-128, 128, dtype=np.int32)": "a 257th table entry (input 128) that no int8 input indexes",
+   "int_plus_1@37 | ph = max((Ho - 1) * sh + fh - H, 0) if o[\"padding\"] == \"SAME\" else 0": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
+   "int_plus_1@37 | pw = max((Wo - 1) * sw + fw - W, 0) if o[\"padding\"] == \"SAME\" else 0": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
+   "int_plus_1@66 | xp = np.pad(x.astype(np.int64), ((0, 0), (ph // 2, ph - ph // 2), (pw // 2, pw - pw // 2), (0, 0)),": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
+   "int_plus_1@71 | ph = max((Ho - 1) * sh + fh - H, 0) if o[\"padding\"] == \"SAME\" else 0": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
+   "int_plus_1@71 | pw = max((Wo - 1) * sw + fw - W, 0) if o[\"padding\"] == \"SAME\" else 0": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
+   "int_plus_1@78 | table = np.exp(np.float32(-np.float32(si) * np.float32(beta)) * np.arange(256, dtype=np.float32))": "a 257th table entry: max - x is at most 255, so it is never indexed",
+   "int_plus_1@85 | return [_out(g, op.outputs[0], np.clip(_round(softmax_rescaled(g, op, x)) + zo, -128, 127))]": "a probability is never negative, so the output is at least the zero point (>= -128): the lower clip never acts",
+   "int_plus_1@91 | xp = np.pad(x.astype(np.int64), ((0, 0), (ph // 2, ph - ph // 2), (pw // 2, pw - pw // 2), (0, 0)),": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it"
+  }
+ },
+ "tflite_int8": {
+  "lines": {
+   "\"seconds\": round(time.time() - t0, 1), \"kernels\": \"TFLite reference kernels (BUILTIN_REF)\"}": "timing in the report only",
+   "f\"{' g' + str(a['groups']) if a['groups'] > 1 else '':6s} {P:6d} pos  formula \"": "progress text only",
+   "r = np.where(s >= 0, s >> 31, -((-s) >> 31))                     # C integer division by 2^31 (toward zero)": "after the nudge |s| >= 2^30 - 1, so the sign test at 0, 1 or -1 picks the same side",
+   "return np.where((a == -(1 << 31)) & (np.asarray(b) == -(1 << 31)), (1 << 31) - 1, r)": "the saturation case needs b = -2^31, but b is a multiplier from quantize_multiplier, always in [2^30, 2^31)",
+   "row[\"seconds\"] = round(time.time() - t, 2)": "timing in the report only",
+   "say(f\"  [{n + 1:3d}/{len(convs)}] op {op.index:3d} {op.type[:9]:9s} {a['R']}x{a['S']} {a['C']:4d}->{a['K']:4d}\"": "progress text only"
+  },
+  "mutants": {
+   "GtE_to_Gt@22 | s = ab + np.where(ab >= 0, 1 << 30, 1 - (1 << 30))": "only ab = 0 or ab = -1 choose a different nudge, and both nudges give 0 for them",
+   "Lt_to_LtE@24 | th = (mask >> 1) + (x < 0)": "x = 0: the remainder is 0 and is never above the threshold either way",
+   "Sub_to_Add@16 | return (img.astype(np.int64) - 128).astype(np.int8)[None]": "x - 128 and x + 128 differ by 256: the same int8 after the cast",
+   "int_minus_1@14 | w = W[0].transpose(2, 0, 1)[:, None]                          # (K, 1, R, S)": "depthwise weights are (1, R, S, K): W[-1] is W[0]",
+   "int_minus_1@15 | if real == 0:": "real is a ratio of scales, never negative; for 0, frexp gives (0, 0) so the general path returns (0, 0) too",
+   "int_minus_1@27 | zi = int(Ti.zero_point[0])": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_minus_1@27 | zo = int(To.zero_point[0])": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_minus_1@28 | s = ab + np.where(ab >= 0, 1 << 30, 1 - (1 << 30))": "only ab = 0 or ab = -1 choose a different nudge, and both nudges give 0 for them",
+   "int_minus_1@33 | inp = it.get_input_details()[0]": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_minus_1@39 | ref = it.get_tensor(op.outputs[0])[0].astype(np.int64)": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_minus_1@43 | ref = it.get_tensor(op.outputs[0])[0].astype(np.int64)": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_minus_1@51 | lo = max(lo, zo + (int(round(-1 / To.scale[0])) if act == \"RELU_N1_TO_1\" else 0))": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_minus_1@52 | mult = [quantize_multiplier(np.float64(Ti.scale[0]) * np.float64(s) / np.float64(To.scale[0])) for s in sws]": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_minus_1@58 | L = conv_layer(g, op, it.get_tensor(op.inputs[0])[0])": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_minus_1@68 | Ti, Tw, To = g.tensors[ti], g.tensors[tw], g.tensors[op.outputs[0]]": "a conv has one output: [-1] is [0]",
+   "int_minus_1@76 | hi = min(hi, zo + int(round((6 if act == \"RELU6\" else 1) / To.scale[0])))": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_minus_1@87 | reads = cp.execute(cp.from_bytes(cp.to_bytes(prog.ops)), hw, X2Config(tdc_time_out=63))": "tdc_time_out 62 instead of 63 lowers the count ceiling to 16127; a column's count is at most 32 rows x 255 = 8160",
+   "int_minus_1@94 | mult = [quantize_multiplier(np.float64(Ti.scale[0]) * np.float64(s) / np.float64(To.scale[0])) for s in sws]": "a one-element list here (per-tensor activation quantization, a batch of one, a model with one input): [-1] is [0]",
+   "int_plus_1@18 | ph = pw = 0": "a pad of 1 goes after the last row/column (pad // 2 = 0 before it); no window reaches it",
+   "int_plus_1@23 | wf = w.reshape(K, -1)": "reshape(K, -2): NumPy takes any negative size as 'the rest', like -1",
+   "int_plus_1@28 | s = ab + np.where(ab >= 0, 1 << 30, 1 - (1 << 30))": "only ab = 0 or ab = -1 choose a different nudge, and both nudges give 0 for them",
+   "int_plus_1@28 | th = (mask >> 1) + (x < 0)": "x = 0: the remainder is 0 and is never above the threshold either way",
+   "int_plus_1@28 | ti, tw, tb = op.inputs[:3]": "a conv has exactly 3 inputs: [:4] is the same 3",
+   "int_plus_1@44 | ph, pw = max((Ho - 1) * sh + R - H, 0), max((Wo - 1) * sw + S - Wd, 0)": "a pad of 1 where none is needed goes after the last row/column (pad // 2 = 0 before it); no window reaches it",
+   "int_plus_1@49 | return np.random.default_rng(seed).integers(-128, 128, size=inp[\"shape\"]).astype(np.int8)": "the seeded random test input: every value is still an int8 (-129 and 128 wrap); only which random values change, and the checks compare against TFLite on that same input",
+   "int_plus_1@54 | return np.random.default_rng(seed).integers(-128, 128, size=inp[\"shape\"]).astype(np.int8)": "the seeded random test input: every value is still an int8 (-129 and 128 wrap); only which random values change, and the checks compare against TFLite on that same input",
+   "int_plus_1@66 | return -(128 + L[\"zp_in\"]) * L[\"w\"].reshape(L[\"attrs\"][\"K\"], -1).sum(axis=1) + L[\"bias\"]": "reshape(K, -2): NumPy takes any negative size as 'the rest', like -1",
+   "int_plus_1@76 | ph, pw = max((Ho - 1) * sh + R - H, 0), max((Wo - 1) * sw + S - Wd, 0)": "a pad of 1 where none is needed goes after the last row/column (pad // 2 = 0 before it); no window reaches it"
+  }
+ },
+ "x2_fast": {
+  "lines": {
+   "if len(_CACHE) > 256:": "the cache's size limit: memory only, every entry is keyed by the content it describes",
+   "pstep = max(1, POS_CHUNK // ((t1 - t0) * rows))": "how many positions or tiles go in one block of work: speed and memory only, the sums are the same"
+  },
+  "mutants": {
+   "FloorDiv_to_Mult@17 | n_slices = -(-8 // split)": "inputs are 8-bit (0..255): every slice past the first byte is X // 2^(8k) = 0 and adds nothing",
+   "Gt_to_GtE@77 | Xs = np.floor_divide(X, 1 << (si * split)) % (1 << split) if n_slices > 1 else X": "with one slice, X // 1 % 256 is X itself (inputs are 0..255), so both branches agree",
+   "Mult_to_FloorDiv@29 | src = np.full((T, rows), g * taps, dtype=np.int64)             # flat (group, tap) index; g*taps = a zero input": "rows and columns with no weights placed hold zero cells, so where they point (input, output) adds nothing",
+   "drop_USub@33 | col_out = np.full((T, cols), -1, dtype=np.int64)": "rows and columns with no weights placed hold zero cells, so where they point (input, output) adds nothing",
+   "int_minus_1@18 | n_slices = -(-8 // split)": "inputs are 8-bit (0..255): an extra slice is X // 2^8 = 0, and one fewer is still enough (8 // 8 = 1, 7 // 4 + 1 = 2)",
+   "int_minus_1@21 | used = co >= 0": "rows and columns with no weights placed hold zero cells, so where they point (input, output) adds nothing",
+   "int_minus_1@29 | rows = st[\"cells\"].shape[1]": "only used for the chunk size: how many positions or tiles go in one block of work: speed and memory only, the sums are the same",
+   "int_minus_1@34 | col_out = np.full((T, cols), -1, dtype=np.int64)": "rows and columns with no weights placed hold zero cells, so where they point (input, output) adds nothing",
+   "int_minus_1@70 | reads = cp.execute(prog.ops, pkg.hw, cfg or X2Config(tdc_time_out=63))": "tdc_time_out 62 instead of 63 lowers the count ceiling to 16127; a column's count is at most 32 rows x 255 = 8160",
+   "int_minus_1@88 | Xs = np.floor_divide(X, 1 << (si * split)) % (1 << split) if n_slices > 1 else X": "with one slice, X // 1 % 256 is X itself (inputs are 0..255), so both branches agree",
+   "int_plus_1@18 | n_slices = -(-8 // split)": "inputs are 8-bit (0..255): an extra slice is X // 2^8 = 0, and one fewer is still enough (8 // 8 = 1, 7 // 4 + 1 = 2)",
+   "int_plus_1@23 | M = M.reshape(-1, st[\"K\"])": "reshape with -2: NumPy takes any negative size as 'the rest', like -1",
+   "int_plus_1@29 | rows = st[\"cells\"].shape[1]": "only used for the chunk size: how many positions or tiles go in one block of work: speed and memory only, the sums are the same",
+   "int_plus_1@34 | col_out = np.full((T, cols), -1, dtype=np.int64)": "rows and columns with no weights placed hold zero cells, so where they point (input, output) adds nothing",
+   "int_plus_1@47 | flat = np.concatenate([patches.reshape(P, -1).astype(np.float64), np.zeros((P, 1))], axis=1)   # + the zero input": "reshape with -2: NumPy takes any negative size as 'the rest', like -1",
+   "int_plus_1@70 | y[p0:p0 + pstep] += (counts.reshape(counts.shape[0], -1) @ M) * float(1 << (si * split))": "reshape with -2: NumPy takes any negative size as 'the rest', like -1",
+   "int_plus_1@83 | flat = np.concatenate([patches.reshape(P, -1).astype(np.float64), np.zeros((P, 1))], axis=1)   # + the zero input": "a second zero input column: the zero input (index g*taps) is still zero"
+  }
+ }
+}

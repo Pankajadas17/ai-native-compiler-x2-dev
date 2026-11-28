@@ -43,6 +43,7 @@ src/x2c/
   verification/     checkers, operator chain, formal, failure rules
   inputs/           workload sources, schemas and normalizers
   bmsemi/           bridges to the team's private BMsemi_Model, and its benchmark
+  media.py          pictures in (letterbox, model inputs) and out (boxes, edge maps, JSON)
   paths.py          where the project folder is
 hardware/
   designs/          the X2 designs: recombiner, bridge, one- and two-block engines
@@ -52,6 +53,7 @@ hardware/
   test_designs/     small and deliberately broken designs for the flow tests
 specifications/     chip profile, hardware config, fabric costs, pinned repos
 tests/              the test suite and its fixtures (recorded runs, public stand-in graphs)
+docs/               guide.md (start here), results.md, the topic pages; figures/ (made by tools/make_figures.py)
 tools/              maintainer scripts (below)
 ```
 
@@ -97,6 +99,7 @@ the workflow and could change it to read a secret: give write access only to peo
 | `tools/prepush_check.py` | run before every push. It refuses API keys, `.env` files, the cloned repos, environments and generated folders. It warns about third-party imports that `pyproject.toml` does not list, large files and documents. `--pin` records the commits of the two cloned repos in `specifications/external_repos.json` |
 | `tools/export_public.py <folder>` | makes the public copy in another folder: every tracked file except the private ones, a content check (no private path, no team data, no key), then the test suite in the copy, where BMsemi_Model does not exist. Then it prints the push commands |
 | `tools/make_public_fixtures.py` | writes the public stand-in graphs (deterministic) |
+| `tools/make_figures.py` | redraws `docs/figures/*.png` for the results page from the measured numbers written in it, each with its source (`uv run --with matplotlib python tools/make_figures.py`) |
 | `tools/extract_bitstream_fixture.py` | makes a small, self-contained bitstream-audit fixture from a compiled FABulous project |
 
 ## Using a newer X2 model
@@ -121,3 +124,16 @@ reported, never guessed.
 
 Engine + relu + add + requant in one design would need about **1,976 / 2,160 cells, 4 / 18 MACC, 35 pins**, so it would
 fit. This is a sum of measurements, not a build. Building that combined design is the real test.
+
+## Keeping the code clean
+
+```console
+uvx ruff check src tests          # unused / undefined / redefined names, syntax errors, two bug-prone patterns
+uv run pytest -q tests/test_cli_help.py   # every x2c command explains itself (--help), also without BMsemi_Model
+```
+
+The lint rules are in `pyproject.toml` (`[tool.ruff.lint]`); the code passes them with no exceptions except pytest
+fixtures imported by name. A command may need BMsemi_Model, the chip tools or an API key to run, never to show its
+help: modules that use BMsemi import it when a function is first called (`bmsemi/x2_adapter.py`,
+`bmsemi/platform_ops.py`), still with no silent fallback.
+

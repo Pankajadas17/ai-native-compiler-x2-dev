@@ -18,7 +18,7 @@ from x2c.verification import chain_debug as cd
 from x2c.verification import fab_chain as fc
 from x2c.verification.fab_sim import make_fab_testbench, sim_vectors, tb_vector_count
 from x2c.verification.fab_wrap import wrapper_layout
-from x2c.verification.rtl_check import OPS, vectors_for
+from x2c.verification.rtl_check import vectors_for
 
 needs_bash = pytest.mark.skipif(sys.platform == "win32" or not (Path("/bin/bash").exists() or Path("/usr/bin/bash").exists()),
                                 reason="runs real bash (on Windows `bash` is WSL's launcher and cannot open Windows temp paths)")

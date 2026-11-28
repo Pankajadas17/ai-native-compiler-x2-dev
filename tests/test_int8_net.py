@@ -1,6 +1,5 @@
 """compiler/int8_net.py: module kinds from structure, INT8 lowering, the independent golden model, and the chip path
 (im2col -> X2 matmul with uint8 offsets -> exact correction -> epilogue -> host steps)."""
-import copy
 import json
 from collections import Counter
 from pathlib import Path

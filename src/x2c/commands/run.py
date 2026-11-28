@@ -142,14 +142,54 @@ def check(folder, x, r, is_test_input):
 
 
 def main(argv=None):
+    """x2c run with self-repair (--repair N, default 2; 0 = off): a failed run is diagnosed from its evidence and a
+    mechanical cause fixed (agents/bundle_repair.py), then the run is repeated."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("bundle", nargs="?")
+    ap.add_argument("--repair", type=int, default=2)
+    known, rest = ap.parse_known_args(argv)
+    if known.bundle is None or "-h" in rest or "--help" in rest:
+        return _main(argv)
+    from x2c.agents import bundle_repair
+    folder = Path(known.bundle)
+    report = folder / "run" / "run_report.json"
+
+    def once():
+        report.unlink(missing_ok=True)
+        rc = _main([known.bundle, *rest])
+        try:
+            rep = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            rep = None
+        return rc, rep
+    rc, record = bundle_repair.repair_run(folder, once, known.repair)
+    if record["attempts"]:
+        print(f"  self-repair: {record['status']} after {len(record['attempts'])} attempt(s)")
+        if report.is_file():
+            rep = json.loads(report.read_text(encoding="utf-8"))
+            rep["repair"] = record
+            report.write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")
+    return rc
+
+
+def _main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("bundle", help="a deploy bundle, e.g. deploy/mnist (with chip_program/ from x2c package)")
+    ap.add_argument("--repair", type=int, default=2, metavar="N",
+                    help="self-repair: up to N mechanical repairs of a failed run (agents/bundle_repair.py); 0 = off")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--input", help=".npy input, the same shape as the test input")
     g.add_argument("--random", type=int, metavar="SEED", help="a random input in the test input's value range")
+    g.add_argument("--image", help="a picture (PNG/JPG, or BMsemi's *_R_channel_*.txt): needs  uv run --with pillow")
     ap.add_argument("--engine", choices=sorted(ENGINES), default="python")
+    ap.add_argument("--check-bytes", type=int, default=1, metavar="N",
+                    help=".tflite bundles: positions per conv whose exact chip bytes are made and checked (default 1)")
     a = ap.parse_args(argv)
     folder = Path(a.bundle)
+    man = folder / "manifest.json"
+    if man.is_file() and json.loads(man.read_text(encoding="utf-8")).get("kind") == "tflite_int8":
+        return run_tflite_bundle(folder, a)
     test_x = np.load(folder / "expected.npz")["input"]
     if a.input:
         x = np.load(a.input)
@@ -159,6 +199,8 @@ def main(argv=None):
     elif a.random is not None:
         x = np.random.default_rng(a.random).integers(int(test_x.min()), int(test_x.max()) + 1, size=test_x.shape)
         source = f"random, seed {a.random}, values {int(test_x.min())}..{int(test_x.max())}"
+    elif a.image:
+        x, source = image_input(a.image, test_x), a.image
     else:
         x, source = test_x, "the bundle's test input"
     is_test = bool(np.array_equal(x, test_x))
@@ -170,6 +212,7 @@ def main(argv=None):
     y = r["tensors"][r["output"]]
     out = folder / "run"
     np.save(out / "output.npy", y)
+    files = write_outputs(np.asarray(y), out) if a.image else []
     rep = {"bundle": folder.as_posix(), "input": source, "engine": r["engine"], "ok": ok, "checked_against": against,
            "steps": r["rows"], "totals": r["totals"], "notes": r["notes"], "seconds": round(time.time() - t0, 1),
            "output_shape": list(np.shape(y)), "evidence_level": r["evidence"] + "; NOT the configured fabric, NOT silicon"}
@@ -177,7 +220,82 @@ def main(argv=None):
     bad = next((row["step"] for row in r["rows"] if not row["exact"]), None)
     print(f"  {sum(row['exact'] for row in r['rows'])}/{len(r['rows'])} steps exact against {against}")
     print(f"  {r['totals']['bytes']} bytes sent, {r['totals']['reads']} reads; output {list(np.shape(y))} -> {(out / 'output.npy').as_posix()}")
+    for f in files:
+        print(f"  wrote {f.as_posix()}")
     print(f"RUN {'EXACT' if ok else 'MISMATCH at ' + str(bad)}   [{rep['evidence_level']}]   {rep['seconds']} s")
+    return 0 if ok else 1
+
+
+def image_input(path, test_x):
+    """A picture -> the input of a classic bundle, by its shape: (1, 28, 28) binary (MNIST edge filter), or
+    (3, H, W) scaled into the test input's value range (a classifier)."""
+    from x2c import media
+    img = media.load_image(path)
+    if test_x.shape == (1, 28, 28):
+        return media.mnist_input(img)
+    if test_x.ndim == 3 and test_x.shape[0] == 3:
+        from PIL import Image
+        im = np.asarray(Image.fromarray(img).resize((test_x.shape[2], test_x.shape[1]), Image.BILINEAR), dtype=np.int64)
+        lo, hi = int(test_x.min()), int(test_x.max())
+        return (lo + im.transpose(2, 0, 1) * (hi - lo) // 255).astype(np.int64)
+    raise SystemExit(f"no picture adapter for the input shape {test_x.shape}")
+
+
+def write_outputs(y, out):
+    """The output as a file people can open: a 2-D map -> PNG, a vector -> the top-5 classes as JSON."""
+    from x2c import media
+    if y.ndim == 2:
+        return [media.save_gray(y, out / "edge_map.png")]
+    if y.ndim == 1:
+        top = [{"class": int(i), "score": int(y[i])} for i in np.argsort(-y, kind="stable")[:5]]
+        return [media.save_json(top, out / "top5.json")]
+    return []
+
+
+def run_tflite_bundle(folder, a):
+    """x2c run on a bundle of x2c deploy --tflite (any INT8 .tflite model)."""
+    from x2c.commands import deploy_tflite as DT
+    test_x = np.load(folder / "expected.npz")["input"]
+    if a.input:
+        x = np.load(a.input).astype(np.int8)
+        if x.shape != test_x.shape:
+            raise SystemExit(f"--input has shape {x.shape}, the model takes {test_x.shape}")
+        source = a.input
+    elif a.random is not None:
+        x, source = np.random.default_rng(a.random).integers(-128, 128, size=test_x.shape).astype(np.int8), f"random INT8, seed {a.random}"
+    elif a.image:
+        from x2c import media
+        img = media.load_image(a.image)
+        if test_x.ndim != 4 or test_x.shape[3] != 3 or test_x.shape[1] != test_x.shape[2]:
+            raise SystemExit(f"no picture adapter for the input shape {test_x.shape} (a square RGB NHWC input is)")
+        boxed, letter = media.letterbox(img, test_x.shape[1])
+        x, source = media.yolo_input(boxed), f"{a.image} ({img.shape[1]} x {img.shape[0]}, letterboxed to {test_x.shape[1]})"
+    else:
+        x, source = test_x, "the bundle's test input"
+    print(f"RUN {folder.as_posix()} on {source} (fast engine model over the bundle's X2 cells)")
+    r = DT.run_bundle(folder, x, a.check_bytes, say=lambda s: print(s, flush=True))
+    out = folder / "run"
+    out.mkdir(parents=True, exist_ok=True)
+    y = r.pop("output")
+    np.save(out / "output.npy", y)
+    man = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    if a.image and y.ndim == 3 and y.shape[2] == 6:                       # (1, N, 6): boxes, score, class
+        from x2c import media
+        q = man["output"]
+        dets = media.yolo_detections(y, q["scale"][0], q["zero_point"][0], letter, test_x.shape[1])
+        r["detections"] = dets
+        media.save_json(dets, out / "detections.json")
+        media.draw_detections(img, dets, out / "result.png")
+        print(f"  {len(dets)} detections (score >= 0.25): "
+              + ", ".join(f"{d['name']} {d['score']}" for d in dets[:8]) + (" ..." if len(dets) > 8 else ""))
+        print(f"  wrote {(out / 'result.png').as_posix()} and detections.json")
+    t = r.get("tflite")
+    ok = r["bytes_checked_layers"]["exact"] == r["bytes_checked_layers"]["layers"] and (t is None or t["anchored_chain_exact"])
+    rep = {"bundle": folder.as_posix(), "input": source, "ok": ok, **r,
+           "evidence_level": "fast engine model over the X2 cells (== chip bytes on samples) + TFLite reference "
+                             "kernels; NOT the configured fabric, NOT silicon"}
+    (out / "run_report.json").write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")
+    print(f"RUN {'EXACT' if ok else 'MISMATCH'}   [{rep['evidence_level']}]   -> {(out / 'output.npy').as_posix()}")
     return 0 if ok else 1
 
 

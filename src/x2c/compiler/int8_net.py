@@ -78,7 +78,7 @@ def _rng(name, salt):
 
 def build_mobilenet(g):
     """INT8 lowering of the compiler-V2 graph. Random seeded weights (the artifact has none)."""
-    kinds, by = infer_kinds(g), g.by_name()
+    kinds = infer_kinds(g)
     alias, signed = {}, {}                                 # IR node -> tensor name it produces; tensor -> may be negative
     x = next(n for n in g.nodes if n.op == "input")
     net = Net(g.name, tuple(x.out.shape[1:]), False,
@@ -139,7 +139,7 @@ def _conv_ref(x, L):
     """x: signed int tensor (C, H, W). Plain loops over outputs: no im2col, no packing."""
     a = L.attrs
     C, H, Wd = x.shape
-    g, Cg, Kg = a["groups"], a["C"] // a["groups"], a["K"] // a["groups"]
+    Cg, Kg = a["C"] // a["groups"], a["K"] // a["groups"]
     st, pd, R, S = a["stride"], a["padding"], a["R"], a["S"]
     Ho, Wo = (H + 2 * pd - R) // st + 1, (Wd + 2 * pd - S) // st + 1
     out = np.zeros((a["K"], Ho, Wo), dtype=np.int64)

@@ -91,7 +91,6 @@ def test_hypothesis_and_reproduce_tools(make_report):
 
 
 # ---------- Groq "final answer as a fake tool call" recovery ----------
-import types as _types
 from x2c.agents.llm_client import GroqLLM as _GroqLLM
 
 
@@ -325,7 +324,7 @@ def test_time_budget_stops_endless_retries():
 
 
 def test_groq_client_gets_explicit_timeout_and_no_hidden_retries(monkeypatch):
-    groq = pytest.importorskip("groq")
+    pytest.importorskip("groq")
     monkeypatch.setenv("GROQ_API_KEY", "dummy")
     llm = GroqLLM()
     assert llm.client.max_retries == 0 and float(llm.client.timeout) == 45.0

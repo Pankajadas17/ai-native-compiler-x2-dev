@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from x2c.compiler.ir import IRGraph, IRNode, TensorType
+from x2c.compiler.ir import IRGraph, TensorType
 from x2c.compiler.ir_builder import build_ir_from_chain_workload, build_ir_from_compiler_graph
 from x2c.compiler.ir_validate import validate_ir
 from x2c.compiler.partition import load_hardware, propose_partition_baseline, validate_partition

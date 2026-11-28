@@ -1,13 +1,12 @@
 """A1 (mapping + chip schedule) on OpenAI's Agents SDK with a stand-in for OpenRouter (no key, no BMsemi_Model): the
 end-of-turn check sends the agent back until the VALIDATOR accepts its plan and, on the chip, its schedule; the system's
 plan and schedule are still decided by code afterwards. Graph: tests/x2_schedule_graphs.mini() with the chip config."""
-import json
 
 import pytest
 
 pytest.importorskip("agents", reason="the agent harness is an optional extra: uv sync --extra agents")
 
-from tests.fake_model import FakeModel, calls_so_far  # noqa: E402
+from tests.fake_model import FakeModel  # noqa: E402
 from tests.x2_schedule_graphs import mini  # noqa: E402
 from x2c.agents import harness as h  # noqa: E402
 from x2c.agents.mapping_agent import end_check, _Session, run_mapping_agent  # noqa: E402

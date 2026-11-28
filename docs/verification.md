@@ -4,6 +4,7 @@ Formal proofs and lint, mutation testing of the RTL checker, the operator chain 
 stage table.
 
 - [Mutation testing of the RTL checker: `x2c eval mutation`](#mutation-testing-of-the-rtl-checker-x2c-eval-mutation)
+- [Mutation testing of the compiler's Python: `x2c eval code-mutants`](#mutation-testing-of-the-compilers-python-x2c-eval-code-mutants)
 - [A4 on bugs nobody picked: `x2c eval a4-mutants`](#a4-on-bugs-nobody-picked-x2c-eval-a4-mutants)
 - [Formal proofs and lint: `x2c formal`](#formal-proofs-and-lint-x2c-formal)
 - [Operators on the chip: `x2c chain --target chip`](#operators-on-the-chip-x2c-chain---target-chip)
@@ -37,6 +38,61 @@ the recorded chip-chain and fabric simulations replay exactly those 485 vectors.
 Evidence level: Yosys RTL evaluation / gate-netlist simulation and Yosys SAT on the A2 designs (bounded for clocked
 designs; NOT nextpnr, NOT silicon). The mutants are single changes to our seven reference designs; this measures how
 well the checkers' vectors catch small bugs, not every possible bug.
+
+## Mutation testing of the compiler's Python: `x2c eval code-mutants`
+
+The same idea for the new Python that turns a model into chip bytes and checks it: plant one small bug, do the tests
+notice? `x2c eval code-mutants` (free, no network; about 1 hour for all modules on 2 cores, `--module M` for one) makes
+every single change a rule can make inside the functions of a module (`src/x2c/verification/pymutation.py`: `+`/`-`,
+`*`/`//`, comparisons, shifts, constants +/-1, a dropped minus or `not`, a negated condition, `and`/`or`), writes each
+into a throwaway copy of the project and runs that module's tests there (`src/x2c/verification/module_mutation.py`).
+
+| class | meaning | counted |
+|---|---|---|
+| caught | a test fails | yes |
+| explained | the tests pass, and `tests/mutation_equivalent.json` says why the change cannot alter a result (a branch that cannot run, a one-element list where `[-1]` is `[0]`, progress text, timing) | no |
+| survived | the tests pass and nothing explains it: a missing test | yes, a gap |
+
+Score = caught / (mutants - explained). An explanation names the rule, the column and the line's code, not its line
+number, so it stays valid when code above it moves. `--strict` exits 1 if anything survived.
+
+Result (2026-11-27, `x2c eval code-mutants`, all seven modules):
+
+| module | what it is | mutants | caught | explained | survived | score | first run |
+|---|---|---|---|---|---|---|---|
+| `x2_fast` | fast engine model | 109 | 83 | 26 | 0 | **100%** | 78% |
+| `chip_program` | the chip's bytes, their engine model | 359 | 326 | 33 | 0 | **100%** | 84% |
+| `tflite_exec` | INT8 executor, 23 op types | 424 | 375 | 49 | 0 | **100%** | 45% |
+| `tflite_int8` | INT8 convs + requantization | 353 | 286 | 67 | 0 | **100%** | 48% |
+| `bundle_repair` | self-repair of deployed bundles | 79 | 75 | 4 | 0 | **100%** | 95% |
+| `media` | images in, pictures / JSON out | 131 | 111 | 20 | 0 | **100%** | 45% |
+| `epilogue` | the conv epilogue's arithmetic (requant + table) | 98 | 90 | 8 | 0 | **100%** | 87% |
+| **total** | | **1553** | **1346** | **207** | **0** | **100%** | |
+
+"First run" is before the tests below were added (and with the bytecode fault of finding 1, so only roughly right).
+The 207 explained mutants are listed with their reason in `tests/mutation_equivalent.json`; the commonest reasons are
+`[-1]` for `[0]` on a one-element list, a branch that cannot run (e.g. the saturation case needs a negative
+multiplier), padding past the last row that no window reads, the host-time estimate that only orders the two blocks'
+ops, progress text and timing.
+
+**Findings.**
+1. *Our own tool lied at first.* Python reuses a module's cached bytecode (`.pyc`) when the file's size and modification
+   second match. A one-character mutant often has the size of the one before it, so a copy could run the PREVIOUS
+   mutant's code: some bugs were reported caught or survived for the wrong mutant. The copies now never write bytecode
+   (`PYTHONDONTWRITEBYTECODE=1`), and `tests/test_module_mutation.py` checks that.
+2. *The strongest test hid gaps.* The INT8 executor and convolution code were mainly checked by the real-YOLO test,
+   which needs the TFLite runtime and the model file; without them it is skipped. The first scores were 45-48%. Each op
+   now also has a test against an independent scalar copy of TFLite's reference kernel on fake tensors
+   (`tests/test_tflite_exec_ops.py`: ADD/SUB on all 65,536 INT8 pairs, MUL, BATCH_MATMUL with transposes, QUANTIZE,
+   DEQUANTIZE, LOGISTIC and SOFTMAX tables bit for bit, PAD, CONCATENATION, MAX_POOL, all four resize modes, CAST,
+   GATHER, TOPK, convs on every X2 path, `check_ops` evidence files), so they run everywhere.
+3. *Rounding ties.* Random accumulators almost never land exactly half-way. New tests use multipliers that make every
+   odd accumulator a tie (M = 2^30), powers of two for the final divide, the negative-nudge boundary acc x M = -(2^30+1),
+   multipliers above 1 (a left shift) and the mantissa that rounds up to 2^31.
+4. *Small real defects found:* the image-size error printed `np.int64(2)` instead of `2` (`tflite_int8.model_input`).
+
+Evidence level: the project's pytest suites on mutated copies; a high score means small bugs in these modules are
+noticed, NOT that the code is proven correct.
 
 ## A4 on bugs nobody picked: `x2c eval a4-mutants`
 

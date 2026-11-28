@@ -6,6 +6,7 @@ Deploy an AI model onto the BM Labs chip (sky130-reram-fpga: X2 crossbars + FABu
     x2c deploy --workload mnist
     x2c deploy --workload mobilenetv2 --sim          # Ubuntu terminal: also every layer on the 1-bit two-block engine
     x2c deploy --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --synthetic   # without BMsemi_Model
+    x2c deploy --tflite model.tflite                  # ANY fully INT8 .tflite (YOLO26n...): commands/deploy_tflite.py
 
 What it does (the agents' roles in brackets):
   1. IR of the model (BMsemi compiler graph / chain workload, or --ir JSON)
@@ -40,6 +41,7 @@ from x2c.compiler.ir import IRGraph  # noqa: E402
 from x2c.compiler.partition import load_hardware  # noqa: E402
 
 WORKLOADS = ("mobilenetv2", "deepgate", "mnist")
+BUNDLE_FORMAT = 2                   # 2: the bundle records the arguments that made it (deploy_args), for repairs
 ENGINE = "x2_engine2_4bit"
 EVIDENCE_4BIT = "Python X2 model, 4-bit cells (ASSUMED cell rule sum(pwm*level): x2_facts cell_compute_4bit is missing)"
 EVIDENCE_RTL = "RTL simulation of the two-block engine with the chip repo's behavioral X2 (1-bit cells)"
@@ -284,6 +286,10 @@ def run_a3(net, gold, t, rows, matmul, llm_name="mock", model=None):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if any(x == "--tflite" or x.startswith("--tflite=") for x in argv):      # any INT8 .tflite: its own deploy path
+        from x2c.commands import deploy_tflite
+        return deploy_tflite.main(argv)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--workload", choices=WORKLOADS, required=True)
     ap.add_argument("--ir", help="IR JSON instead of reading BMsemi_Model")
@@ -359,6 +365,7 @@ def main(argv=None):
     sched = a1.get("schedule") or {}
     evidence = " + ".join([EVIDENCE_4BIT] + ([EVIDENCE_RTL] if sim else [])) + "; NOT the configured fabric, NOT silicon"
     report = {"workload": a.workload, "model": net.name, "ok": all(checks.values()), "checks": checks,
+              "bundle_format": BUNDLE_FORMAT, "deploy_args": ["deploy", *argv],
               "steps": len(rows4), "x2_layers": sum(1 for s in net.steps if isinstance(s, N.Layer)),
               "output": np.asarray(gold[net.output]).tolist() if np.asarray(gold[net.output]).size <= 64 else "see expected.npz",
               "a1": {"final_source": a1.get("final_source"), "schedule_source": sched.get("source"),

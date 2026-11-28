@@ -20,7 +20,8 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
   agent gets the reason as the next message and must continue. The checks:
   - A3: it read the evidence first, answered with one JSON object with every key, and chose a cause from the menu
     (at most 2 send-backs). Whether that cause is supported by the evidence is still decided by code after the run.
-  - A2: the Yosys-vs-NumPy checker passed one of its submissions, or no submission is left (at most 3 send-backs). The
+  - A2 (test before submitting: `test_verilog` compiles a draft and shows expected vs got on inputs A2 chooses,
+    or on a default set drawn with another seed than the checker's; free, up to 10, never a submission): the Yosys-vs-NumPy checker passed one of its submissions, or no submission is left (at most 3 send-backs). The
     Verilog is saved only after a checker pass; what the model says about its own design is never evidence.
     For mistakes models make again and again the checker adds a fix hint (`rtl_check.FIX_HINTS`), shown only when both
     the Yosys error and the submitted code match, for example `8'sd-128` (a minus after the base: write `-8'sd128`).
@@ -214,16 +215,24 @@ The target is TFLite's **reference** kernels. Its optimized and XNNPACK kernels 
 int8->int8, LOGISTIC (a 256-entry float32 table), SOFTMAX (a float32 exp table), and the data movement and index ops
 (PAD with the zero point, STRIDED_SLICE, CONCATENATION, RESHAPE, TRANSPOSE, MAX_POOL_2D, RESIZE_NEAREST_NEIGHBOR,
 REDUCE_MAX, TOPK_V2, GATHER, GATHER_ND, TILE, CAST, FLOOR_MOD, LESS). Results (random inputs):
-- **op by op on TFLite's own inputs: 440/440 ops exact** (25 op types);
-- **chained from the input with our own tensors only: every tensor and the 300 output boxes equal TFLite's**;
-- with the 12 smallest conv layers computed WHOLE by the 1-bit chip bytes (or by the 4-bit X2 model), still every
-  tensor equal (`--chain-x2 N`, default 4).
+- **op by op on TFLite's own inputs: every op exact**, except SOFTMAX now and then: TFLite computes it in float32,
+  and how its sum rounds depends on how TFLite was compiled, so a value within 1e-4 of x.5 can round the other way.
+  Measured on 24 runs of both SOFTMAX ops: 2 of 7,680,000 values, each off by 1 at such an edge (BMsemi's bus image:
+  1 of 320,000). The check accepts a SOFTMAX difference only if it is +-1 AND at a rounding edge; anything else fails;
+- **chained from the input with the 2 SOFTMAX outputs taken from TFLite (`anchor`): all 440 ops exact**, so every
+  other op is proven end to end;
+- the same with the 12 smallest conv layers computed WHOLE by the 1-bit chip bytes (or by the 4-bit X2 model):
+  every tensor equal (`--chain-x2 N`, default 4);
+- fully our own (our SOFTMAX too): the run reports how many of the 300 x 6 output values differ and whether the
+  detections are the same (with the bus image one SOFTMAX edge value moves later tensors, so this is reported, not
+  required).
 Work split: X2 = the 102 convolutions; host = 338 ops (88 LOGISTIC + 92 MUL are the SiLUs, then the slicing,
 concatenation, attention and box selection). The file's last QUANTIZE puts the boxes (0..1 coordinates), the scores
 (0..1) and the class ids (0..79) on ONE scale (0.306), so its INT8 output keeps only about 4 levels of each box
 coordinate and score: a property of this export, not of the chip.
-Still to do: put this into `x2c deploy` / `x2c package` / `x2c run` (bytes per layer for YOLO, the host ops in the
-runner) and move the cheap host ops (SiLU table, ADD, requant) onto the eFPGA operators.
+Since G35/G36 this is deployed and run like any model: `x2c deploy --tflite` (every conv on the fast X2 model, the
+chip bytes checked per layer), `x2c run` on new inputs and pictures ([deploy.md](deploy.md#any-int8-tflite-model-x2c-deploy---tflite-file-commandsdeploy_tflitepy)).
+Still open: move the cheap host ops (SiLU table, ADD, requant) onto the eFPGA operators.
 
 ### Results (graphs built with `compiler.ir`)
 
@@ -296,6 +305,25 @@ Guards: at most N repairs per operator (0..5; the pipeline uses 2); the same rep
 twice (if the cause came back, the repair did not help); a repair never edits a check, the golden model or a test.
 The report keeps every attempt (`results[].repair`: cause, who named it, action, verdict after). With
 `--llm openrouter` the `regen_rtl` repair calls the paid model for A2, the same as `--regen-rtl`.
+
+### Self-repair of deployed bundles: `x2c run --repair N` (`agents/bundle_repair.py`)
+The same lane for the stages after deploy (on by default, N = 2; `--repair 0` turns it off). A failed run is
+diagnosed from its evidence (the bundle's files, the error, `run_report.json`) and only a mechanical cause is fixed:
+
+| cause | evidence | repair |
+|---|---|---|
+| `package_missing` | `chip_program/cells.npz` absent | `x2c package` with the arguments the bundle recorded |
+| `bundle_incomplete` | a bundle file absent | `x2c deploy` again, recorded arguments |
+| `model_file_changed` | the `.tflite` SHA-256 differs from the deploy's | `x2c deploy --tflite` again |
+| `engine_sim_not_finished` | the RTL replay wrote no result | the run again |
+| `bundle_format_old`, `model_file_missing`, `tool_missing` | no recorded arguments / the file moved / Pillow, TFLite or Icarus absent | stops with the exact command |
+| `numbers_wrong` | the run finished and a step is not exact | stops: the first wrong step, and `x2c fix` for a code bug on the X2 path |
+
+Every bundle now records how it was made (`deploy_args` in `report.json` / `manifest.json`, `package_args` in
+`chip_program/manifest.json`, `bundle_format` 2), so a repair re-runs exactly the original command. The guards of the
+chain repairs apply: at most N repairs, never the same repair twice for the same cause, and nothing that judges a
+result is edited. Tested by breaking bundles on purpose (cells deleted, `host_program.json` deleted, a wrong engine,
+a missing tool, a changed model file, an old bundle): the first two are repaired and end exact; the others stop.
 
 ### A3 in `x2c deploy` (`verification/deploy_debug.py`)
 When a deploy step is not exact (the X2 result differs from `expected.npz`), A3 runs by itself (`--a3-llm`, default

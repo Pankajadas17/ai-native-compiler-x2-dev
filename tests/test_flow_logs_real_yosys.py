@@ -1,7 +1,6 @@
 """Step 12b: the Yosys parser against REAL Yosys output (fixtures), including warnings that hide broken designs."""
 from pathlib import Path
 
-import pytest
 
 from x2c.verification.flow_logs import check_flow, parse_yosys_log
 

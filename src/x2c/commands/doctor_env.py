@@ -1,6 +1,8 @@
 """Run this FIRST. It proves you are talking to the real X2 simulator (not a stand-in)."""
+from x2c.script_help import help_requested
+help_requested(__doc__)
 from x2c import paths
-import sys, pathlib
+import sys
 root = paths.ROOT
 print("Python:", sys.version.split()[0])
 if (root / "bm_models").exists():

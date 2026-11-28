@@ -20,7 +20,6 @@ import json
 import shutil
 import sys
 import time
-from pathlib import Path
 
 ROOT = paths.ROOT
 
@@ -68,6 +67,12 @@ def main(argv=None):
             r = F.prove_spec(op, rtl.replace(old, new, 1), WORK / "spec" / f"{op}_mutant", env)
             rows.append(row(f"spec {op} (broken copy: {old} -> {new})", "counterexample", r["result"],
                             json.dumps(r.get("values", {}))))
+        r = F.prove_epilogue(WORK / "spec" / "epilogue", env)
+        rows.append(row("spec epilogue requant (add-and-shift == TFLite C code, every product and shift)", "proved",
+                        r["result"], f"{r['seconds']} s"))
+        r = F.prove_epilogue(WORK / "spec" / "epilogue_mutant", env, mutate=True)
+        rows.append(row("spec epilogue requant (broken copy: no negative correction)", "counterexample", r["result"],
+                        json.dumps(r.get("values", {}))))
     if "netlist" in parts:
         print("NETLIST: chip synthesis of each operator vs its RTL, every input (repo primitive models)")
         for op in F.OPS:

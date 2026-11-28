@@ -1,4 +1,3 @@
-import pytest
 from x2c.verification import workloads, tools
 from x2c.verification.failure_classifier import classify_failure
 from tests import faults

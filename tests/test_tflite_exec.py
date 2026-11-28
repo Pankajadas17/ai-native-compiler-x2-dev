@@ -1,12 +1,11 @@
 """The INT8 executor (verification/tflite_exec.py): each op family against an independent scalar copy of TFLite's
 reference kernel or a plain definition, on fake tensors; the real YOLO26n file (op by op and chained) when present."""
-import os
-from pathlib import Path
 from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
 
+from tests.conftest import yolo_full_int8_file
 from x2c.verification import tflite_exec as E
 from x2c.verification import tflite_int8 as T
 from tests.test_tflite_int8 import _c_mbqm
@@ -93,16 +92,9 @@ def test_a_missing_op_is_reported_not_guessed():
         E.execute(graph([("int8", (2,), 1.0, 0)]), op("HARD_SWISH", [0], [0]), [np.zeros(2, np.int8)])
 
 
-def _real_file():
-    for p in (os.environ.get("X2C_TFLITE_FULL"),
-              Path(__file__).resolve().parents[1] / "BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite"):
-        if p and Path(p).is_file():
-            return Path(p)
-    return None
-
 
 def test_real_yolo26n_whole_model_equals_tflite():
-    path = _real_file()
+    path = yolo_full_int8_file()
     if path is None:
         pytest.skip("yolo26n_full_integer_quant.tflite not here (BMsemi_Model or X2C_TFLITE_FULL)")
     pytest.importorskip("ai_edge_litert")
@@ -112,7 +104,37 @@ def test_real_yolo26n_whole_model_equals_tflite():
     x = T.model_input(it, seed=4)
     T.run_model(it, x)
     rows = E.check_ops(g, it)
-    assert len(rows) == 440 and not [r for r in rows if r.get("error") or r.get("mismatches")]
-    out, chained, _ = E.run(g, x, it)
+    assert len(rows) == 440 and not [r for r in rows if r.get("error") or (r["mismatches"] and not r.get("rounding_edges_only"))]
+    out, chained, _ = E.run(g, x, it, anchor=E.FLOAT_OPS)
     assert not [r for r in chained if r["mismatches"]]
     assert np.array_equal(out[g.outputs[0]], it.get_tensor(g.outputs[0]))
+
+
+def test_softmax_difference_counts_only_at_a_rounding_edge():
+    rng = np.random.default_rng(5)
+    x = rng.integers(-128, 128, (400, 256)).astype(np.int8)
+    g = graph([("int8", x.shape, 0.13, -17), ("int8", x.shape, 1 / 256, -128)])
+    sm = op("SOFTMAX", [0], [1], beta=1.0)
+    ours = E.execute(g, sm, [x])[0]
+    frac = np.abs(np.abs(E.softmax_rescaled(g, sm, x) % 1) - 0.5)
+    near, far = np.unravel_index(np.argmin(frac), x.shape), np.unravel_index(np.argmax(frac), x.shape)
+    assert frac[near] < E.EDGE < frac[far]
+    for idx, want in ((near, True), (far, False)):
+        theirs = ours.copy()
+        theirs[idx] += 1
+        assert E.rounding_edges(g, sm, [x], ours, theirs) == (want, 1)
+    theirs = ours.copy()
+    theirs[near] += 2                                                            # off by 2 is never a rounding edge
+    assert E.rounding_edges(g, sm, [x], ours, theirs)[0] is False
+
+
+def test_anchoring_takes_the_interpreters_values_for_float_ops():
+    x = np.arange(-4, 4, dtype=np.int8).reshape(1, 8)
+    g = graph([("int8", (1, 8), 0.1, 0), ("int8", (1, 8), 1 / 256, -128)])
+    g.ops, g.inputs, g.outputs = [op("SOFTMAX", [0], [1], beta=1.0)], [0], [1]
+    planted = np.full((1, 8), 7, dtype=np.int8)
+    it = NS(get_tensor=lambda i: planted if i == 1 else x)
+    out, rows, _ = E.run(g, x, it, anchor=E.FLOAT_OPS)
+    assert np.array_equal(out[1], planted) and rows[0]["mismatches"] == 0
+    out, rows, _ = E.run(g, x, it)
+    assert rows[0]["mismatches"] > 0                                             # not anchored: ours, not TFLite's

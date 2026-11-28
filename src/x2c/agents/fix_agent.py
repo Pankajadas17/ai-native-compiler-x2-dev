@@ -17,7 +17,6 @@ Demo mode (--demo-bug sign|offset) puts a known bug into the worktree only, to s
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time

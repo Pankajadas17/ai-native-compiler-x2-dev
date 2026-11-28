@@ -1,7 +1,7 @@
 """x2c bmsemi benchmark [--list] [--workload ID]
 Runs real BMsemi_Model workloads (read-only) through the verification pipeline and prints the stage table,
 per-workload results, findings and the audit digest. Report: reports/benchmark_report.json"""
-import argparse, json, sys
+import argparse, sys
 from x2c.inputs.bmsemi_source import ReadOnlyRepo
 from x2c.inputs.catalog import discover
 from x2c.inputs.normalize import all_workloads

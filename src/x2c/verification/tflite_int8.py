@@ -63,8 +63,9 @@ def multiply_by_quantized_multiplier(acc, M, shift):
 
 
 # ---------------------------------------------------------------- one conv layer of the graph
-def conv_layer(g, op, x_hwc):
-    """The layer's integer description + its accumulators over the whole layer, from its input tensor (H, W, C) int8."""
+def conv_layer(g, op, x_hwc, compute=True):
+    """The layer's integer description + its accumulators over the whole layer, from its input tensor (H, W, C) int8.
+    compute=False: only the description (patches, bias, requantization), not the accumulators from the weights."""
     ti, tw, tb = op.inputs[:3]
     Ti, Tw, To = g.tensors[ti], g.tensors[tw], g.tensors[op.outputs[0]]
     o = op.options
@@ -97,8 +98,10 @@ def conv_layer(g, op, x_hwc):
     bias = g.data(tb).astype(np.int64) if tb >= 0 else np.zeros(K, dtype=np.int64)
     Kg = K // groups
     wf = w.reshape(K, -1)
-    y_u = np.concatenate([u[:, gi] @ wf[gi * Kg:(gi + 1) * Kg].T for gi in range(groups)], axis=1)   # (P, K)
-    acc = y_u - (128 + zi) * wf.sum(axis=1) + bias
+    acc = None
+    if compute:
+        y_u = np.concatenate([u[:, gi] @ wf[gi * Kg:(gi + 1) * Kg].T for gi in range(groups)], axis=1)   # (P, K)
+        acc = y_u - (128 + zi) * wf.sum(axis=1) + bias
     sws = list(Tw.scale) if len(Tw.scale) > 1 else list(Tw.scale) * K
     mult = [quantize_multiplier(np.float64(Ti.scale[0]) * np.float64(s) / np.float64(To.scale[0])) for s in sws]
     zo = int(To.zero_point[0])
@@ -111,7 +114,7 @@ def conv_layer(g, op, x_hwc):
     rq = {"M": [m for m, _ in mult], "shift": [s for _, s in mult], "zp_out": zo, "lo": lo, "hi": hi}
     attrs = {"K": K, "C": C, "R": R, "S": S, "groups": groups, "stride": sh, "padding": None, "op": "conv2d"}
     L = {"attrs": attrs, "w": w, "u": u, "acc": acc, "zp_in": zi, "bias": bias, "out_shape": (Ho, Wo, K), "requant": rq}
-    L["y"] = requantize(L, acc)
+    L["y"] = requantize(L, acc) if compute else None
     return L
 
 
@@ -152,21 +155,26 @@ def model_input(it, seed=0, image=None):
     inp = it.get_input_details()[0]
     if image is not None:
         img = np.asarray(image)
-        if img.shape != tuple(inp["shape"][1:]):
-            raise ValueError(f"image shape {img.shape}, the model takes {tuple(inp['shape'][1:])}")
+        want = tuple(int(v) for v in inp["shape"][1:])
+        if img.shape != want:
+            raise ValueError(f"image shape {img.shape}, the model takes {want}")
         return (img.astype(np.int64) - 128).astype(np.int8)[None]
     return np.random.default_rng(seed).integers(-128, 128, size=inp["shape"]).astype(np.int8)
 
 
 # ---------------------------------------------------------------- the X2 path at sampled positions
-def x2_sums(layer, positions, cell_bits, hw):
-    """sum(u * w) per output on the X2 path at the given positions: (len(positions), K)."""
+def x2_sums(layer, positions, cell_bits, hw, fast=False):
+    """sum(u * w) per output on the X2 path at the given positions: (len(positions), K).
+    fast=True: the fast engine model (compiler/x2_fast: the same arithmetic as the bytes, as matrix products)."""
     from x2c.compiler import x2_pack as xp
     hw = copy.deepcopy(hw)
     hw["x2"]["cell_bits"] = cell_bits
     a = {k: layer["attrs"][k] for k in ("K", "C", "R", "S", "groups")}
     pkg = xp.pack_layer("layer", a, layer["w"], hw)
     P = layer["u"][positions]
+    if fast:
+        from x2c.compiler import x2_fast
+        return x2_fast.layer_sums(pkg, P), {"tiles": pkg.tiles}
     if cell_bits != 1:
         return xp.run_layer(pkg, P)[0], {"tiles": pkg.tiles}
     from x2c.chip.x2_golden import X2Config

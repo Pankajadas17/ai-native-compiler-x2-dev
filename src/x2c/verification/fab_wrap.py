@@ -227,6 +227,8 @@ def check_fab_wrapper(op, text):
             return {"status": "fail", "stage": "structure", "errors": [f"wrapper ports must be {want}, got {got}"]}
         # the registered build keeps the core combinational: the only state is the result register
         r2 = _run(["-p", f"read_verilog -sv w.v; hierarchy -top {top}; flatten; proc; opt; stat; write_json f.json"], d)
+        if r2.returncode != 0 or not Path(d, "f.json").is_file():
+            return {"status": "fail", "stage": "structure", "errors": ["yosys could not flatten the wrapper (registered build)"]}
         fm = json.loads(Path(d, "f.json").read_text())["modules"][top]
         flops = sum(int(c["parameters"].get("WIDTH", "0"), 2) for c in fm["cells"].values() if c["type"].startswith(FLOP_TYPES))
         want_flops = lay["out_width"] + (lay["in_width"] if lay["mode"] == "two_step" else 0)       # two-step: the stored input halves + the result
@@ -241,7 +243,7 @@ def check_fab_wrapper(op, text):
                            "evidence_level": EVIDENCE_LEVEL}
         vec = vectors_for(op)
         n = len(next(iter(vec.values())))
-        lines = [f"read_verilog -sv -D FAB_COMB w.v", f"hierarchy -top {top}", "flatten", "proc", "opt"]
+        lines = ["read_verilog -sv -D FAB_COMB w.v", f"hierarchy -top {top}", "flatten", "proc", "opt"]
         for i in range(n):
             word = 0
             for name, (lo, w) in lay["inputs"].items():

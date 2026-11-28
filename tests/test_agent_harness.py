@@ -187,7 +187,9 @@ def test_the_tool_log_and_the_schema_reaches_the_model_unchanged(xx, tmp_path):
     assert run["text"] == answer("bitstream_not_loaded")               # the accepted reply only, not every reply joined
 
 
-def failing(script, models, status, message, code_for={404: "model_not_found", 429: "rate_limit_exceeded"}):
+def failing(script, models, status, message, code_for=None):
+    code_for = code_for or {404: "model_not_found", 429: "rate_limit_exceeded"}
+
     def s(messages, request):
         if request.get("model") in models:
             return ("http", status, {"error": {"message": message, "code": code_for.get(status)}})

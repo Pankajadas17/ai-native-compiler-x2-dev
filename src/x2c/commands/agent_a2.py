@@ -55,7 +55,7 @@ def main(argv=None):
         r = run_rtl_agent(llm, op, out_dir=a.out_dir)
         results.append(r)
         tag = "VERIFIED" if r["verified"] else "NOT VERIFIED"
-        print(f"{op:16} {tag:13} attempts={r['attempts']} vectors={r['vectors']} stopped={r['stopped']}"
+        print(f"{op:16} {tag:13} attempts={r['attempts']} draft_tests={r.get('draft_tests', 0)} vectors={r['vectors']} stopped={r['stopped']}"
               + (f" | last: {r['last_stage']}: {r['last_errors'][0]}" if not r["verified"] and r["last_errors"] else "")
               + (f" | sent back {r['end_of_turn_sendbacks']}x" if r.get("end_of_turn_sendbacks") else "")
               + (f" | model: {r['model']}" if r.get("model") else "")

@@ -22,7 +22,6 @@ run within 0.05 % (x2c sim engine2). The one-block x2_engine.v runs only schedul
 from itertools import combinations
 
 from x2c.chip import x2_facts
-from x2c.compiler.ir import MATRIX_OPS
 
 # cycles; the fitted constants of the BEHAVIORAL model (tests/test_x2_schedule.py re-fits them). tile_costs reads the current
 # values from chip/x2_facts.py, so a silicon number put in specifications/x2_overrides.json is used without a code change.

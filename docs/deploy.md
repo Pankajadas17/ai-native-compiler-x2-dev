@@ -113,6 +113,49 @@ A new input is checked against a second, independent route: the 4-bit Python rep
 other packing, other executor). Results (public stand-in graphs, random input, seed 5): MNIST, MobileNetV2 and DeepGate
 all exact on the Python engine; MNIST (7 s) and MobileNetV2 (27 s) exact on the engine RTL. Writes `<bundle>/run/`.
 
+### Any INT8 `.tflite` model: `x2c deploy --tflite FILE` (`commands/deploy_tflite.py`)
+
+For a fully INT8 `.tflite` file (weights AND activations INT8, like BMsemi's `yolo26n_full_integer_quant.tflite`):
+1. every op is checked: CONV_2D / DEPTHWISE_CONV_2D go to the X2; the other ops run on the host, written as TFLite's
+   reference kernels (`verification/tflite_exec.py`, 23 op types); any other op is listed and the deploy stops;
+2. A1 plans and schedules the graph; every conv is packed into X2 tiles (1-bit cells: what the chip's commands
+   program) and saved in `cells.npz`;
+3. verified on a test input against TFLite's interpreter: every conv WHOLE on the **fast engine model**
+   (`compiler/x2_fast.py`: the X2's COMPUTE and the engine's adding rule as matrix products over the programmed cells,
+   the same arithmetic as the bytes) inside the chained model, with the float op (SOFTMAX) anchored to TFLite's values:
+   every tensor must be equal; each conv's fast model must equal the exact chip bytes at sampled positions; the
+   fully-our-own chain is reported. The offset correction's weight sums are measured on the cells (an all-ones input).
+
+`x2c run deploy/<name> --random 5` runs such a bundle on a new input: the X2 part from the bundle's cells, the host part
+from the model file (the bundle stores its path and SHA-256, never a copy), the chip bytes made for sampled positions
+of every conv and checked, and the result compared with TFLite when it is installed.
+
+| YOLO26n (BMsemi, fully INT8, 640 x 640) | |
+|---|---|
+| ops | 440: 102 convs on the X2, 338 on the host (23 op types) |
+| X2 tiles | 38,034 (1-bit cells) |
+| per image | 43.9 M MVMs, 1.35 G compute beats, about 5.9 GB of host bytes: the host makes them on the fly, layer by layer |
+| A1 schedule | about 369 s per image at 14 MHz (4-bit plan, both X2 blocks) |
+| deploy check | 440/440 ops exact chained (all convs whole on the X2 model, SOFTMAX anchored); fast model == chip bytes on 102/102 layers |
+| run on new inputs | 0/1800 output values differ from TFLite; about 1 minute per image on a laptop |
+
+The size is the real finding: a 640 x 640 detector on two 32 x 32 crossbars means every weight is reprogrammed for
+every image and the host link carries gigabytes per image. That is for the team: ReRAM programming time and the host
+link decide whether this is practical.
+
+### Real files in and out: `x2c run ... --image FILE` (`src/x2c/media.py`, needs `--with pillow`)
+
+| bundle | `--image` in | out (in `<bundle>/run/`) |
+|---|---|---|
+| a detector (`.tflite`, square RGB input, output (1, N, 6)) such as YOLO26n | PNG / JPG, or BMsemi's `bus_R_channel_640x640.txt` (the G and B files next to it are read too); letterboxed like Ultralytics (grey 114 padding) | `result.png`: boxes and COCO names on the ORIGINAL picture; `detections.json`: class, name, score, box in the original's pixels (score >= 0.25) |
+| MNIST edge filter | any picture -> 28 x 28, binary | `edge_map.png` (small maps enlarged, pixels kept sharp) |
+| a classifier (input (3, H, W)) | any picture, resized, scaled into the test input's range | `top5.json` |
+
+The picture is made from the exact output tensor that the run checked (against TFLite, or the bundle's replay), so
+it shows what the chip path computes. With YOLO26n note the model file's own limit: its INT8 output puts boxes,
+scores and class ids on one scale (0.306), so each box edge can only be at 0, 0.31, 0.61 or 0.92 of the frame and
+class ids above 78 cannot be represented: the boxes in `result.png` are as coarse as that file makes them.
+
 ### Still assumed or missing (reported in every `report.json`)
 
 - `cell_compute_4bit`: the 4-bit cell rule sum(pwm·level) is ASSUMED. The chip's X2 model is 1-bit only. Fill it in via `specifications/x2_overrides.json`.

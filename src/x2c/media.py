@@ -1,0 +1,118 @@
+"""Real files in and out of a deployed model: images in, pictures / JSON out (Pillow: uv run --with pillow ...).
+
+Inputs
+  load_image(path)        PNG / JPG / BMP (Pillow), or BMsemi's bus_R_channel_640x640.txt (+ _G_, _B_) -> RGB uint8
+  letterbox(img, size)    the Ultralytics preprocessing: keep the aspect ratio, pad with grey 114 to size x size
+  yolo_input(img)         letterboxed RGB -> the INT8 input of a fully INT8 YOLO (scale 1/255, zero point -128)
+  mnist_input(img)        any image -> 28 x 28, binary (the BMsemi edge filter's input)
+Outputs
+  yolo_detections(...)    the (1, N, 6) INT8 output (x1, y1, x2, y2 in 0..1 of the 640 frame, score, class) ->
+                          boxes in the ORIGINAL image's pixels, COCO names
+  draw_detections(...)    the boxes and labels drawn on the original image -> result.png
+  save_gray(...)          a 2-D map (an edge map) -> PNG, scaled to 0..255
+"""
+import json
+from pathlib import Path
+
+import numpy as np
+
+COCO = ("person bicycle car motorcycle airplane bus train truck boat traffic_light fire_hydrant stop_sign parking_meter "
+        "bench bird cat dog horse sheep cow elephant bear zebra giraffe backpack umbrella handbag tie suitcase frisbee "
+        "skis snowboard sports_ball kite baseball_bat baseball_glove skateboard surfboard tennis_racket bottle "
+        "wine_glass cup fork knife spoon bowl banana apple sandwich orange broccoli carrot hot_dog pizza donut cake "
+        "chair couch potted_plant bed dining_table toilet tv laptop mouse remote keyboard cell_phone microwave oven "
+        "toaster sink refrigerator book clock vase scissors teddy_bear hair_drier toothbrush").split()
+
+
+def _pil():
+    try:
+        from PIL import Image, ImageDraw
+        return Image, ImageDraw
+    except ImportError as e:
+        raise RuntimeError("images need Pillow: run the command as  uv run --with pillow x2c ...") from e
+
+
+def load_image(path):
+    """An RGB uint8 array (H, W, 3). BMsemi's channel text files: give any of bus_R/G/B_channel_640x640.txt."""
+    import re
+    path = Path(path)
+    if path.suffix == ".txt" and re.search(r"_[RGB]_channel", path.name):
+        from x2c.verification.tflite_conv import read_image
+        files = [path.with_name(re.sub(r"_[RGB]_channel", f"_{c}_channel", path.name)) for c in "RGB"]
+        return np.asarray(read_image(*files), dtype=np.uint8)
+    Image, _ = _pil()
+    return np.asarray(Image.open(path).convert("RGB"), dtype=np.uint8)
+
+
+def letterbox(img, size=640, fill=114):
+    """(size, size, 3) uint8 + how to map back: (scale, pad_x, pad_y)."""
+    Image, _ = _pil()
+    h, w = img.shape[:2]
+    r = min(size / h, size / w)
+    nw, nh = int(round(w * r)), int(round(h * r))
+    im = np.asarray(Image.fromarray(img).resize((nw, nh), Image.BILINEAR)) if (nw, nh) != (w, h) else img
+    out = np.full((size, size, 3), fill, dtype=np.uint8)
+    px, py = (size - nw) // 2, (size - nh) // 2
+    out[py:py + nh, px:px + nw] = im
+    return out, (r, px, py)
+
+
+def yolo_input(img_640):
+    """Letterboxed RGB uint8 -> (1, 640, 640, 3) INT8: pixel / 255 with zero point -128 is pixel - 128."""
+    return (np.asarray(img_640, dtype=np.int16) - 128).astype(np.int8)[None]
+
+
+def mnist_input(img, size=28, threshold=128):
+    Image, _ = _pil()
+    g = np.asarray(Image.fromarray(np.asarray(img)).convert("L").resize((size, size), Image.BILINEAR))
+    return (g >= threshold).astype(np.int64)[None]
+
+
+def yolo_detections(out_int8, scale, zero_point, letter, frame=640, conf=0.25):
+    """(1, N, 6) INT8 -> [{"class", "name", "score", "box": [x1, y1, x2, y2] in the original image's pixels}]."""
+    y = (np.asarray(out_int8)[0].astype(np.float64) - zero_point) * scale
+    r, px, py = letter
+    dets = []
+    for x1, y1, x2, y2, s, c in y:
+        if s < conf:
+            continue
+        cls = int(round(c))
+        box = [(x1 * frame - px) / r, (y1 * frame - py) / r, (x2 * frame - px) / r, (y2 * frame - py) / r]
+        dets.append({"class": cls, "name": COCO[cls] if 0 <= cls < len(COCO) else str(cls), "score": round(float(s), 3),
+                     "box": [round(float(v), 1) for v in box]})
+    return sorted(dets, key=lambda d: -d["score"])
+
+
+def draw_detections(img, dets, path):
+    Image, ImageDraw = _pil()
+    im = Image.fromarray(np.asarray(img, dtype=np.uint8)).convert("RGB")
+    d = ImageDraw.Draw(im)
+    w = max(2, im.width // 300)
+    for k in dets:
+        x1, y1, x2, y2 = k["box"]
+        d.rectangle([x1, y1, x2, y2], outline=(255, 64, 0), width=w)
+        label = f"{k['name']} {k['score']:.2f}"
+        tw = 6 * len(label) + 6
+        d.rectangle([x1, max(0, y1 - 14), x1 + tw, max(14, y1)], fill=(255, 64, 0))
+        d.text((x1 + 3, max(0, y1 - 13)), label, fill=(255, 255, 255))
+    im.save(path)
+    return path
+
+
+def save_gray(arr, path, min_size=280):
+    """A 2-D map -> PNG scaled to 0..255; small maps enlarged (nearest neighbour, pixels stay sharp)."""
+    Image, _ = _pil()
+    a = np.asarray(arr, dtype=np.float64)
+    a = a - a.min()
+    a = (255 * a / a.max()) if a.max() > 0 else a
+    im = Image.fromarray(a.astype(np.uint8))
+    k = max(1, -(-min_size // max(im.size)))
+    if k > 1:
+        im = im.resize((im.width * k, im.height * k), Image.NEAREST)
+    im.save(path)
+    return path
+
+
+def save_json(obj, path):
+    Path(path).write_text(json.dumps(obj, indent=1), encoding="utf-8")
+    return path

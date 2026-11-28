@@ -72,7 +72,7 @@ def test_live_operator_proofs_and_lint(tmp_path, monkeypatch):
     monkeypatch.setattr(run_formal, "REPORT", tmp_path / "report.json")
     assert run_formal.main(["--part", "spec,netlist,lint"]) == 0
     rep = json.loads((tmp_path / "report.json").read_text())
-    assert rep["ok"] and rep["chip_repo_unchanged"] and len(rep["rows"]) == 18
+    assert rep["ok"] and rep["chip_repo_unchanged"] and len(rep["rows"]) == 22
     bug = next(r for r in rep["rows"] if "REPO's multiplier map" in r["check"])
     assert bug["got"] == "counterexample"                        # the repo map's signed-multiply bug, found formally
 

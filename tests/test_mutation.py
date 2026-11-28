@@ -1,7 +1,6 @@
 """Mutation testing of the RTL checker (x2c eval mutation). Needs Yosys (pip install yowasp-yosys)."""
 import json
 
-import numpy as np
 import pytest
 
 from x2c.agents.rtl_agent import REFERENCE_VERILOG

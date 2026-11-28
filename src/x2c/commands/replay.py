@@ -17,7 +17,6 @@ Evidence: Python X2 model (4-bit, ASSUMED cell rule), not the chip.
 from x2c import paths
 import json
 import sys
-from math import ceil
 from pathlib import Path
 
 import numpy as np

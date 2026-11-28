@@ -195,7 +195,7 @@ def build_steps(op, cfg, exec_fn=fc.run_command, preflight=None):
         if not (job / f"{op}_fab.bin").exists():
             return "fail", "no bitstream to simulate"
         if (job / f"{op}_fab.bin").stat().st_size == 0:
-            return "fail", f"the bitstream in the job folder is empty (0 bytes): run again with --from-stage flow"
+            return "fail", "the bitstream in the job folder is empty (0 bytes): run again with --from-stage flow"
         pre = host_now()
         gate, gate_text = wp.memory_gate(pre)
         # Only before Ubuntu's first use in this run: once an earlier stage has run there, the VM already holds its memory, and Windows'

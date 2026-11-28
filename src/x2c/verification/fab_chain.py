@@ -18,7 +18,6 @@ Evidence level: Yosys RTL evaluation + real FABulous flow outputs + RTL simulati
 (NOT timing, NOT gate-level, NOT silicon).
 """
 import re
-import shutil
 import subprocess
 import sys
 import threading

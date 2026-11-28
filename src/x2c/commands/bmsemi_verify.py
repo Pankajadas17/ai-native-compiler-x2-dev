@@ -29,5 +29,8 @@ def run_all(x2_fn=x2_matmul_report, seed=0, n_random=20, report_path="reports/re
 
 
 if __name__ == "__main__":
+    from x2c.script_help import help_requested
+    help_requested("""x2c bmsemi verify: generate matmul cases -> golden (NumPy) -> the BMsemi X2 simulator -> compare;
+report in reports/report.json. Needs BMsemi_Model.""")
     s = run_all()
     print(f"{s['passed']}/{s['total']} passed -> reports/report.json")

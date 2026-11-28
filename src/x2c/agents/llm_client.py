@@ -198,7 +198,7 @@ def call_with_fallback(models, attempt, retries, sleep, known_good=None, deadlin
                 if n < retries:
                     delay = _retry_delay(e, n)
                     if deadline is not None and clock() + delay >= deadline:
-                        raise LLMUnavailable(f"time budget exceeded while calling {list(models)}; last error: {str(last)[:300]}")
+                        raise LLMUnavailable(f"time budget exceeded while calling {list(models)}; last error: {str(last)[:300]}") from e
                     say(f"{model}: {_brief(e)}; retry {n + 1}/{retries} in {delay:g}s")
                     sleep(delay)
                 else:

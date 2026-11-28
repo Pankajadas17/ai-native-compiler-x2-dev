@@ -35,7 +35,6 @@ from pathlib import Path
 
 from x2c import paths
 
-import numpy as np
 
 from x2c.verification import fab_chain as fc
 from x2c.verification.rtl_check import BANNED, MAX_VERILOG_CHARS, OPS, _run, _signed, vectors_for

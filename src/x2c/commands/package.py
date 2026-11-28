@@ -205,6 +205,8 @@ def main(argv=None):
     gold = N.golden(net, x)
     print(f"CHIP PROGRAM {a.workload} ({net.name}): engine {cp.ENGINE_DESIGN}, 1-bit cells")
     m = package(net, x, gold, out, a.positions, a.sim, a.max_sim_ops)
+    m["package_args"] = ["package", *(sys.argv[1:] if argv is None else argv)]           # for repairs (agents/bundle_repair)
+    (out / "manifest.json").write_text(json.dumps(m, indent=1, default=str))
     total = sum(l.get("counts", {}).get("bytes", 0) for l in m["layers"])
     rtl = [l for l in m["layers"] if (l.get("rtl") or {}).get("reads_match") is not None]
     print(f"  {len(m['layers'])} X2 layers, {total} bytes; RTL replay: "

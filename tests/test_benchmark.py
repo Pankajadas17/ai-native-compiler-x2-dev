@@ -1,4 +1,3 @@
-import json
 import os
 
 import pytest
@@ -143,7 +142,6 @@ def test_full_benchmark_all_three_workloads(tmp_path):
 
 # ---------------------------------------------------------------- digest must not depend on the OS line endings
 def _mini_repo(tmp_path, crlf, mutate=None):
-    import shutil
     from x2c.inputs.graph_check import GRAPH, LAYERS
     from x2c.inputs.catalog import COMPILER_V2
     real = ReadOnlyRepo()

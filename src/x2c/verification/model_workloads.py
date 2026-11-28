@@ -14,7 +14,6 @@ ASSUMPTIONS (confirm): PE geometry 32x32 (per the repo's mapper/README); DeepGat
 (x - input_zp); accumulation across row folds happens in software; the simulator's ideal arithmetic is exact
 for these integer magnitudes.
 """
-from pathlib import Path
 
 from x2c import paths
 

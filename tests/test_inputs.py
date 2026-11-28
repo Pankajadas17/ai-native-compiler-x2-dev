@@ -1,14 +1,13 @@
 import copy
 import json
 import shutil
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from x2c.bmsemi.x2_adapter import x2_vecmat
 from x2c.inputs.bmsemi_source import ReadOnlyRepo, RepoAccessError
-from x2c.inputs.catalog import COMPILER_V2, discover
+from x2c.inputs.catalog import discover
 from x2c.inputs.graph_check import GRAPH, LAYERS, validate_compiler_graph
 from x2c.inputs.normalize import all_workloads, compiler_v2_workload, deepgate_workload, mnist_workload
 from x2c.inputs.schemas import WorkloadSpec, validate_workload

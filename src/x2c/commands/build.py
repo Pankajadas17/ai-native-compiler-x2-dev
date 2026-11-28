@@ -47,6 +47,10 @@ EXAMPLES = {
                         OPS / "add8_sat.v"], "x2_engine2_ops", "ok", None),     # engine + requant + ReLU + add: 36 pins
     "x2_engine2_rqrelu": ([EX / "x2_engine2_rqrelu.v", EX / "x2_engine2.v", OPS / "requant_i32_i8.v", OPS / "relu8.v"],
                           "x2_engine2_rqrelu", "ok", None),                  # engine + requant + ReLU (no add): 36 pins
+    "x2_engine2_epi": ([EX / "x2_engine2_epi.v", EX / "x2_engine2.v", OPS / "x2_epilogue.v"],    # 4-bit engine + the
+                       "x2_engine2_epi", "failed", "over_capacity"),         # epilogue: 2419/2160 cells, measured
+    "x2_engine2_epi1": ([EX / "x2_engine2_epi.v", EX / "x2_engine2.v", OPS / "x2_epilogue.v"],
+                        "x2_engine2_epi1", "ok", None),                      # 1-bit engine + the epilogue: 36 pins
 }
 
 

@@ -29,3 +29,13 @@ def pytest_report_header(config):
     return (f"bm: PUBLIC mode: {len(collect_ignore)} test files not collected "
             f"({'BMsemi_Model absent' if not HAVE_BMSEMI else ''}{'; ' if not HAVE_BMSEMI and not HAVE_PRIVATE_IR else ''}"
             f"{'private model graphs absent' if not HAVE_PRIVATE_IR else ''}): {', '.join(collect_ignore)}")
+
+
+def yolo_full_int8_file():
+    """BMsemi's yolo26n_full_integer_quant.tflite (in the BMsemi_Model clone, or X2C_TFLITE_FULL), or None."""
+    import os
+    for p in (os.environ.get("X2C_TFLITE_FULL"),
+              Path(__file__).resolve().parents[1] / "BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite"):
+        if p and Path(p).is_file():
+            return Path(p)
+    return None
