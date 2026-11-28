@@ -52,7 +52,7 @@ program.
 ## Quick start
 
 Linux or WSL. [uv](https://docs.astral.sh/uv/), and for the chip commands the
-[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) (Yosys 0.70+, nextpnr, Icarus, SymbiYosys, Verilator).
+[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) (Yosys 0.70+, nextpnr, Icarus, SymbiYosys, Verilator); the results were measured with the 2026-11-18 release, which CI pins.
 
 ```console
 git clone https://github.com/Pankajadas17/ai-native-compiler-x2 && cd ai-native-compiler-x2

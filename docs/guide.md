@@ -19,7 +19,7 @@ the measured numbers are on the [results page](results.md).
 ## 1. Set up
 
 Linux, or WSL on Windows. Commands marked *chip tools* need the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build)
-(Yosys 0.70 or newer, nextpnr, Icarus, SymbiYosys, Verilator); everything else is Python only.
+(Yosys 0.70 or newer, nextpnr, Icarus, SymbiYosys, Verilator; the documented timing comes from the 2026-11-18 release); everything else is Python only.
 
 ```console
 git clone https://github.com/Pankajadas17/ai-native-compiler-x2 && cd ai-native-compiler-x2

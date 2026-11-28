@@ -88,6 +88,10 @@ predicts every cut. Source: `x2c sim engine2 --sim` (BM behavioral X2, 1-bit cel
 The first 4-bit engine reached only 7.8 MHz (an accumulator multiplexer and a 32-bit adder in one clock); a registered
 read stage with forwarding fixed it. Source: `x2c build --example x2_engine2_4bit`, [chip.md](chip.md).
 
+Timing depends on the tool build: fmax is nextpnr's estimate, and placement changes between nightly builds. The
+numbers here come from OSS CAD Suite 2026-11-18 (CI pins it). The same 4-bit engine source gives 15.31 MHz with that
+build and 12.66 MHz with the 2026-11-28 nightly, so its margin above 14 MHz is not guaranteed across tool versions.
+
 ## The conv epilogue on the chip
 
 The chip finishing a conv itself (TFLite-exact requant, then SiLU as a 256-entry table) so the host reads 1 byte
@@ -161,13 +165,15 @@ Details: [verification.md](verification.md).
 4. Finishing conv outputs on the chip (requant + SiLU) reaches only the convs whose sum fits one 32-row tile: 16 of
    YOLO26n's 102, 3.8 % of its read-back. More crossbar rows, or partial-sum storage next to the engine, would change
    that.
-5. Still needed from the team: the 4-bit cell programming commands and cell rule, ReRAM programming time, what drives
+5. The 4-bit engine's timing margin depends on the nextpnr build: 15.31 MHz with OSS CAD Suite 2026-11-18, 12.66 MHz
+   with the 2026-11-28 nightly (needs 14). Real silicon timing needs the chip's own timing data.
+6. Still needed from the team: the 4-bit cell programming commands and cell rule, ReRAM programming time, what drives
    the pins on a real board, and how INT8 values become PWM.
 
 ## Not proven yet
 
 - the configured fabric (the chip's tile RTL loaded with the bitstream) in simulation;
-- timing-annotated simulation;
+- timing-annotated simulation, and timing across nextpnr versions (see the chip builds above);
 - silicon;
 - the 4-bit cell rule, which is assumed (the chip's X2 model is 1-bit; all 1-bit results are computed);
 - the engine beyond 10 clocks in the bounded check;

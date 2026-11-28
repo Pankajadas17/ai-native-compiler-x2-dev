@@ -51,6 +51,11 @@ jobs:
           git -C sky130-reram-fpga submodule update --init --recursive
       - name: OSS CAD Suite (Yosys, nextpnr, Icarus, SymbiYosys, Verilator)
         uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          # pinned: the engine's fmax depends on the nextpnr build. 2026-11-18 reproduces the documented numbers
+          # (x2_engine2_4bit 15.31 MHz, audit 47451 bits); the 2026-11-28 nightly gives 12.66 MHz (below 14).
+          version: "2026-11-18"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Python environment (uv, includes fasm for the chip flow's bitstream step)
         run: uv sync --locked --all-extras
       - name: Whole pipeline (public mode)
