@@ -2,7 +2,9 @@
 #   tests     the whole test suite
 #   pipeline  x2c pipeline --rebuild with the OSS CAD Suite (the 11 stages, real team models)
 #   demo      the pipeline, YOLO26n on the team's bus.jpg (result.png), MNIST on its sample digit (edge_map.png),
-#             the fix agent's free demo; results on the run's summary page and in the "results" download
+#             the fix agent's free demo
+# Every run: results on the run's summary page, and the download "results-<choice>-<number>": summary.md, summary.json
+# and the files by area (pipeline, tests, models, x2, efpga, formal, agents, logs), made by tools/collect_results.py.
 #   agents    x2c eval agents: llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money
 #             (capped per model task by BM_LLM_MAX_USD, default $1); model: an OpenRouter name, empty = the default
 # BMsemi_Model (the team's public repository) is fetched read-only at the commit pinned in specifications/external_repos.json.
@@ -67,7 +69,10 @@ jobs:
         run: uv sync --locked --all-extras
       - name: Tests
         if: inputs.run == 'tests'
-        run: uv run --with pillow --with yowasp-yosys --with ai-edge-litert pytest -q
+        run: |
+          mkdir -p reports/tests
+          set -o pipefail
+          uv run --with pillow --with yowasp-yosys --with ai-edge-litert pytest -q --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
       - name: Pipeline
         if: inputs.run == 'pipeline' || inputs.run == 'demo'
         run: |
@@ -104,28 +109,16 @@ jobs:
           fi
           args=(--llm "$LLM")
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
-          uv run --with yowasp-yosys x2c eval agents "${args[@]}"
-      - name: Summary
-        if: always() && (inputs.run == 'pipeline' || inputs.run == 'demo')
-        run: |
-          {
-            echo "## Results"
-            echo '```'
-            grep -h -E "PIPELINE (PASS|FAIL)|DEPLOYMENT VERIFIED|detections \(score|RUN EXACT|RESULT:|^  A3:" demo_logs/*.txt || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Results
+          mkdir -p demo_logs
+          set -o pipefail
+          uv run --with yowasp-yosys x2c eval agents "${args[@]}" 2>&1 | tee demo_logs/agents.txt
+      - name: Collect results (summary.md, summary.json, files by area)
+        if: always()
+        run: python3 tools/collect_results.py --run "$RUN" --out results
+      - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: results
-          path: |
-            demo_logs/
-            reports/pipeline/
-            reports/agents/
-            reports/fix_report.json
-            deploy/yolo/report.json
-            deploy/yolo/run/result.png
-            deploy/yolo/run/detections.json
-            deploy/mnist/run/*.png
-          if-no-files-found: ignore
+          name: results-${{ inputs.run }}-${{ github.run_number }}
+          path: results/
+          if-no-files-found: error

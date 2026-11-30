@@ -1,7 +1,7 @@
 // FORMAL ONLY (x2c): properties of x2_engine2, included inside the module when FORMAL is defined (SymbiYosys).
 // The chip flow and every simulation leave FORMAL undefined, so the engine they build is unchanged.
 // Host contract (assumed): start in reset; clear a bank only while that bank is idle (the host waits for idle[b]).
-// Proved (bounded, see hardware/formal/x2_engine2.sby):
+// Proved (bounded, by x2c formal --part engine, which writes its own check.sby):
 //   P1 the arbiter never grants both blocks in the same clock;
 //   P2 a pending command stays unchanged until its block takes it (no command lost or altered);
 //   P3 whenever both blocks are idle, every accumulator equals a shadow model that adds each GRANTED result exactly

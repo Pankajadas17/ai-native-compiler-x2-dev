@@ -108,3 +108,31 @@ def test_every_python_m_target_in_the_code_exists():
         spec = importlib.util.find_spec(t)
         assert spec is not None, t
         assert t == "x2c.cli" or '__name__ == "__main__"' in Path(spec.origin).read_text(), t
+
+
+def test_collect_results_summarises_only_what_exists(tmp_path, monkeypatch):
+    """tools/collect_results.py: files grouped by area, summary.md/json, mandatory outputs reported missing, nothing invented."""
+    import json
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tools import collect_results as C
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    (tmp_path / "deploy/mnist/run").mkdir(parents=True)
+    (tmp_path / "deploy/mnist/report.json").write_text(json.dumps({"ok": True, "x2_layers": 1}))
+    (tmp_path / "deploy/mnist/run/run_report.json").write_text(json.dumps({"ok": True, "input": "digit"}))
+    (tmp_path / "deploy/mnist/run/edge_map.png").write_bytes(b"png")
+    (tmp_path / "reports/formal").mkdir(parents=True)
+    (tmp_path / "reports/formal/report.json").write_text(json.dumps({"ok": True, "rows": [{"check": "a", "ok": True}]}))
+    (tmp_path / "reports/agents").mkdir(parents=True)
+    (tmp_path / "reports/agents/summary.json").write_text("[1, 2]")          # a list, not a dict: must not break anything
+    summary = tmp_path / "step_summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert C.main(["--run", "pipeline", "--out", "results"]) == 0
+    s = json.loads((tmp_path / "results/summary.json").read_text())
+    assert s["models"]["mnist"]["deployed_ok"] and s["models"]["mnist"]["pictures"] == ["edge_map.png"]
+    assert "deploy/deepgate/report.json" in s["missing_mandatory"] and "reports/formal/report.json" not in s["missing_mandatory"]
+    assert s["formal"]["passed"] == 1 and s["files"]["models"] == 3 and s["pipeline"] is None and s["tests"] is None
+    assert (tmp_path / "results/models/deploy/mnist/run/edge_map.png").is_file()
+    md = (tmp_path / "results/summary.md").read_text()
+    assert md == summary.read_text() and "TCAM: not part of this project" in md and "yolo" not in s["models"]
