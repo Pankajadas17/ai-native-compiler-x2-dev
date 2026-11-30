@@ -17,6 +17,7 @@ import x2c.agents.repair as fa
 import x2c.compiler.program as cp
 from x2c.compiler import chip_x2
 from x2c.compiler import int8_net as N
+from x2c.inputs.bmsemi_models import TEAM_TFLITE, deepgate, deepgate_data, mnist, mobilenet, team_tflite
 import x2c.compiler.x2 as x2_fast
 import x2c.compiler.x2 as xp
 from x2c.compiler.ir import IRGraph
@@ -79,110 +80,14 @@ def plan(g, hw, llm_name, log):
 
 # ---------------------------------------------------------------- 3. the INT8 network and its input
 def build(workload, g, synthetic, weights=None):
+    """The team model as our INT8 network, its test input and notes (inputs/bmsemi_models.py does the reading)."""
     if weights and workload != "mobilenetv2":
         raise SystemExit(f"--weights is for mobilenetv2; {workload} uses the real weights from BMsemi_Model")
     if workload == "mobilenetv2":
-        net = N.build_mobilenet(g)
-        info = {"input": "random uint8 image 0..127 (seeded)"}
-        if weights:
-            info["weights"] = apply_weights(net, weights)
-        x = np.random.default_rng(7).integers(0, 128, size=net.input_shape)
-        return net, x, info
+        return mobilenet(g, weights)
     if workload == "deepgate":
-        return _deepgate(synthetic, g)
-    return _mnist(synthetic)
-
-
-def apply_weights(net, path):
-    """Real INT8 weights for MobileNetV2: an .npz with one array per layer name, shape (K, C/groups, R, S), values in
-    -128..127 (BatchNorm already folded in), and optionally '<layer>__bias' (K,) int32. Layers not in the file keep the
-    seeded weights; the report says how many layers are real. Shifts are re-calibrated afterwards."""
-    data = np.load(path)
-    layers = {s.name: s for s in net.steps if isinstance(s, N.Layer)}
-    unknown = sorted(k for k in data.files if k.split("__")[0] not in layers)
-    if unknown:
-        raise SystemExit(f"--weights {path}: unknown names {unknown[:5]}; layer names are {sorted(layers)}")
-    real = []
-    for name, L in layers.items():
-        if name in data.files:
-            w = np.asarray(data[name])
-            if w.shape != L.W.shape:
-                raise SystemExit(f"--weights: {name} has shape {w.shape}, the graph needs {L.W.shape} (K, C/groups, R, S)")
-            if not np.array_equal(w, np.round(w)) or w.min() < -128 or w.max() > 127:
-                raise SystemExit(f"--weights: {name} must be INT8 values -128..127 (quantize first)")
-            L.W = w.astype(np.int64)
-            real.append(name)
-        if f"{name}__bias" in data.files:
-            b = np.asarray(data[f"{name}__bias"])
-            if b.shape != L.bias.shape:
-                raise SystemExit(f"--weights: {name}__bias has shape {b.shape}, needs {L.bias.shape}")
-            L.bias = b.astype(np.int64)
-    net.notes.append(f"real weights from {Path(path).name} for {len(real)}/{len(layers)} layers"
-                     + ("" if len(real) == len(layers) else "; the rest are seeded random INT8"))
-    return {"file": str(path), "real_layers": len(real), "layers": len(layers)}
-
-
-def _deepgate_spec(L, req, acc):
-    """The repo's requantization as data, if one integer formula reproduces the repo's fwd exactly on this layer's real
-    accumulators and on 64 random ones around them; otherwise the bundle says replay needs BMsemi_Model's fwd."""
-    params = {k: np.asarray(L[k]).tolist() for k in ("bias", "mult", "shift", "out_zp")}
-    span = int(np.abs(acc).max()) + 1
-    rng = np.random.default_rng(len(acc))
-    tests = [acc] + [rng.integers(-2 * span, 2 * span + 1, size=acc.shape) for _ in range(64)]
-    name = N.match_formula(req, params, tests)
-    if name:
-        return {"kind": "fixed_point", "formula": name, **params,
-                "source": f"equals BMsemi deepgate fwd on {len(tests)} accumulator vectors (1 real + 64 random)"}
-    return {"kind": "bmsemi_deepgate_fwd", **params, "note": "no integer formula matched the repo's fwd: replay imports it"}
-
-
-def _deepgate(synthetic, g=None):
-    if not synthetic:
-        from BMsemi_Model.bm_models.models import deepgate as dg
-        fwd, layers, cases = dg._load()
-        ds = []
-        x = np.asarray(cases[0][0]["output"], dtype=np.int64).reshape(-1)
-        xi = x.copy()
-        for i, L in enumerate(layers):
-            req = (lambda L: (lambda acc: fwd(np.asarray(acc, dtype=np.int64), np.eye(L["n_out"], dtype=np.int8), L["bias"], L["mult"],
-                                              L["shift"], L["out_zp"], np.int8)))(L)
-            acc = np.asarray(L["W"], dtype=np.int64) @ (xi - int(L["in_zp"]))
-            ds.append({"name": f"fc{i}", "W": L["W"], "bias": np.zeros(L["n_out"]), "requant": req, "model_zp": int(L["in_zp"]),
-                       "requant_spec": _deepgate_spec(L, req, acc)})
-            xi = np.asarray(req(acc), dtype=np.int64)
-        net = N.build_chain("bm_deepgate_ad01_int8", ds, x.shape, True,
-                            notes=["real INT8 weights, zero points and requantization from BMsemi_Model deepgate._load()",
-                                   "requantization runs the repo's own fwd on the X2's int32 sums"])
-        # the repo's own chain, layer by layer, for a check independent of our golden model
-        ref, xr = [], x.astype(np.int8)                      # exactly model_workloads.run_deepgate's repo path
-        for L in layers:
-            xr = fwd(xr.astype(np.int32) - L["in_zp"], L["W"], L["bias"], L["mult"], L["shift"], L["out_zp"], np.int8)
-            ref.append(np.asarray(xr, dtype=np.int64))
-        return net, x, {"input": "DeepGate test case 0 (repo)", "repo_chain_final": np.asarray(ref[-1]).reshape(-1)}
-    rng = np.random.default_rng(1)
-    dims = [640, 128, 128, 128, 128, 8, 128, 128, 128, 128, 640]
-    fcs = [n for n in (g.nodes if g is not None else []) if n.op == "linear"]
-    if fcs and all(fcs[i].attrs["K"] == fcs[i + 1].attrs["C"] for i in range(len(fcs) - 1)):
-        dims = [fcs[0].attrs["C"]] + [n.attrs["K"] for n in fcs]       # the stand-in follows the graph it is planned on
-    ds = [{"name": f"fc{i}", "W": rng.integers(-128, 128, size=(dims[i + 1], dims[i])),
-           "requant": (lambda acc: np.clip(np.asarray(acc) >> 12, -128, 127)), "model_zp": -3,
-           "requant_spec": {"kind": "shift_clip", "shift": 12, "round": False}} for i in range(len(dims) - 1)]
-    x = rng.integers(-128, 128, size=dims[0])
-    net = N.build_chain("deepgate_SYNTHETIC", ds, x.shape, True, notes=["SYNTHETIC stand-in (no BMsemi_Model here)"])
-    return net, x, {"input": "SYNTHETIC"}
-
-
-def _mnist(synthetic):
-    if not synthetic:
-        from BMsemi_Model.bm_models.models.mnist import _digit, default_kernels, edge_filter
-        kp, kn = default_kernels()
-        img = np.asarray(_digit(5), dtype=np.int64)
-        net = N.build_mnist("bm_mnist_edge_filter", kp, kn, *img.shape)
-        return net, img[None], {"input": "MNIST digit 5 (repo)", "repo_map": np.asarray(edge_filter({"digit": 5})["map"])}
-    rng = np.random.default_rng(5)
-    kp, kn = rng.integers(0, 2, size=(5, 5)), rng.integers(0, 2, size=(5, 5))
-    net = N.build_mnist("mnist_SYNTHETIC", kp, kn)
-    return net, rng.integers(0, 2, size=(1, 28, 28)), {"input": "SYNTHETIC"}
+        return deepgate(synthetic, g)
+    return mnist(synthetic)
 
 
 # ---------------------------------------------------------------- 4. X2 executors
@@ -279,7 +184,6 @@ def run_a3(net, gold, t, rows, matmul, llm_name="mock", model=None):
 
 
 # the team's models by name (read live from BMsemi_Model at the commit in specifications/external_repos.json)
-TEAM_TFLITE = {"yolo26n": "projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite"}
 TEAM_MODELS = (*WORKLOADS, *TEAM_TFLITE, "tcam")
 UNSAFE = (".pt", ".pth", ".pkl", ".pickle", ".bin")
 
@@ -291,7 +195,7 @@ def resolve_model(model, rest):
     if m in WORKLOADS:
         return "workload", ["--workload", m, *rest]
     if m in TEAM_TFLITE:
-        return "tflite", ["--tflite", str(paths.BMSEMI / TEAM_TFLITE[m]), *([] if "--name" in rest else ["--name", m]), *rest]
+        return "tflite", ["--tflite", str(team_tflite(m)), *([] if "--name" in rest else ["--name", m]), *rest]
     if m == "tcam":
         return "tcam", list(rest)
     p = Path(m)
@@ -335,7 +239,7 @@ def main_deploy(argv=None):
     ap.add_argument("--workload", choices=WORKLOADS, required=True)
     ap.add_argument("--ir", help="IR JSON instead of reading BMsemi_Model")
     ap.add_argument("--synthetic", action="store_true", help="DeepGate/MNIST stand-in data (no BMsemi_Model)")
-    ap.add_argument("--weights", help="mobilenetv2: .npz of real INT8 weights, one array per layer name (see apply_weights)")
+    ap.add_argument("--weights", help="mobilenetv2: .npz of real INT8 weights, one array per layer name (see inputs/bmsemi_models.apply_weights)")
     ap.add_argument("--llm", choices=["none", "mock", "groq", "openrouter"], default="none", help="A1's model (none: baseline + code schedule)")
     ap.add_argument("--sim", action="store_true", help="also run every layer on the 1-bit two-block engine (Ubuntu, Icarus)")
     ap.add_argument("--max-tiles", type=int, default=64)
@@ -939,11 +843,10 @@ def _requant(spec, notes):
         return f
     if spec.get("kind") == "bmsemi_deepgate_fwd":
         try:
-            from BMsemi_Model.bm_models.models import deepgate as dg  # only when no integer formula matched
+            fwd = deepgate_data()[0]                                  # only when no integer formula matched
         except ImportError as e:
             raise RuntimeError("this bundle's requantization needs BMsemi_Model's deepgate fwd (no integer formula "
                                "matched it at deploy time), and BMsemi_Model is not importable here") from e
-        fwd = dg._load()[0]
         n = "requantization: BMsemi_Model's deepgate fwd (no integer formula matched it)"
         if n not in notes:
             notes.append(n)

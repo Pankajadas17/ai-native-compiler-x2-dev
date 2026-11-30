@@ -576,8 +576,8 @@ def model_main(a):
                                                                          "detections.json", "edge_map.png")]})
     try:
         OUT.mkdir(parents=True, exist_ok=True)
-        from x2c.commands.deploy import TEAM_TFLITE
-        model = str(paths.BMSEMI / TEAM_TFLITE[a.model]) if a.model in TEAM_TFLITE else a.model   # a team .tflite by name
+        from x2c.inputs.bmsemi_models import TEAM_TFLITE, team_tflite
+        model = str(team_tflite(a.model)) if a.model in TEAM_TFLITE else a.model   # a team .tflite by name
         ctx = {"model": model, "name": name, "image": a.image, "calib": getattr(a, "calib", None)}
         rows, t0 = [], time.time()
         print(f"PIPELINE --model {a.model}  {time.strftime('%Y-%m-%d %H:%M')}  ({len(STAGES)} stages)")

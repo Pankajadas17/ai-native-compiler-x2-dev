@@ -145,8 +145,10 @@ which is assumed (the chip's X2 model is 1-bit; every 1-bit result is computed).
 
 ```
 src/x2c/          the package: cli.py (the x2c command); commands/ (one file per command group: deploy, chip, sim,
-                  agents, evals, doctor, pipeline); agents/, compiler/, chip/, verification/, inputs/;
-                  media.py (pictures and audio in and out); bmsemi/ (bridges to the team's model repository)
+                  agents, evals, doctor, pipeline, convert, tcam); agents/, compiler/, chip/, verification/ (checks),
+                  inputs/ (reading: model files, the team's models in bmsemi_models.py); media.py (pictures and audio);
+                  bmsemi/ (the team's own engines run as references). Rule: inputs/ reads, verification/ checks,
+                  commands/ runs
 hardware/         designs/ (X2 recombiner, bridge, engines), operators/ (A2's verified operators),
                   formal/, sim/ (testbenches), test_designs/ (small designs for the flow tests)
 specifications/   chip profile, hardware config, fabric costs, pinned repos

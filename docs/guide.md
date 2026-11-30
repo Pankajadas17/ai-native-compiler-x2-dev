@@ -550,13 +550,15 @@ Python it runs with (the project's `.venv`, which has `fasm`) first. `CHIP_PY` o
 ```
 src/x2c/
   cli.py            the x2c command: every command, grouped
-  commands/         one file per command group (x2c sim engine2 -> commands/sim.py: main_engine2)
+  commands/         one file per command group (x2c sim engine2 -> commands/sim.py: main_engine2); rule:
+                    inputs/ reads, verification/ checks, commands/ runs
   agents/           A1-A4 and the LLM client
   compiler/         IR, partition, X2 packing, schedule, INT8 network
   chip/             chip profile, flow, bitstream audit, X2 golden model and facts, signed multiplier map (techmap/)
   verification/     checkers, operator chain, formal, failure rules
-  inputs/           workload sources, schemas and normalizers
-  bmsemi/           bridges to the team's BMsemi_Model, and its benchmark
+  inputs/           READING only: model files (sources.py), the team's models (bmsemi_models.py: DeepGate, MNIST,
+                    MobileNetV2, TCAM, YOLO26n's file), schemas and normalizers
+  bmsemi/           running the team's own engines (PE simulator, mapping) as references, and its benchmark
   media.py          pictures in (letterbox, model inputs) and out (boxes, edge maps, JSON)
   paths.py          where the project folder is
 hardware/

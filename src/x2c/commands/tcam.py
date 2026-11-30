@@ -20,7 +20,6 @@ Evidence: X2 golden model (+ Verilog X2 with --sim) vs the team's TCAM code; the
 (an eFPGA operator for it is not built); NOT the configured fabric, NOT silicon.
 """
 import argparse
-import base64
 import json
 import random
 import time
@@ -31,6 +30,7 @@ import numpy as np
 from x2c import paths
 from x2c.chip import x2 as x2c_x2
 from x2c.chip.x2 import MODE_COMPUTE, MODE_SET, Scenario, VENDOR_CFG, X2Golden
+from x2c.inputs.bmsemi_models import tcam_code, tcam_fingerprint
 
 ROOT = paths.ROOT
 OUT = ROOT / "deploy" / "tcam"
@@ -120,19 +120,8 @@ def matches(entries, c0, c1, query, care):
     return sorted(out, key=lambda m: (m["hamming_distance"], -m["compared_bits"], m["slot"]))
 
 
-# ---------------------------------------------------------------- the team's code (read-only, imported in place)
-def team():
-    try:
-        from BMsemi_Model.bm_models.models import tcam as t
-    except ModuleNotFoundError as e:
-        raise SystemExit("BMsemi_Model is needed (clone it into the project folder at the pinned commit)") from e
-    return t
-
-
-def fingerprint(path):
-    t = team()
-    _, fp = t._mods()
-    return t._fingerprint(base64.b64encode(Path(path).read_bytes()).decode(), fp)
+# ---------------------------------------------------------------- the team's code: inputs/bmsemi_models.py reads it
+team, fingerprint = tcam_code, tcam_fingerprint
 
 
 def demo_entries(seed=0):

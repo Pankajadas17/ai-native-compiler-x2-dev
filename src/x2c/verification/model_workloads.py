@@ -20,6 +20,7 @@ from x2c import paths
 import numpy as np
 
 from x2c.bmsemi.platform_ops import map_layer
+import x2c.inputs.bmsemi_models as B
 from x2c.bmsemi.x2_adapter import x2_vecmat
 from x2c.verification.matmul_check import compare
 from x2c.verification.workloads import conv_golden, conv_on_x2_tiled
@@ -35,9 +36,9 @@ def data_available():
 
 # ----------------------------------------------------------------------------- MNIST
 def run_mnist(digit, crop=10, full=False, mapping_transform=None, vecmat=x2_vecmat):
-    from BMsemi_Model.bm_models.models.mnist import edge_filter, default_kernels, R, S
+    R, S = B.mnist_kernel_size()
     name = f"mnist_edge_digit{digit}" + ("_full" if full else f"_crop{crop}")
-    op = edge_filter({"digit": digit})                       # the repo's own operation result
+    op = B.mnist_edge_filter(digit)                          # the repo's own operation result
     repo_map = np.asarray(op["map"], dtype=float)            # (28, 28)
     H, W = repo_map.shape
     if full:
@@ -50,8 +51,8 @@ def run_mnist(digit, crop=10, full=False, mapping_transform=None, vecmat=x2_vecm
                 if nz > best:
                     best, region = nz, ((y0, y0 + crop), (x0, x0 + crop))
     (y0, y1), (x0, x1) = region
-    kp, kn = default_kernels()
-    img = np.asarray(op_image(digit), dtype=float)
+    kp, kn = B.mnist_kernels()
+    img = np.asarray(B.mnist_digit(digit), dtype=float)
     ifm = np.pad(img, (R // 2, S // 2))[None]                # (1, 32, 32) SAME padding, as the repo does
     w = np.stack([kp, kn])[:, None]                          # (2, 1, 5, 5): column 0 = '+', column 1 = '-'
     mp = map_layer({"K": 2, "C": 1, "R": R, "S": S, "Y": H, "X": W, **PE})
@@ -80,14 +81,12 @@ def run_mnist(digit, crop=10, full=False, mapping_transform=None, vecmat=x2_vecm
 
 
 def op_image(digit):
-    from BMsemi_Model.bm_models.models.mnist import _digit
-    return _digit(digit)
+    return B.mnist_digit(digit)
 
 
 # ----------------------------------------------------------------------------- DeepGate
 def run_deepgate(case=0, mapping_transform=None, vecmat=x2_vecmat, stop_on_first_failure=True):
-    from BMsemi_Model.bm_models.models import deepgate as dg
-    fwd, layers, cases = dg._load()
+    fwd, layers, cases = B.deepgate_data()
     ex = cases[case]
     x_repo = np.array(ex[0]["output"], dtype=np.int8)
     x_x2 = x_repo.copy()
