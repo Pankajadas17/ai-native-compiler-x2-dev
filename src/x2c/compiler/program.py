@@ -3,9 +3,7 @@ import numpy as np
 import struct
 from dataclasses import dataclass
 from dataclasses import field
-from x2c.compiler import chip_x2
 import x2c.compiler.x2 as xp
-import x2c.compiler.x2 as xs
 import x2c.verification.tflite as E
 import x2c.verification.tflite as T
 
@@ -156,7 +154,7 @@ def _queues(pkg, X, layout):
                          "byte programs exist for 1-bit cells only")
     if pkg.input_split_bits != ENGINE_SPLIT[cb]:
         raise ValueError(f"{pkg.name}: input slices of {pkg.input_split_bits} bits, the engine shifts by {ENGINE_SPLIT[cb]}")
-    nacc = pkg.hw["x2"]["cols"] // chip_x2.cells_per_weight(pkg.hw)
+    nacc = pkg.hw["x2"]["cols"] // xp.cells_per_weight(pkg.hw)
     n_slices = -(-8 // pkg.input_split_bits)
     q, reads, blocks = {0: [], 1: []}, {0: [], 1: []}, []
     state = {b: np.zeros_like(pkg.cells[0]) for b in (0, 1)}
@@ -181,7 +179,7 @@ def _merge(q, reads):
     """One host stream from the two block queues: each step takes the op that can start first (a time estimate with the
     schedule's costs), so one block is programmed while the other computes. Any merge that keeps each block's own order
     gives the same results; only the time differs."""
-    cost = {"program": xs.PROGRAM_CMD, "beat": xs.BEAT, "last": xs.BEAT + xs.MVM}
+    cost = {"program": xp.PROGRAM_CMD, "beat": xp.BEAT, "last": xp.BEAT + xp.MVM}
     host_time = {"program": 2, "beat": 2, "last": 2, "clear": IDLE_CLOCKS + 1, "read": IDLE_CLOCKS + 4}
     i, busy, now = {0: 0, 1: 0}, {0: 0, 1: 0}, 0
     ri = {0: 0, 1: 0}
@@ -217,7 +215,7 @@ def execute(ops, hw, cfg):
     """Run a program's BYTES on a Python model of the engine (x2_engine2.v rules) and two X2 blocks (x2_golden).
     Returns the int32 value of every READ, in order."""
     from x2c.chip.x2 import MODE_COMPUTE, X2Golden
-    cb, cpw = hw["x2"]["cell_bits"], chip_x2.cells_per_weight(hw)
+    cb, cpw = hw["x2"]["cell_bits"], xp.cells_per_weight(hw)
     half, nacc, split = cpw // 2, hw["x2"]["cols"] // cpw, ENGINE_SPLIT[cb]
     blk = [X2Golden(cfg, rows=hw["x2"]["rows"], cols=hw["x2"]["cols"]) for _ in (0, 1)]
     acc = [[0] * nacc for _ in (0, 1)]
@@ -252,7 +250,7 @@ def expected(pkg, X, prog):
 def rebuild(pkg, X, prog, values):
     """The host's side: the layer's sums (positions, K) from the read values (row folds add up)."""
     from x2c.commands.sim import engine_layout
-    g, _, outs = chip_x2.layer_shape(pkg.attrs)
+    g, _, outs = xp.layer_shape(pkg.attrs)
     layout = engine_layout(pkg)
     y = np.zeros((np.asarray(X).shape[0], g * outs), dtype=np.int64)
     for (ti, p, k), v in zip(prog.reads, values):
@@ -265,6 +263,6 @@ def rebuild(pkg, X, prog, values):
 def read_map(pkg, prog):
     """Per READ: where its value goes in the layer output (or None: an accumulator with no weights in this tile)."""
     from x2c.commands.sim import engine_layout
-    _, _, outs = chip_x2.layer_shape(pkg.attrs)
+    _, _, outs = xp.layer_shape(pkg.attrs)
     layout = engine_layout(pkg)
     return [None if k not in layout[ti] else [p, layout[ti][k][0] * outs + layout[ti][k][1]] for ti, p, k in prog.reads]

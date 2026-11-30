@@ -65,7 +65,6 @@ route (the 4-bit replay of the same bundle).
 
 ## The engine: two X2 blocks
 
-![Engine cycles per layer, one vs two X2 blocks](figures/engine_two_blocks.png)
 
 | layer | tiles | one block | two blocks | cut | predicted cut | model error |
 |---|---|---|---|---|---|---|
@@ -140,7 +139,6 @@ A test suite is only worth what it catches, so bugs are planted on purpose, one 
 comparison, `+` for `-`, a constant off by one), and the tests must fail. A change that cannot alter any result is
 proven harmless (RTL: by Yosys SAT) or explained with a written reason (Python), and not counted.
 
-![Planted bugs the tests catch, per module](figures/mutation_scores.png)
 
 | suite | mutants | caught | harmless | missed |
 |---|---|---|---|---|

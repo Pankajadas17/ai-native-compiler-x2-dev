@@ -1,6 +1,6 @@
-"""Stand-in for BMsemi's pe.py (only for tests/test_pymutation.py): checks the request and calls the chip model,
+"""Stand-in for BMsemi's pe.py (only for the A4 mutation tests in tests/test_bmsemi.py): checks the request and calls the chip model,
 which it imports from another module, as pe.py imports NeuromorphicX2."""
-from .toy_chip import ToyChip
+from .chip import ToyChip
 
 
 def simulate(cfg):

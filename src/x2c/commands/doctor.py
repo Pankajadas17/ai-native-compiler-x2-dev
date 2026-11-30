@@ -5,7 +5,13 @@ import sys
 import time
 from x2c.agents.llm import GroqLLM
 from x2c.agents.llm import LLMUnavailable
-from x2c.script_help import help_requested
+
+
+def help_requested(doc):
+    """`x2c doctor env --help` prints the text and stops before anything runs."""
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print((doc or "").strip())
+        sys.exit(0)
 
 
 # ====================================================================================================

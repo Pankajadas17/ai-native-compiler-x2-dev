@@ -25,7 +25,7 @@ FACTS = {
         "value": 4, "status": "decision", "unit": "bits per X2 cell",
         "source": ("project decision 2026-11-13 (BMsemi DeepGate 4-bit banks), backed by the team's INT4 ReRAM programming study "
                    "(16 conductance levels, 5-95 uS: " + BM_INT4 + "); the chip repo's behavioral X2 computes 1-bit"),
-        "used_by": ["specifications/hardware_config.json x2.cell_bits", "compiler/chip_x2.cells_per_weight"],
+        "used_by": ["specifications/hardware_config.json x2.cell_bits", "compiler/x2.cells_per_weight"],
         "replace_when": "the team confirms the silicon cell precision"},
     "clock_mhz": {
         "value": 14.0, "status": "decision", "unit": "MHz",
@@ -53,7 +53,7 @@ FACTS = {
         "value": None, "status": "missing", "unit": "how a 4-bit cell contributes to a column count",
         "source": ("not modelled by the chip repo (its X2 counts a binary cell as on/off). x2c assumes count = sum of "
                    "pwm * level, which is what compiler/x2_pack's 4-bit packing relies on; it cannot be checked in simulation"),
-        "used_by": ["compiler/x2_pack (4-bit packing)", "hardware/designs/x2_engine*_4bit.v"],
+        "used_by": ["compiler/x2_pack (4-bit packing)", "hardware/rtl/x2_engine*_4bit.v"],
         "replace_when": "the team gives the 4-bit cell transfer function or a 4-bit X2 model"},
     "verify_pulses_per_cell": {
         "value": 2.665, "status": "model", "unit": "program-and-verify pulses per 4-bit cell (mean; max 8)",

@@ -26,7 +26,7 @@ from pathlib import Path
 from x2c import paths
 
 from x2c.chip.fabric import efpga_view
-from x2c.compiler import chip_x2
+import x2c.compiler.x2 as xp
 from x2c.compiler.ir import MATRIX_OPS
 
 from x2c.inputs.bmsemi_models import map_layer  # BMsemi's own mapper: an independent cross-check
@@ -128,17 +128,17 @@ def chip_view(g, hw, assign, resident=None):
         if n is None or n.op not in MATRIX_OPS or _target_of(assign, name) != "x2":
             continue
         try:
-            placement = chip_x2.place_groups(n.attrs, hw)
-            c = chip_x2.cycles(hw, n.attrs, n.out.numel(), len(placement))
+            placement = xp.place_groups(n.attrs, hw)
+            c = xp.cycles(hw, n.attrs, n.out.numel(), len(placement))
         except (KeyError, TypeError, ZeroDivisionError):
             continue
-        cells = chip_x2.layer_cells(n.attrs, hw)
+        cells = xp.layer_cells(n.attrs, hw)
         layers[name] = {"tiles": len(placement), "cells": cells,
                         "cell_use": round(cells / (len(placement) * hw["x2"]["rows"] * hw["x2"]["cols"]), 4),
-                        "mvms_per_tile": chip_x2.mvm_count(n.attrs, n.out.numel()),
+                        "mvms_per_tile": xp.mvm_count(n.attrs, n.out.numel()),
                         "compute_cycles": c["compute"], "program_upper": c["program_upper"], "placement": placement}
     if resident is None:
-        resident = chip_x2.best_resident_set(layers, hw["x2"]["blocks"])
+        resident = xp.best_resident_set(layers, hw["x2"]["blocks"])
     resident = sorted(str(r) for r in resident)
     streamed = sorted(n for n in layers if n not in resident)
     return {"layers": layers, "resident": resident, "streamed": streamed,
@@ -148,7 +148,7 @@ def chip_view(g, hw, assign, resident=None):
                        "compute_cycles_lower": sum(v["compute_cycles"] for v in layers.values()),
                        "program_cycles_per_inference_upper": sum(layers[n]["program_upper"] for n in streamed)},
             "geometry": {"rows": hw["x2"]["rows"], "cols": hw["x2"]["cols"], "blocks": hw["x2"]["blocks"],
-                         "cells_per_weight": chip_x2.cells_per_weight(hw)},
+                         "cells_per_weight": xp.cells_per_weight(hw)},
             "bounds": "compute = behavioral COMPUTE_DELAY + one beat per row + one result per column (lower bound); "
                       "program = every weight cell SET once at PROGRAM_DELAY (upper bound; real count depends on values)",
             "findings": _chip_findings(g, hw, layers)}
@@ -296,7 +296,7 @@ def _validate_efpga(g, plan, asg):
 
 
 def _validate_chip(g, plan, hw, asg):
-    """Check the plan's placement with chip_x2.check_placement and recompute every chip total from it."""
+    """Check the plan's placement with xp.check_placement and recompute every chip total from it."""
     chip = plan.get("chip")
     if not isinstance(chip, dict):
         return ["plan.chip is missing (hardware config has the chip X2)"]
@@ -314,7 +314,7 @@ def _validate_chip(g, plan, hw, asg):
         a, n = by[k].attrs, by[k]
         entry = layers.get(k) if isinstance(layers.get(k), dict) else {}
         try:
-            perr = chip_x2.check_placement(a, hw, entry.get("placement"))
+            perr = xp.check_placement(a, hw, entry.get("placement"))
         except (KeyError, TypeError, ZeroDivisionError) as e:
             perr = [f"cannot check ({type(e).__name__})"]
         if perr:
@@ -323,7 +323,7 @@ def _validate_chip(g, plan, hw, asg):
         tiles[k] = len(entry["placement"])
         if entry.get("tiles") != tiles[k]:
             errs.append(f"{k}: plan says {entry.get('tiles')} chip X2 tiles, its placement has {tiles[k]}")
-        g_, taps, outs = chip_x2.layer_shape(a)
+        g_, taps, outs = xp.layer_shape(a)
         cells_sum[k] = g_ * taps * outs * hw["weights"]["sign_factor"] * math.ceil(hw["weights"]["magnitude_bits"] / hw["x2"]["cell_bits"])
         comp += tiles[k] * max(1, n.out.numel() // a["K"]) * (hw["x2"]["rows"] + t["compute"] + hw["x2"]["cols"])
     if sorted(chip.get("streamed") or []) != sorted(k for k in tiles if k not in resident):

@@ -1,4 +1,6 @@
-"""Test helpers: a stand-in for OpenRouter (FakeModel) and small IR graphs for the X2 schedule tests."""
+"""Test helpers: the recorded fixtures (tests/fixtures.zip, unpacked once), a stand-in for OpenRouter (FakeModel),
+small IR graphs for the X2 schedule tests, and where BMsemi's YOLO26n file is."""
+import os
 import hashlib
 import json
 import shutil
@@ -29,14 +31,21 @@ def _unpack_fixtures():
         except OSError:                      # another process got there first
             shutil.rmtree(tmp, ignore_errors=True)
     old = here / "fixtures"                  # earlier versions unpacked into tests/fixtures/: clear that copy once
-    if (old / ".unpacked").is_file():
-        for p in old.iterdir():
-            if p.name != "x2_pack":
-                shutil.rmtree(p) if p.is_dir() else p.unlink()
+    if old.is_dir() and ((old / ".unpacked").is_file() or (old / "x2_pack").is_dir()):
+        shutil.rmtree(old, ignore_errors=True)
     return out
 
 
 FIXTURES = _unpack_fixtures()
+
+
+def yolo_full_int8_file():
+    """BMsemi's yolo26n_full_integer_quant.tflite (in the BMsemi_Model clone, or X2C_TFLITE_FULL), or None."""
+    for p in (os.environ.get("X2C_TFLITE_FULL"),
+              Path(__file__).resolve().parents[1] / "BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite"):
+        if p and Path(p).is_file():
+            return Path(p)
+    return None
 
 
 # ====================================================================================================

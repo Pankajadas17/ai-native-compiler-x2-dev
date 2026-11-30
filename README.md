@@ -144,19 +144,31 @@ which is assumed (the chip's X2 model is 1-bit; every 1-bit result is computed).
 ## Repository layout
 
 ```
-src/x2c/          the package: cli.py (the x2c command); commands/ (one file per command group: deploy, chip, sim,
-                  agents, evals, doctor, pipeline, convert, tcam); agents/, compiler/, chip/, verification/ (checks),
-                  inputs/ (reading: model files, the team's models in bmsemi_models.py); media.py (pictures and audio);
-                  bmsemi/ (the team's own engines run as references). Rule: inputs/ reads, verification/ checks,
-                  commands/ runs
-hardware/         designs/ (X2 recombiner, bridge, engines), operators/ (A2's verified operators),
-                  formal/, sim/ (testbenches), test_designs/ (small designs for the flow tests)
-specifications/   chip profile, hardware config, fabric costs, pinned repos
-tests/            the test suite (1100+ tests, one file per area) and fixtures.zip (recorded logs and bitstreams,
-                  unpacked automatically when the tests run)
-docs/             guide, internals, results; figures/ (made by tools/make_figures.py)
-tools/            maintainer scripts: pre-push check, public export, public stand-in graphs, figures
+src/x2c/                 the Python package (the x2c command)
+  cli.py                 the x2c command: every command, grouped
+  paths.py               where the project folder is
+  media.py               pictures in (letterbox, model inputs) and out (boxes, edge maps, JSON)
+  commands/              one file per command group: deploy, convert, tcam, pipeline, chip, sim, agents, evals, doctor
+  inputs/                READING only: any model file (sources.py), the team's models (bmsemi_models.py)
+  compiler/              ir (graph), partition (A1's plan), x2 (placement, packing, schedule, fast model),
+                         program (chip bytes, epilogue), int8_net (INT8 network and its golden model)
+  chip/                  the real chip: flow (repo, build, bitstream), fabric (profile, costs, budget), x2 (X2 facts,
+                         golden model)
+  agents/                A1 mapping_agent, A2 rtl_agent, A3 debug, A4 verification_agent; llm (client, harness);
+                         repair (chain repair, bundle repair, fix agent)
+  verification/          the checks: tflite (INT8 executor), x2_checks, rtl (Yosys, formal), chain (operator chain),
+                         bitstream_audit, debug (failure rules), mutation, agent_tools
+hardware/
+  rtl/                   what goes on the chip: the X2 engines, recombiner, vendor config, A2's operators, epilogue,
+                         and the corrected signed multiplier map
+  verify/                only for checking: testbenches, simulation models of the X2 and IOBUF, formal properties
+specifications/          chip profile, hardware config, fabric costs, pinned repos
+tests/                   one file per area (agents, bmsemi, chip, deploy, tflite, x2), helpers.py, toys/ (stand-ins for
+                         the mutation tests), fixtures.zip (recorded runs, unpacked automatically)
+docs/                    guide.md (start here), internals.md, results.md
+tools/                   collect_results.py (the GitHub summary), prepush_check.py
 ```
+Rule: `inputs/` reads, `compiler/` builds, `verification/` checks, `commands/` runs.
 
 ## Feedback
 

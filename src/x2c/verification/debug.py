@@ -358,7 +358,7 @@ CHIP_CAUSES = {
         "seen": "real run (your machine, 2026-11-13): every operator failed at 'bitstream'; reproduced: ModuleNotFoundError: No module named 'fasm'"},
     "chip_multiplier_setting_changed": {
         "suspect": "the repo's MULTIPLIER_MAP_PATH line changed, so chip_flow refused to override it with the corrected signed-multiplier map",
-        "fix": "compare user_designs/makefile.include l.26 with chip/techmap/MACC_8x8_20_map_signed.v; re-verify (tests/test_chip.py) "
+        "fix": "compare user_designs/makefile.include l.26 with hardware/rtl/MACC_8x8_20_map_signed.v; re-verify (tests/test_chip.py) "
                "before updating REPO_MULTIPLIER_LINE in chip/flow.py",
         "seen": "follows from chip_flow's own check (tests/test_chip.py); not seen on a real run"},
     "chip_pins_exceeded": {
@@ -391,12 +391,12 @@ CHIP_CAUSES = {
         "seen": "message printed by the chain; tests with planted wrapper faults (tests/test_chip.py)"},
     "chip_signed_multiplier": {
         "suspect": "a signed multiply on the hard MACC blocks: the repo's MACC_8x8_20_map.v is unsigned-only, so every negative operand is wrong",
-        "fix": "check that chip_build/chain_<op>/Makefile sets MULTIPLIER_MAP_PATH to chip/techmap/MACC_8x8_20_map_signed.v (chip_flow does "
+        "fix": "check that chip_build/chain_<op>/Makefile sets MULTIPLIER_MAP_PATH to hardware/rtl/MACC_8x8_20_map_signed.v (chip_flow does "
                "this since the signed-multiplier fix); if it does, report the failing vectors",
         "seen": "real run (your machine, 2026-11-13): requant_i32_i8 219/485 wrong, all with negative inputs, 4 MACC blocks"},
     "chip_netlist_outputs_undefined": {
         "suspect": "the synthesized netlist drove no defined value on the result pins (x/z): a pin is undriven or a simulation model is wrong",
-        "fix": "check the IOBUF model in use (hardware/sim/IOBUF_chip_sim.v, chip polarity: EN=1 drives) and that the result pins are outputs in the netlist",
+        "fix": "check the IOBUF model in use (hardware/verify/IOBUF_chip_sim.v, chip polarity: EN=1 drives) and that the result pins are outputs in the netlist",
         "seen": "a test environment: with the repo's IOBUF sim model every output floated"},
     "chip_netlist_differs": {
         "suspect": "the synthesized netlist computes defined but wrong values: synthesis did not preserve the design",

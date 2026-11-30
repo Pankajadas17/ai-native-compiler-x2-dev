@@ -685,7 +685,7 @@ endmodule
 # ====================================================================================================
 
 ROOT = paths.ROOT
-FORMAL_DIR = ROOT / "hardware" / "formal"
+FORMAL_DIR = ROOT / "hardware" / "verify"
 EVIDENCE = ("formal: Yosys SAT over all inputs (operators, RTL and chip-synthesized netlist with the repo's primitive models) "
             "+ SymbiYosys BOUNDED model check of the engine + Verilator lint; NOT the configured fabric, NOT silicon")
 OPS__formal = ("relu8", "add8_sat", "requant_i32_i8")
@@ -710,12 +710,12 @@ endmodule""",
 MUTANTS = {"relu8": ("x[7]", "x[6]"), "add8_sat": ("8'sd127 :", "8'sd126 :"), "requant_i32_i8": ("48'sd19", "48'sd18")}
 ENGINE_MUTANT = ("(s2_writes && s2_idx == s1_idx) ? nxt_full : acc[s1_idx]", "acc[s1_idx]")      # forwarding removed
 LINT_DESIGNS = {             # top -> files (ours); the X2 primitive declaration comes from the chip repo, read-only
-    "relu8": ["hardware/operators/relu8.v"], "add8_sat": ["hardware/operators/add8_sat.v"], "requant_i32_i8": ["hardware/operators/requant_i32_i8.v"],
-    "x2_recombiner": ["hardware/designs/x2_recombiner.v"],
-    "x2_engine2_4bit": ["hardware/designs/x2_engine2_4bit.v", "hardware/designs/x2_engine2.v"],
-    "x2_vendor_cfg": ["hardware/designs/x2_vendor_cfg.sv"],
-    "x2_epilogue": ["hardware/operators/x2_epilogue.v"],
-    "x2_engine2_epi1": ["hardware/designs/x2_engine2_epi.v", "hardware/designs/x2_engine2.v", "hardware/operators/x2_epilogue.v"],
+    "relu8": ["hardware/rtl/relu8.v"], "add8_sat": ["hardware/rtl/add8_sat.v"], "requant_i32_i8": ["hardware/rtl/requant_i32_i8.v"],
+    "x2_recombiner": ["hardware/rtl/x2_recombiner.v"],
+    "x2_engine2_4bit": ["hardware/rtl/x2_engine2_4bit.v", "hardware/rtl/x2_engine2.v"],
+    "x2_vendor_cfg": ["hardware/rtl/x2_vendor_cfg.sv"],
+    "x2_epilogue": ["hardware/rtl/x2_epilogue.v"],
+    "x2_engine2_epi1": ["hardware/rtl/x2_engine2_epi.v", "hardware/rtl/x2_engine2.v", "hardware/rtl/x2_epilogue.v"],
 }
 SERIOUS = {"UNDRIVEN", "MULTIDRIVEN", "LATCH", "COMBDLY", "BLKSEQ", "BLKANDNBLK", "CASEINCOMPLETE", "CASEX", "IMPLICIT",
            "SELRANGE", "ALWCOMBORDER", "INITIALDLY", "SYNCASYNCNET", "UNOPTFLAT", "MULTIDRIVEN", "PINMISSING"}
@@ -771,7 +771,7 @@ EPILOGUE_MUTANT = ("? r - 34'sd1 : r;", "? r : r;")          # the negative corr
 
 def prove_epilogue(work, env, mutate=False, yosys="yosys"):
     """The epilogue's add-and-shift requant == TFLite's C code for EVERY 64-bit product and shift 0..31 (Yosys SAT on
-    hardware/formal/epilogue_requant_equiv.v). mutate: a broken copy, which must give a counterexample."""
+    hardware/verify/epilogue_requant_equiv.v). mutate: a broken copy, which must give a counterexample."""
     work.mkdir(parents=True, exist_ok=True)
     text = EPILOGUE_PROOF.read_text(encoding="utf-8")
     if mutate:
@@ -895,7 +895,7 @@ def engine_bmc(cell_bits, depth, work, env, mutate=False, solver="bitwuzla", tim
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    src = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text(encoding="utf-8")
+    src = (ROOT / "hardware" / "rtl" / "x2_engine2.v").read_text(encoding="utf-8")
     if mutate:
         if ENGINE_MUTANT[0] not in src:
             raise RuntimeError("the engine's forwarding expression changed: update ENGINE_MUTANT")

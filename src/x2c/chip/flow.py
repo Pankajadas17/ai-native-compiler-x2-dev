@@ -288,7 +288,7 @@ EXTRA_PLIBS_PATH    := $(call fix,$(EXTRA_PLIBS_PATH))
 EXTRA_MAPS_PATH     := $(call fix,$(EXTRA_MAPS_PATH))
 EXTRA_MLIBMAPS_PATH := $(call fix,$(EXTRA_MLIBMAPS_PATH))
 CLKBUF_MAP_PATH     := $(call fix,$(CLKBUF_MAP_PATH))
-# x2c: corrected multiplier map (signed pieces); the repo's map is unsigned-only. See src/x2c/chip/techmap/MACC_8x8_20_map_signed.v
+# x2c: corrected multiplier map (signed pieces); the repo's map is unsigned-only. See hardware/rtl/MACC_8x8_20_map_signed.v
 MULTIPLIER_MAP_PATH := -multiplier-map {multiplier_map} {multiplier_args}
 """
 
@@ -296,7 +296,7 @@ MULTIPLIER_MAP_PATH := -multiplier-map {multiplier_map} {multiplier_args}
 # negative operands. x2c's corrected copy replaces it, only after checking the repo still sets exactly this line.
 REPO_MULTIPLIER_LINE = re.compile(r"^MULTIPLIER_MAP_PATH\s*=\s*-multiplier-map\s+(\S*/ip/fabulous-tiles/primitives/MACC_8x8_20/"
                                   r"yosys/techmap/MACC_8x8_20_map\.v)\s+(8 8 2 2 12)\s*$", re.M)
-SIGNED_MAP = Path(__file__).resolve().parent / "techmap" / "MACC_8x8_20_map_signed.v"
+SIGNED_MAP = paths.ROOT / "hardware" / "rtl" / "MACC_8x8_20_map_signed.v"
 
 
 def multiplier_override(repo):
@@ -306,7 +306,7 @@ def multiplier_override(repo):
     m = REPO_MULTIPLIER_LINE.search(text)
     if not m:
         raise RuntimeError("the repo's MULTIPLIER_MAP_PATH line in user_designs/makefile.include changed; "
-                           "re-check chip/techmap/MACC_8x8_20_map_signed.v against it before building")
+                           "re-check hardware/rtl/MACC_8x8_20_map_signed.v against it before building")
     if not SIGNED_MAP.is_file():
         raise RuntimeError(f"missing {SIGNED_MAP}")
     return SIGNED_MAP.resolve().as_posix(), m.group(2)
@@ -502,7 +502,7 @@ def run_flow(name, rtl_files, top, profile, repo=None, out_root=DEFAULT_OUT, env
     before = repo.tree_fingerprint()
     report = {"design": name, "top": top, "rtl": [Path(f).name for f in rtl_files], "stages": {},
               "status": None, "failure": None,
-              "multiplier_map": {"file": "src/x2c/chip/techmap/MACC_8x8_20_map_signed.v", "args": mul_args,
+              "multiplier_map": {"file": "hardware/rtl/MACC_8x8_20_map_signed.v", "args": mul_args,
                                  "replaces": "ip/fabulous-tiles/primitives/MACC_8x8_20/yosys/techmap/MACC_8x8_20_map.v",
                                  "why": "the repo map is unsigned-only (signed multiplies wider than 8 bits were wrong)"}}
 

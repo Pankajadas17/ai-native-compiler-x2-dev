@@ -1,7 +1,6 @@
 """Merged modules: fabric_profile, fabric_costs, fabric_budget."""
 import json
 import re
-import sys
 import time
 from collections import Counter
 from collections import OrderedDict
@@ -391,16 +390,16 @@ FROZEN = {
     "source": "team spec 2026-11-26; numbers re-derived from the chip repo by x2c chip profile (check_profile)",
 }
 
-ENGINE_FILE = paths.ROOT / "hardware" / "designs" / "x2_engine2_4bit.v"
+ENGINE_FILE = paths.ROOT / "hardware" / "rtl" / "x2_engine2_4bit.v"
 ENGINE_MODULE = "x2_engine2_4bit"
-OPS_FILE = paths.ROOT / "hardware" / "designs" / "x2_engine2_ops.v"
+OPS_FILE = paths.ROOT / "hardware" / "rtl" / "x2_engine2_ops.v"
 OPS_MODULE = "x2_engine2_ops"
 OPS_STREAM = {"stream": "INT8 results out (operators)", "kind": "multiplexed", "bus": "acc_byte", "bus_bits": 8,
               "select": {"acc_sel": 4}, "positions": 16, "mode": "op_sel",
               "how": "op_sel = 1: the design reads the 4 bytes of accumulator acc_sel itself; acc_byte then carries one "
                      "INT8 result (requant, + ReLU, + residual: chosen by byte_sel) 7 clocks later"}
 
-# How each data stream of the X2 engine crosses the pins (from the header of hardware/designs/x2_engine2.v).
+# How each data stream of the X2 engine crosses the pins (from the header of hardware/rtl/x2_engine2.v).
 # engine_protocol() checks every width here against the parsed ports, so a changed engine cannot drift silently.
 ENGINE_STREAMS = [
     {"stream": "commands in (program cells, compute with an input slice)", "kind": "serialized", "bus": "cmd_data",

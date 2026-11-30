@@ -1,4 +1,4 @@
-"""Stand-in for BMsemi's vendored chip model (only for tests/test_pymutation.py): the arithmetic of a crossbar with
+"""Stand-in for BMsemi's vendored chip model (only for the A4 mutation tests in tests/test_bmsemi.py): the arithmetic of a crossbar with
 two 4-bit cells per INT8 weight and bit-serial INT8 inputs."""
 
 

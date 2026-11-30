@@ -100,12 +100,11 @@ def main_profile(argv=None):
 # ====================================================================================================
 # x2c chip_config
 # ====================================================================================================
-_DOC_config = "Generate specifications/hardware_config.json (v1.0) from the chip profile.\n\n    x2c chip config          # write it (the first time, the old file is kept as\n                                           # specifications/hardware_config.compiler_v2.json)\n    x2c chip config --check  # exit 1 if the saved file is stale\n\nEvery chip number comes from specifications/chip_profile.json (derived from sky130-reram-fpga).\nThe weight scheme combines the chip's 1-bit cells with BMsemi_Model's signed-INT8 scheme; each\nfield says where it comes from. The 64-row compiler geometry is kept ONLY as `compiler_v2`, to check\nthat the BMsemi compiler artifact is read correctly; it is not the chip."
+_DOC_config = "Generate specifications/hardware_config.json (v1.0) from the chip profile.\n\n    x2c chip config          # write it\n    x2c chip config --check  # exit 1 if the saved file is stale\n\nEvery chip number comes from specifications/chip_profile.json (derived from sky130-reram-fpga).\nThe weight scheme combines the chip's 1-bit cells with BMsemi_Model's signed-INT8 scheme; each\nfield says where it comes from. The 64-row compiler geometry is kept ONLY as `compiler_v2`, to check\nthat the BMsemi compiler artifact is read correctly; it is not the chip."
 
 SPEC = ROOT / "specifications"
 PROFILE = SPEC / "chip_profile.json"
 OUT__config = SPEC / "hardware_config.json"
-OLD = SPEC / "hardware_config.compiler_v2.json"
 
 
 BEHAV = x2_model_label()        # line numbers below (l.NNN) refer to the chip repo's model
@@ -181,11 +180,6 @@ def main_config(argv=None):
         same = OUT__config.is_file() and OUT__config.read_text(encoding="utf-8") == text
         print(f"hardware_config.json up to date: {same}")
         return 0 if same else 1
-    if OUT__config.is_file() and not OLD.is_file():
-        old = json.loads(OUT__config.read_text(encoding="utf-8"))
-        if "compiler_v2" not in old:
-            shutil.copyfile(OUT__config, OLD)
-            print(f"kept the previous file as {OLD.name}")
     with open(OUT__config, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     hw = json.loads(text)
@@ -203,17 +197,94 @@ _DOC_build = "Build a design for the real chip and report utilisation, pins and 
 
 
 PROFILE__build = ROOT / "specifications" / "chip_profile.json"
-EX = ROOT / "hardware" / "designs"
-OPS = ROOT / "hardware" / "operators"
-TEST = ROOT / "hardware" / "test_designs"      # small and deliberately broken designs for the flow tests
+EX = ROOT / "hardware" / "rtl"
+OPS = ROOT / "hardware" / "rtl"
+# Small, deliberately broken designs for the flow tests (written to chip_build/_sources/ when built).
+TEST_RTL = {
+    "bitslice_acc_bad": """\
+// Deliberately broken (missing semicolon): used to check that synth failures are classified.
+module bitslice_acc_bad (input wire clk, output reg q)
+    always @(posedge clk) q <= ~q
+endmodule
+""",
+    "bitslice_acc_mux": """\
+// Same accumulator, output read one byte at a time (sel picks byte 0..2):
+// 14+3+3+2+8 = 30 pins <= 36 IOBUF sites. Reading the result takes 3 transfers.
+module bitslice_acc_mux (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        en,
+    input  wire [13:0] count,
+    input  wire [2:0]  k,
+    input  wire [1:0]  sel,
+    output wire [7:0]  acc_byte
+);
+    reg [21:0] acc;
+    always @(posedge clk)
+        if (rst)     acc <= 22'd0;
+        else if (en) acc <= acc + ({8'd0, count} << k);
+    wire [23:0] acc_wide = {2'b00, acc};
+    assign acc_byte = acc_wide[8*sel +: 8];
+endmodule
+""",
+    "bitslice_acc_parallel": """\
+// Example eFPGA operator: shift-and-add accumulator for bit-sliced X2 weights.
+// acc <= acc + (count << k) combines the 14-bit X2 counts of up to 8 weight bit-planes.
+// All 22 accumulator bits come out in parallel: 14+3+3+22 = 42 pins > 36 IOBUF sites.
+module bitslice_acc_parallel (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        en,
+    input  wire [13:0] count,
+    input  wire [2:0]  k,
+    output reg  [21:0] acc
+);
+    always @(posedge clk)
+        if (rst)     acc <= 22'd0;
+        else if (en) acc <= acc + ({8'd0, count} << k);
+endmodule
+""",
+    "macc_over": """\
+// Deliberately over capacity: 20 multipliers, the fabric has 18 MACC_8x8_20 blocks.
+module macc_over (input wire clk, input wire [7:0] a, output wire q);
+  reg [7:0] s [0:19];
+  reg [15:0] p [0:19];
+  integer i;
+  reg x;
+  always @(posedge clk) begin
+    s[0] <= a;
+    for (i = 1; i < 20; i = i + 1) s[i] <= s[i-1] ^ {s[i-1][6:0], s[i-1][7]};
+    for (i = 0; i < 20; i = i + 1) p[i] <= s[i] * s[(i+7)%20];
+    x = 1'b0;
+    for (i = 0; i < 20; i = i + 1) x = x ^ (^p[i]);
+  end
+  reg qq; always @(posedge clk) qq <= x;
+  assign q = qq;
+endmodule
+""",
+    "missing_mod": """\
+// Deliberately broken: instantiates a module that does not exist.
+module missing_mod (input wire a, output wire y);
+  not_a_real_cell u0 (.a(a), .y(y));
+endmodule
+""",
+}
 # name -> (rtl source or list of sources, top, expected status, expected failure cause)
+def _test_source(name, out):
+    """Write one of the TEST_RTL designs where the build can read it."""
+    p = Path(out) / "_sources" / f"{name}.v"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(TEST_RTL[name], encoding="utf-8")
+    return p
+
+
 EXAMPLES = {
     "repo_counter": ("REPO:user_designs/designs/classic/counter/counter.v", "counter", "ok", None),
-    "bitslice_acc_mux": (TEST / "bitslice_acc_mux.v", "bitslice_acc_mux", "ok", None),
-    "bitslice_acc_parallel": (TEST / "bitslice_acc_parallel.v", "bitslice_acc_parallel", "failed", "pin_budget_exceeded"),
-    "bitslice_acc_bad": (TEST / "bitslice_acc_bad.v", "bitslice_acc_bad", "failed", "syntax_error"),
-    "missing_mod": (TEST / "missing_mod.v", "missing_mod", "failed", "unknown_module"),
-    "macc_over": (TEST / "macc_over.v", "macc_over", "failed", "over_capacity"),
+    "bitslice_acc_mux": ("TEST:bitslice_acc_mux", "bitslice_acc_mux", "ok", None),
+    "bitslice_acc_parallel": ("TEST:bitslice_acc_parallel", "bitslice_acc_parallel", "failed", "pin_budget_exceeded"),
+    "bitslice_acc_bad": ("TEST:bitslice_acc_bad", "bitslice_acc_bad", "failed", "syntax_error"),
+    "missing_mod": ("TEST:missing_mod", "missing_mod", "failed", "unknown_module"),
+    "macc_over": ("TEST:macc_over", "macc_over", "failed", "over_capacity"),
     "repo_reram_cim_32x32": ("REPO:user_designs/designs/classic/reram_cim_32x32/reram_cim_32x32.sv", "reram_cim_32x32", "ok", None),
     "repo_macc_8x8_20": ("REPO:user_designs/designs/classic/macc_8x8_20/macc_8x8_20.sv", "macc_8x8_20", "ok", None),
     "repo_ram_32x4_2r_1w": ("REPO:user_designs/designs/classic/ram_32x4_2r_1w/ram_32x4_2r_1w.sv", "ram_32x4_2r_1w", "ok", None),
@@ -277,7 +348,8 @@ def main_build(argv=None):
         for n in (sorted(EXAMPLES) if a.examples else [a.example]):
             src, top, st, cause = EXAMPLES[n]
             srcs = src if isinstance(src, list) else [src]
-            paths = [repo.path(x[5:]) if str(x).startswith("REPO:") else Path(x) for x in srcs]
+            paths = [repo.path(x[5:]) if str(x).startswith("REPO:") else _test_source(x[5:], out)
+                     if str(x).startswith("TEST:") else Path(x) for x in srcs]
             jobs.append((n, paths, top, st, cause))
 
     ok = True
@@ -367,7 +439,7 @@ def main_audit(argv=None):
 # ====================================================================================================
 # x2c formal
 # ====================================================================================================
-_DOC_formal = "Formal checks and lint (review item 4). Ubuntu terminal, with the chip toolchain on PATH:\n\n    x2c formal                       # everything (a few minutes)       also: x2c formal\n    x2c formal --part spec,netlist   # only the operator proofs (seconds)\n    x2c formal --part engine --depth 14\n\nParts (see verification/rtl.py):\n  spec     A2 operators == independent specs for EVERY input; a broken copy must give a counterexample\n  netlist  chip-synthesized operators == their RTL for EVERY input (repo primitive models); the repo's own multiplier map\n           must give a counterexample for requant_i32_i8 (why chip/techmap/MACC_8x8_20_map_signed.v exists)\n  lint     Verilator -Wall: no errors, none of the serious warning classes\n  engine   SymbiYosys BOUNDED check of the two-block engine (1-bit and 4-bit) against an unconstrained X2; a copy without\n           the pipeline's forwarding must fail\nReport: reports/formal/report.json; work folders: chip_build/formal/."
+_DOC_formal = "Formal checks and lint (review item 4). Ubuntu terminal, with the chip toolchain on PATH:\n\n    x2c formal                       # everything (a few minutes)       also: x2c formal\n    x2c formal --part spec,netlist   # only the operator proofs (seconds)\n    x2c formal --part engine --depth 14\n\nParts (see verification/rtl.py):\n  spec     A2 operators == independent specs for EVERY input; a broken copy must give a counterexample\n  netlist  chip-synthesized operators == their RTL for EVERY input (repo primitive models); the repo's own multiplier map\n           must give a counterexample for requant_i32_i8 (why hardware/rtl/MACC_8x8_20_map_signed.v exists)\n  lint     Verilator -Wall: no errors, none of the serious warning classes\n  engine   SymbiYosys BOUNDED check of the two-block engine (1-bit and 4-bit) against an unconstrained X2; a copy without\n           the pipeline's forwarding must fail\nReport: reports/formal/report.json; work folders: chip_build/formal/."
 
 
 
@@ -406,7 +478,7 @@ def main_formal(argv=None):
     if "spec" in parts:
         print("SPEC: A2 operators vs independent specs, every input (Yosys SAT)")
         for op in F.OPS__formal:
-            rtl = (ROOT / "hardware" / "operators" / f"{op}.v").read_text(encoding="utf-8")
+            rtl = (ROOT / "hardware" / "rtl" / f"{op}.v").read_text(encoding="utf-8")
             r = F.prove_spec(op, rtl, WORK / "spec" / op, env)
             rows.append(row__formal(f"spec {op}", "proved", r["result"], f"{r['seconds']} s"))
             old, new = F.MUTANTS[op]
@@ -422,14 +494,14 @@ def main_formal(argv=None):
     if "netlist" in parts:
         print("NETLIST: chip synthesis of each operator vs its RTL, every input (repo primitive models)")
         for op in F.OPS__formal:
-            rtl = ROOT / "hardware" / "operators" / f"{op}.v"
+            rtl = ROOT / "hardware" / "rtl" / f"{op}.v"
             net = F.synth_core(op, rtl, WORK / "netlist" / op / "synth", env, repo)
             r = F.prove_netlist(op, rtl, net, WORK / "netlist" / op / "prove", env, repo)
             rows.append(row__formal(f"netlist {op} (signed multiplier map)", "proved", r["result"], f"{r['seconds']} s"))
         op = "requant_i32_i8"
-        net = F.synth_core(op, ROOT / "hardware" / "operators" / f"{op}.v", WORK / "netlist" / "repo_map" / "synth", env, repo,
+        net = F.synth_core(op, ROOT / "hardware" / "rtl" / f"{op}.v", WORK / "netlist" / "repo_map" / "synth", env, repo,
                            multiplier=(str(repo.path(F.REPO_MULTIPLIER)), "8 8 2 2 12"))
-        r = F.prove_netlist(op, ROOT / "hardware" / "operators" / f"{op}.v", net, WORK / "netlist" / "repo_map" / "prove", env, repo)
+        r = F.prove_netlist(op, ROOT / "hardware" / "rtl" / f"{op}.v", net, WORK / "netlist" / "repo_map" / "prove", env, repo)
         rows.append(row__formal(f"netlist {op} (the REPO's multiplier map)", "counterexample", r["result"], json.dumps(r.get("values", {}))))
     if "lint" in parts:
         print("LINT: Verilator -Wall")
@@ -480,9 +552,9 @@ def make_llm(name, op, model=None):
 
 
 def rtl_step(op, cfg):
-    """The rtl stage: hardware/operators/<op>.v re-checked in Yosys vs NumPy, or A2 asked for new Verilog."""
+    """The rtl stage: hardware/rtl/<op>.v re-checked in Yosys vs NumPy, or A2 asked for new Verilog."""
     def rtl():
-        path = Path("hardware/operators") / f"{op}.v"
+        path = Path("hardware/rtl") / f"{op}.v"
         note = ""
         if path.exists() and not cfg.regen_rtl:
             res = check_rtl(op, path.read_text(encoding="utf-8"))
@@ -588,7 +660,7 @@ def main_chain(argv=None, exec_fn=fc.run_command):
     ap.add_argument("--runner", choices=["native"], default="native", help="tools run in this Linux shell (the only runner)")
     ap.add_argument("--llm", choices=["mock", "groq", "openrouter"], default="mock")
     ap.add_argument("--model", default=None)
-    ap.add_argument("--regen-rtl", action="store_true", help="ask A2 for new Verilog even if hardware/operators/<op>.v already passes")
+    ap.add_argument("--regen-rtl", action="store_true", help="ask A2 for new Verilog even if hardware/rtl/<op>.v already passes")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds allowed for each chip-flow stage")
     ap.add_argument("--heartbeat", type=int, default=30, help="seconds between 'still running' lines")
     ap.add_argument("--plan", action="store_true", help="show the stages and exact commands, run nothing")

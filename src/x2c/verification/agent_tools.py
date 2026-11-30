@@ -343,7 +343,7 @@ def _layers(rep, when):
 
 def chip_schedule__chip_tools():
     """Best X2 schedule for the real tiny MobileNetV2 (code's own search) vs today's (resident + one streaming block)."""
-    import x2c.compiler.x2 as xs
+    import x2c.compiler.x2 as xp
     from x2c.compiler.ir import build_ir_from_compiler_graph
     from x2c.compiler.partition import load_hardware, propose_partition_baseline
     from x2c.inputs.sources import ReadOnlyRepo
@@ -351,15 +351,15 @@ def chip_schedule__chip_tools():
     r = ReadOnlyRepo()
     g, hw = build_ir_from_compiler_graph(r, compiler_v2_workload(r)), load_hardware()
     chip = propose_partition_baseline(g, hw)["chip"]
-    best, bm, tried = xs.best_schedule(g, chip, hw)
-    _, tm = xs.validate_schedule(g, chip, hw, xs.materialize(g, chip, hw, chip["resident"], "single_block"))
+    best, bm, tried = xp.best_schedule(g, chip, hw)
+    _, tm = xp.validate_schedule(g, chip, hw, xp.materialize(g, chip, hw, chip["resident"], "single_block"))
     pick = lambda m: {k: m[k] for k in ("latency_cycles", "latency_us", "program_cycles_per_inference_upper",
                                         "compute_cycles", "blocks_used")}
     return {"graph": g.name, "x2_tiles": chip["totals"]["tiles"], "candidates_tried": tried,
             "today": {"resident": chip["resident"], "policy": "single_block", **pick(tm)},
             "best": {"resident": best["resident"], "policy": best["policy"], **pick(bm)},
             "latency_reduction_percent": round(100 * (1 - bm["latency_cycles"] / tm["latency_cycles"]), 1),
-            "assumptions": xs.ASSUMPTIONS, "cost_model": xs.CALIBRATION,
+            "assumptions": xp.ASSUMPTIONS, "cost_model": xp.CALIBRATION,
             "evidence_level": "calibrated behavioral-model schedule estimate (two-block overlap measured in simulation); NOT silicon"}
 
 

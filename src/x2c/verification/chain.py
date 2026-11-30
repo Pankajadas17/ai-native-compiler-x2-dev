@@ -306,9 +306,9 @@ HALF, PIN_FALLBACK = 16, 36
 EVIDENCE_LEVEL__chip_chain = ("yosys_rtl_evaluation + real_chip_flow(repo techmaps, nextpnr, bitstream, V0 audit) + "
                   "synthesized_netlist_simulation_vs_numpy (NOT configured fabric, NOT timing-annotated, NOT silicon)")
 ALWAYS_NOT_CHECKED__chip_chain = ("the configured fabric (tile RTL + bitstream) in simulation", "timing-annotated simulation", "silicon")
-SIM_SRC = ROOT / "hardware" / "sim" / "IOBUF_chip_sim.v"
+SIM_SRC = ROOT / "hardware" / "verify" / "IOBUF_chip_sim.v"
 PRIMS = ("ip/fabulous-tiles/primitives/FABULOUS_LC/yosys/primitives/prims.v",          # every model the repo's synth uses,
-         "ip/fabulous-tiles/primitives/GBUF/yosys/primitives/GBUF.v",                    # except IOBUF (hardware/sim/IOBUF_chip_sim.v)
+         "ip/fabulous-tiles/primitives/GBUF/yosys/primitives/GBUF.v",                    # except IOBUF (hardware/verify/IOBUF_chip_sim.v)
          "ip/fabulous-tiles/primitives/MACC_8x8_20/yosys/primitives/MACC_8x8_20.v",
          "ip/fabulous-tiles/primitives/RAM_32x4_2R_1W/yosys/primitives/RAM_32x4_2R_1W.v")
 
@@ -375,7 +375,7 @@ def chip_layout(op, pins=None):
         name = next(iter(s["inputs"]))
         return {"mode": "two_step", "pins": 1 + HALF + 1 + ow, "in_name": name, "in_width": in_bits, "half": HALF,
                 "out_name": on, "out_width": ow}
-    why = " (it runs inside the X2 engine, hardware/designs/x2_engine2.v)" if op == "x2_acc_step" else ""
+    why = " (it runs inside the X2 engine, hardware/rtl/x2_engine2.v)" if op == "x2_acc_step" else ""
     raise ValueError(f"{op} needs 1 clk + {in_bits} input + {ow} result pins = {1 + in_bits + ow}; the chip has {pins}{why}")
 
 
@@ -642,7 +642,7 @@ def parse_netlist_log(op, text):
 
 MACC_SIGNED_NOTE = ("signed multiply on the hard multipliers: the repo's MACC_8x8_20_map.v is unsigned-only, so signed multiplies "
                     "wider than 8 bits are wrong for negative operands. chip_flow normally replaces it with "
-                    "chip/techmap/MACC_8x8_20_map_signed.v; check the build's Makefile and flow_report.json multiplier_map")
+                    "hardware/rtl/MACC_8x8_20_map_signed.v; check the build's Makefile and flow_report.json multiplier_map")
 
 
 def explain_mismatch(op, res, netlist_text):
@@ -672,7 +672,7 @@ def run_netlist_sim(op, repo=None):
     if r.returncode:
         raise SystemExit("yosys could not write the netlist:\n" + r.stderr[-1500:])
     tb = job / f"{top}_tb.v"
-    srcs = [repo.path(INPUT_FILES["x2_behavioral"]), ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", SIM_SRC,
+    srcs = [repo.path(INPUT_FILES["x2_behavioral"]), ROOT / "hardware" / "verify" / "RERAM_CIM_32x32_sim.v", SIM_SRC,
             *[repo.path(p) for p in PRIMS], job / "netlist.v", tb]
     r = subprocess.run(["iverilog", "-g2012", "-s", "chip_chain_tb", "-o", str(job / "netlist.vvp"), *map(str, srcs)],
                        capture_output=True, text=True)
@@ -762,7 +762,7 @@ def build_chip_steps(op, cfg, exec_fn, preflight, rtl_step, say=print):
         return exec_fn(build_command(cfg.runner, sp, args, cfg.distro), timeout, cfg.heartbeat_s, say)
 
     def prep():
-        core = Path("hardware/operators") / f"{op}.v"
+        core = Path("hardware/rtl") / f"{op}.v"
         if not core.is_file():
             return "fail", f"no verified core {core.as_posix()} (the rtl stage writes it)"
         job.mkdir(parents=True, exist_ok=True)
@@ -902,7 +902,6 @@ def plan_text(op, cfg):
 
 
 if __name__ == "__main__":          # the sim stage, run by the chip job script:  python -m x2c.verification.chain sim <op>
-    import sys
     if len(sys.argv) == 3 and sys.argv[1] == "sim":
         r = run_netlist_sim(sys.argv[2])
         sys.exit(0 if r["status"] == "pass" and r["chip_repo_read_only"] else 1)

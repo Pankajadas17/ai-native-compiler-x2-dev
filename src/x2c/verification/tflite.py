@@ -274,8 +274,8 @@ def x2_sums(layer, positions, cell_bits, hw, fast=False):
     pkg = xp.pack_layer("layer", a, layer["w"], hw)
     P = layer["u"][positions]
     if fast:
-        import x2c.compiler.x2 as x2_fast
-        return x2_fast.layer_sums(pkg, P), {"tiles": pkg.tiles}
+        import x2c.compiler.x2 as xp
+        return xp.layer_sums(pkg, P), {"tiles": pkg.tiles}
     if cell_bits != 1:
         return xp.run_layer(pkg, P)[0], {"tiles": pkg.tiles}
     from x2c.chip.x2 import X2Config
@@ -965,11 +965,11 @@ def check_ops(g, it, types=None, evidence_dir=None):
 def x2_cost(g, op):
     """How much X2 work a conv is in the engine model (positions x 1-bit tiles): to pick layers that run fast here."""
     import copy
-    from x2c.compiler import chip_x2
+    import x2c.compiler.x2 as xp
     from x2c.compiler.partition import load_hardware
     hw = copy.deepcopy(load_hardware())
     hw["x2"]["cell_bits"] = 1
-    return positions(g, op) * chip_x2.layer_tiles(matrix_attrs(g, op), hw)
+    return positions(g, op) * xp.layer_tiles(matrix_attrs(g, op), hw)
 
 
 def matrix_attrs(g, op):

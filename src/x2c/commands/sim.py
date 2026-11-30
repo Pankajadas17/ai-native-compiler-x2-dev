@@ -5,7 +5,6 @@ import json
 import numpy as np
 import shutil
 import subprocess
-import sys
 import time
 import zlib
 from pathlib import Path
@@ -19,9 +18,7 @@ from x2c.chip.x2 import Scenario
 from x2c.chip.x2 import write_results
 from x2c.chip.x2 import write_vectors
 from x2c.chip.x2 import X2Config
-from x2c.compiler import chip_x2
 import x2c.compiler.x2 as xp
-import x2c.compiler.x2 as xs
 from x2c.compiler.ir import MATRIX_OPS
 from x2c.compiler.partition import load_hardware
 from x2c.verification.rtl import golden_x2_acc_step
@@ -35,7 +32,7 @@ _DOC_x2 = "Check the X2 golden model against the BM Labs X2 behavioral model (Ic
 ROOT = paths.ROOT
 
 
-TB = ROOT / "hardware" / "sim" / "x2_vector_tb.sv"
+TB = ROOT / "hardware" / "verify" / "x2_vector_tb.sv"
 OUT = ROOT / "chip_build" / "x2_check"
 
 
@@ -131,7 +128,7 @@ def attrs(k):
 
 def make_data(k, positions, seed):
     a = attrs(k)
-    g, taps, outs = chip_x2.layer_shape(a)
+    g, taps, outs = xp.layer_shape(a)
     rng = np.random.default_rng(seed)
     W = rng.integers(-128, 128, size=(a["K"], a["C"] // g, a["R"], a["S"]))
     X = rng.integers(0, 256, size=(positions, g, taps))
@@ -210,7 +207,7 @@ def main_pack(argv=None):
         for label, hw in (("4-bit", hw4), ("1-bit", hw1)):
             pkg = xp.pack_layer(k, at, W, hw)
             y, st = xp.run_layer(pkg, X)
-            py_ok = bool(np.array_equal(y, ref)) and pkg.tiles == chip_x2.layer_tiles(at, hw)
+            py_ok = bool(np.array_equal(y, ref)) and pkg.tiles == xp.layer_tiles(at, hw)
             sim = "-"
             if a.sim and label == "1-bit":
                 beats, plan = stream_for_sim(pkg, X)
@@ -240,14 +237,20 @@ def main_pack(argv=None):
 # ====================================================================================================
 # x2c sim_recombine
 # ====================================================================================================
-_DOC_recombine = "Recombiner check: X2 counts -> eFPGA recombiner RTL -> layer outputs, compared with NumPy.\n\nAny terminal (Python model of the recombiner steps only):\n    x2c sim recombine\nUbuntu terminal (also simulates hardware/designs/x2_recombiner.v in Icarus):\n    x2c sim recombine --sim\n\nCounts come from two sources:\n  * 4-bit cells: MultiLevelX2 (the 4-bit decision model) running the packed command stream\n  * 1-bit cells: the BM Labs X2 behavioral model's own results (Icarus logs recorded by the packing check,\n    tests/fixtures/x2_pack/), so this links the chip's X2 model to the recombiner RTL\nWrites only to chip_build/x2_recombine/."
+_DOC_recombine = "Recombiner check: X2 counts -> eFPGA recombiner RTL -> layer outputs, compared with NumPy.\n\nAny terminal (Python model of the recombiner steps only):\n    x2c sim recombine\nUbuntu terminal (also simulates hardware/rtl/x2_recombiner.v in Icarus):\n    x2c sim recombine --sim\n\nCounts come from two sources:\n  * 4-bit cells: MultiLevelX2 (the 4-bit decision model) running the packed command stream\n  * 1-bit cells: the BM Labs X2 behavioral model's own results (Icarus logs recorded by the packing check,\n    tests/fixtures/x2_pack/), so this links the chip's X2 model to the recombiner RTL\nWrites only to chip_build/x2_recombine/."
 
 
 
 OUT__recombine = ROOT / "chip_build" / "x2_recombine"
-RTL = ROOT / "hardware" / "designs" / "x2_recombiner.v"
-TB__recombine = ROOT / "hardware" / "sim" / "x2_recombiner_tb.v"
-PACK_FIX = ROOT / "tests" / "fixtures" / "x2_pack"
+RTL = ROOT / "hardware" / "rtl" / "x2_recombiner.v"
+TB__recombine = ROOT / "hardware" / "verify" / "x2_recombiner_tb.v"
+RECORDED = ROOT / "tests" / "fixtures.zip"     # recorded Icarus runs of the packing check (x2_pack/pack_<layer>.sim.txt)
+
+
+def recorded_pack_log(layer):
+    import zipfile
+    with zipfile.ZipFile(RECORDED) as z:
+        return z.read(f"x2_pack/pack_{layer}.sim.txt").decode()
 
 
 def stimulus(steps_per_position):
@@ -291,7 +294,7 @@ def cases(hw4, hw1, positions, seed):
         a1, W1, X1 = make_data(k, 2, 2026 + i)                      # the exact data of the recorded BM-model runs
         pkg1 = xp.pack_layer(k, a1, W1, hw1)
         beats, plan = stream_for_sim(pkg1, X1)
-        results, failures, done = parse_log((PACK_FIX / f"pack_{k}.sim.txt").read_text())
+        results, failures, done = parse_log(recorded_pack_log(k))
         if failures or not done or done["beats"] != len(beats):
             raise SystemExit(f"recorded BM X2 log for {k} does not match this stream")
         counts1 = counts_from_results(pkg1, X1, plan, results, hw1["x2"]["cols"])
@@ -348,7 +351,6 @@ def main_recombine(argv=None):
 
 
 
-DIRECT = ROOT / "tests" / "fixtures" / "x2_pack"
 PARAMS = ("TARGET_SET1", "TARGET_SET2", "TARGET_RESET1", "TARGET_RESET2", "NO_OF_CLK_CYCLES", "COUNTER_VALUE",
           "TDC_TIME_OUT", "TDC_DEAD_TIME")
 
@@ -372,7 +374,7 @@ def layer_cases(hw1):
 
 def engine_layout(pkg):
     """Per tile: {accumulator index: (group, output channel)} for every column group that holds weights."""
-    cpw = chip_x2.cells_per_weight(pkg.hw)
+    cpw = xp.cells_per_weight(pkg.hw)
     out = []
     for tile in pkg.placement:
         m = {}
@@ -392,7 +394,7 @@ def read_order(pkg, X):
 
 def script(pkg, X, cfg):
     """Host script for the testbench and the order of accumulator reads [(position, tile)]."""
-    nacc = pkg.hw["x2"]["cols"] // chip_x2.cells_per_weight(pkg.hw)
+    nacc = pkg.hw["x2"]["cols"] // xp.cells_per_weight(pkg.hw)
     n_slices = -(-8 // pkg.input_split_bits)
     lines = ["CFG " + " ".join(str(v) for v in cfg.as_list())]
     order, state = [], np.zeros_like(pkg.cells[0])
@@ -412,7 +414,7 @@ def script(pkg, X, cfg):
 
 def engine_model(pkg, counts):
     """What the engine's accumulators hold after one (position, tile): the fabric rule, written in Python."""
-    cb, cpw = pkg.hw["x2"]["cell_bits"], chip_x2.cells_per_weight(pkg.hw)
+    cb, cpw = pkg.hw["x2"]["cell_bits"], xp.cells_per_weight(pkg.hw)
     half, nacc = cpw // 2, pkg.hw["x2"]["cols"] // cpw
     out = {}
     for ti in range(pkg.tiles):
@@ -429,7 +431,7 @@ def engine_model(pkg, counts):
 
 
 def host_rebuild(pkg, X, order, accs, layout):
-    g, taps, outs = chip_x2.layer_shape(pkg.attrs)
+    g, taps, outs = xp.layer_shape(pkg.attrs)
     y = np.zeros((X.shape[0], g * outs), dtype=np.int64)
     for (p, ti), vals in zip(order, accs):
         for a, (grp, k) in layout[ti].items():
@@ -469,19 +471,19 @@ def engine_model_by_order(pkg, X, counts, order):
 # ====================================================================================================
 # x2c sim_engine2
 # ====================================================================================================
-_DOC_engine2 = "Two-block X2 engine (hardware/designs/x2_engine2.v): does using both X2 blocks really cut the latency the schedule\npredicts? Each layer of the one-block engine check runs twice on the SAME design, with one command queue per block driven at once:\n  single:     every tile on block 0 (block 1 idle)                  -- what the one-block engine can do\n  alternate:  tile i on block i % 2, so one block programs while the other computes\nBoth runs must reproduce every accumulator (the engine rule) and NumPy exactly. The cycles are MEASURED in the BM behavioral\nX2 model and compared with compiler/x2_schedule.simulate (the latency model A1 uses), fed with this run's exact command counts.\n\n    x2c sim engine2 --sim         # Ubuntu terminal (Icarus + the chip repo); without --sim: the scripts only\nEvidence level: RTL simulation with the BM behavioral X2 (1-bit cells), NOT the configured fabric, NOT silicon."
+_DOC_engine2 = "Two-block X2 engine (hardware/rtl/x2_engine2.v): does using both X2 blocks really cut the latency the schedule\npredicts? Each layer of the one-block engine check runs twice on the SAME design, with one command queue per block driven at once:\n  single:     every tile on block 0 (block 1 idle)                  -- what the one-block engine can do\n  alternate:  tile i on block i % 2, so one block programs while the other computes\nBoth runs must reproduce every accumulator (the engine rule) and NumPy exactly. The cycles are MEASURED in the BM behavioral\nX2 model and compared with compiler/x2_schedule.simulate (the latency model A1 uses), fed with this run's exact command counts.\n\n    x2c sim engine2 --sim         # Ubuntu terminal (Icarus + the chip repo); without --sim: the scripts only\nEvidence level: RTL simulation with the BM behavioral X2 (1-bit cells), NOT the configured fabric, NOT silicon."
 
 
 
 OUT__engine2 = ROOT / "chip_build" / "x2_engine2_sim"
-SOURCES__engine2 = [ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "hardware" / "designs" / "x2_engine2.v",
-           ROOT / "hardware" / "sim" / "x2_engine2_tb.v"]
+SOURCES__engine2 = [ROOT / "hardware" / "verify" / "RERAM_CIM_32x32_sim.v", ROOT / "hardware" / "rtl" / "x2_engine2.v",
+           ROOT / "hardware" / "verify" / "x2_engine2_tb.v"]
 LAYOUTS = {"single": lambda ti: 0, "alternate": lambda ti: ti % 2}
 
 
 def queues(pkg, X, layout):
     """Per-block scripts, the issue order [(tile, block)] and per-tile costs from the exact commands sent."""
-    nacc = pkg.hw["x2"]["cols"] // chip_x2.cells_per_weight(pkg.hw)
+    nacc = pkg.hw["x2"]["cols"] // xp.cells_per_weight(pkg.hw)
     n_slices = -(-8 // pkg.input_split_bits)
     lines, state, costs, entries = {0: [], 1: []}, {0: np.zeros_like(pkg.cells[0]), 1: np.zeros_like(pkg.cells[0])}, [], []
     for ti in range(pkg.tiles):
@@ -500,13 +502,13 @@ def queues(pkg, X, layout):
                 beats += len(cb)
                 mvms += sum(1 for x in cb if x[4])
             q.append(f"A {nacc} {ti} {p}")
-        costs.append({"program": xs.PROGRAM_CMD * len(prog), "compute": xs.MVM * mvms + xs.BEAT * beats})
+        costs.append({"program": xp.PROGRAM_CMD * len(prog), "compute": xp.MVM * mvms + xp.BEAT * beats})
         entries.append(("L", ti, b))
     return {b: "\n".join(v) + "\n" for b, v in lines.items()}, entries, {"L": costs}, nacc
 
 
 def predicted(entries, costs):
-    return xs.simulate(costs, {"L": []}, entries, [], 2)["latency_cycles"]
+    return xp.simulate(costs, {"L": []}, entries, [], 2)["latency_cycles"]
 
 
 def parse__engine2(text, nacc):
@@ -597,7 +599,7 @@ def main_engine2(argv=None):
 # ====================================================================================================
 # x2c sim_layers
 # ====================================================================================================
-_DOC_layers = "Real tiny-MobileNetV2 layers end to end on the chip's X2: IR layer -> pack -> two-block schedule -> engine -> NumPy.\n\nFor every chosen matrix layer of the BMsemi compiler graph (shapes from the IR):\n  4-bit (the project's cells per weight): packed and run in Python with the ASSUMED 4-bit cell rule (count = sum pwm * level;\n         chip/x2.py 'cell_compute_4bit' is missing because the chip's X2 model has no 4-bit cells) -> exact vs NumPy?\n  1-bit (what the chip's X2 model computes): simulated in Icarus on hardware/designs/x2_engine2.v with tiles alternating\n         over both blocks and with all tiles on one block -> every output exact vs NumPy? measured vs predicted cycles?\nWeights: random INT8, seeded by the layer name (the compiler artifact gives shapes, not trained weights);\n         --weights FILE.npz with arrays named like the layers replaces them later. Inputs: random UINT8 patches.\n\n    x2c sim layers --sim                      # Ubuntu terminal (needs BMsemi_Model, Icarus, the chip repo)\n    x2c sim layers --sim --layer features_0_0 --positions 4\n    x2c sim layers --shape 16,16,1,1,1         # a layer shape without BMsemi (for testing)\nEvidence: Python model (4-bit, ASSUMED cell rule) + RTL simulation with the BM behavioral X2 (1-bit); NOT silicon."
+_DOC_layers = "Real tiny-MobileNetV2 layers end to end on the chip's X2: IR layer -> pack -> two-block schedule -> engine -> NumPy.\n\nFor every chosen matrix layer of the BMsemi compiler graph (shapes from the IR):\n  4-bit (the project's cells per weight): packed and run in Python with the ASSUMED 4-bit cell rule (count = sum pwm * level;\n         chip/x2.py 'cell_compute_4bit' is missing because the chip's X2 model has no 4-bit cells) -> exact vs NumPy?\n  1-bit (what the chip's X2 model computes): simulated in Icarus on hardware/rtl/x2_engine2.v with tiles alternating\n         over both blocks and with all tiles on one block -> every output exact vs NumPy? measured vs predicted cycles?\nWeights: random INT8, seeded by the layer name (the compiler artifact gives shapes, not trained weights);\n         --weights FILE.npz with arrays named like the layers replaces them later. Inputs: random UINT8 patches.\n\n    x2c sim layers --sim                      # Ubuntu terminal (needs BMsemi_Model, Icarus, the chip repo)\n    x2c sim layers --sim --layer features_0_0 --positions 4\n    x2c sim layers --shape 16,16,1,1,1         # a layer shape without BMsemi (for testing)\nEvidence: Python model (4-bit, ASSUMED cell rule) + RTL simulation with the BM behavioral X2 (1-bit); NOT silicon."
 
 
 
@@ -614,7 +616,7 @@ def layers_from_ir():
 
 
 def data(name, a, positions, weights=None):
-    g, taps, outs = chip_x2.layer_shape(a)
+    g, taps, outs = xp.layer_shape(a)
     rng = np.random.default_rng(zlib.crc32(name.encode()))
     W = weights[name] if weights is not None and name in weights.files else rng.integers(-128, 128, size=(a["K"], a["C"] // g, a["R"], a["S"]))
     X = rng.integers(0, 256, size=(positions, g, taps))

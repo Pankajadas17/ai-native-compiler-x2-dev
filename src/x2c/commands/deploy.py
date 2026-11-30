@@ -15,11 +15,9 @@ from pathlib import Path
 from x2c import paths
 import x2c.agents.repair as fa
 import x2c.compiler.program as cp
-from x2c.compiler import chip_x2
+import x2c.compiler.x2 as xp
 from x2c.compiler import int8_net as N
 from x2c.inputs.bmsemi_models import TEAM_TFLITE, deepgate, deepgate_data, mnist, mobilenet, team_tflite
-import x2c.compiler.x2 as x2_fast
-import x2c.compiler.x2 as xp
 from x2c.compiler.ir import IRGraph
 from x2c.compiler.partition import load_hardware
 import x2c.verification.tflite as E
@@ -457,10 +455,10 @@ def x2_conv(pkgs, measured_w_sum=None):
     def conv(g, op, ins):
         L = T.conv_layer(g, op, T.layer_x(op, ins[0]), compute=False)   # patches, bias, requantization (host side)
         pkg = pkgs[op.index]
-        y_u = x2_fast.layer_sums(pkg, L["u"])
+        y_u = xp.layer_sums(pkg, L["u"])
         if op.index not in cache:
-            gg, taps, _ = chip_x2.layer_shape(pkg.attrs)
-            cache[op.index] = x2_fast.layer_sums(pkg, np.ones((1, gg, taps), dtype=np.int64))[0]
+            gg, taps, _ = xp.layer_shape(pkg.attrs)
+            cache[op.index] = xp.layer_sums(pkg, np.ones((1, gg, taps), dtype=np.int64))[0]
         corr = -(128 + L["zp_in"]) * cache[op.index] + L["bias"]
         return [T.requantize(L, y_u + corr).astype(np.int8)]
     return conv
@@ -485,7 +483,7 @@ def verify(g, path, x, pkgs, hw, samples=2, seed=0, say=print):
             break
         L = T.conv_layer(g, it_ops[i], T.layer_x(it_ops[i], it.get_tensor(T.data_in(it_ops[i]))), compute=False)
         pos = np.sort(rng.choice(L["u"].shape[0], size=min(samples, L["u"].shape[0]), replace=False))
-        bytes_ok += x2_fast.check_against_bytes(pkg, L["u"], pos)
+        bytes_ok += xp.check_against_bytes(pkg, L["u"], pos)
     say(f"  fast engine model == the exact chip bytes: {bytes_ok}/{len(pkgs)} conv layers ({samples} positions each)")
     fout, frows, _ = E.run(g, x, it, conv=conv, fallback=it)
     diff = int((fout[o] != it.get_tensor(o)).sum())
@@ -600,7 +598,7 @@ def run_bundle(folder, x, check_bytes=1, seed=0, say=print):
             L = T.conv_layer(g, op, T.layer_x(op, tensors[T.data_in(op)]), compute=False)
             pos = np.sort(rng.choice(L["u"].shape[0], size=min(check_bytes, L["u"].shape[0]), replace=False))
             sampled["layers"] += 1
-            sampled["exact"] += x2_fast.check_against_bytes(pkgs[op.index], L["u"], pos)
+            sampled["exact"] += xp.check_against_bytes(pkgs[op.index], L["u"], pos)
     tensors = {}
 
     def track(op, outs):
@@ -639,12 +637,12 @@ def run_bundle(folder, x, check_bytes=1, seed=0, say=print):
 # ====================================================================================================
 # x2c package
 # ====================================================================================================
-_DOC_package = "x2c package: the deployment package of a model, the exact bytes a host sends to the chip's X2 engine.\n\n    x2c package --workload mnist                     # any terminal: bytes + Python check of the bytes\n    x2c package --workload deepgate --synthetic\n    x2c package --workload mnist --sim               # Ubuntu terminal: also replay the bytes on the engine RTL (Icarus)\n    x2c package --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --positions 4\n\nWrites deploy/<workload>/chip_program/:\n  manifest.json        the op format, how the host drives each pin, the engine design and its X2 settings, and per layer:\n                       file, size, tiles and their X2 block, command counts, estimated cycles, check results\n  <n>_<layer>.bin      the layer's program: 32-bit little-endian ops (compiler/program.py), END last\n  check.npz            per layer: the input patches used, every READ's expected int32, where each read goes in the output\n  cells.npz            per layer and tile: the 1-bit cells and the placement. They do not depend on the input: with\n                       host_program.json they are all `x2c run` needs to make the bytes for ANY input\nPer layer, for the deploy's test input (the golden model's tensors): the bytes are run on a Python model of the engine\nand two X2 blocks; every READ must equal the packer's model, and the host's rebuild must equal NumPy exactly. With --sim\nthe same bytes run on hardware/designs/x2_engine2.v + the chip repo's behavioral X2 (layers up to --max-sim-ops ops).\n1-bit cells: the only cells the chip's commands can program (see compiler/program.py).\nHost steps (epilogue, adds, pool) are not in the bytes: they are host_program.json of the deploy bundle (x2c deploy).\nEvidence: Python model of the bytes + RTL replay with the BM behavioral X2; NOT the configured fabric, NOT silicon."
+_DOC_package = "x2c package: the deployment package of a model, the exact bytes a host sends to the chip's X2 engine.\n\n    x2c package --workload mnist                     # any terminal: bytes + Python check of the bytes\n    x2c package --workload deepgate --synthetic\n    x2c package --workload mnist --sim               # Ubuntu terminal: also replay the bytes on the engine RTL (Icarus)\n    x2c package --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --positions 4\n\nWrites deploy/<workload>/chip_program/:\n  manifest.json        the op format, how the host drives each pin, the engine design and its X2 settings, and per layer:\n                       file, size, tiles and their X2 block, command counts, estimated cycles, check results\n  <n>_<layer>.bin      the layer's program: 32-bit little-endian ops (compiler/program.py), END last\n  check.npz            per layer: the input patches used, every READ's expected int32, where each read goes in the output\n  cells.npz            per layer and tile: the 1-bit cells and the placement. They do not depend on the input: with\n                       host_program.json they are all `x2c run` needs to make the bytes for ANY input\nPer layer, for the deploy's test input (the golden model's tensors): the bytes are run on a Python model of the engine\nand two X2 blocks; every READ must equal the packer's model, and the host's rebuild must equal NumPy exactly. With --sim\nthe same bytes run on hardware/rtl/x2_engine2.v + the chip repo's behavioral X2 (layers up to --max-sim-ops ops).\n1-bit cells: the only cells the chip's commands can program (see compiler/program.py).\nHost steps (epilogue, adds, pool) are not in the bytes: they are host_program.json of the deploy bundle (x2c deploy).\nEvidence: Python model of the bytes + RTL replay with the BM behavioral X2; NOT the configured fabric, NOT silicon."
 
 
 
-ENGINE_V = ROOT / "hardware" / "designs" / "x2_engine2.v"
-SOURCES = [ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", ENGINE_V, ROOT / "hardware" / "sim" / "x2_engine2_replay_tb.v"]
+ENGINE_V = ROOT / "hardware" / "rtl" / "x2_engine2.v"
+SOURCES = [ROOT / "hardware" / "verify" / "RERAM_CIM_32x32_sim.v", ENGINE_V, ROOT / "hardware" / "verify" / "x2_engine2_replay_tb.v"]
 EVIDENCE = ("Python model of the bytes (engine rules + X2 golden){}; NOT the configured fabric, NOT silicon")
 X2_PARAMS = ("TARGET_SET1", "TARGET_SET2", "TARGET_RESET1", "TARGET_RESET2", "NO_OF_CLK_CYCLES", "COUNTER_VALUE",
              "TDC_TIME_OUT", "TDC_DEAD_TIME")
@@ -770,7 +768,7 @@ def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, s
     manifest = {
         "model": net.name, "input": "the deploy's test input (expected.npz of x2c deploy)",
         "positions": "all" if positions is None else f"the first {positions} output positions of each layer",
-        "engine": {"design": cp.ENGINE_DESIGN, "verilog": "hardware/designs/x2_engine2.v", "cell_bits": 1, "read_reg": 0,
+        "engine": {"design": cp.ENGINE_DESIGN, "verilog": "hardware/rtl/x2_engine2.v", "cell_bits": 1, "read_reg": 0,
                    "bitstream": str(bit.relative_to(ROOT)) if bit.is_file() else None,
                    "build": None if bit.is_file() else "Ubuntu: x2c build --example x2_engine2",
                    "x2_config": {n.lower(): v for n, v in zip(X2_PARAMS, cfg.as_list())}},
@@ -886,7 +884,7 @@ def replay(folder, x=None):
             pkg = _package(step, arrays)
             P, hwd = N.im2col(N._src(t, L), L)
             y_u, st = xp.run_layer(pkg, P)
-            g, taps, _ = chip_x2.layer_shape(L.attrs)
+            g, taps, _ = xp.layer_shape(L.attrs)
             w_sum, _ = xp.run_layer(pkg, np.ones((1, g, taps), dtype=np.int64))     # sum of weights per output, from the cells
             acc = (y_u - (L.in_zp + L.model_zp) * w_sum[0]).T
             acc = acc.reshape(-1) if hwd is None else acc.reshape(-1, *hwd)
@@ -951,7 +949,7 @@ class PythonEngine:
 
 class RTLEngine:
     name = "rtl"
-    evidence = "engine RTL (hardware/designs/x2_engine2.v) + the chip repo's behavioral X2, in Icarus"
+    evidence = "engine RTL (hardware/rtl/x2_engine2.v) + the chip repo's behavioral X2, in Icarus"
 
     def __init__(self, hw, cfg, out=None, **_):
         (out / "sim").mkdir(parents=True, exist_ok=True)
@@ -1010,7 +1008,7 @@ def run(folder, x, engine="python", out=None, say=lambda s: None):
             raise ValueError(f"{L.name}: X2 inputs outside uint8 ({P.min()}..{P.max()}): this input is out of range")
         lp = cp.layer_program(pkg, P)                                               # the bytes for THIS input
         y_u = cp.rebuild(pkg, P, lp, eng.run(L.name, cp.from_bytes(cp.to_bytes(lp.ops))))
-        g, taps, _ = chip_x2.layer_shape(L.attrs)
+        g, taps, _ = xp.layer_shape(L.attrs)
         ones = np.ones((1, g, taps), dtype=np.int64)
         lw = cp.layer_program(pkg, ones)
         w_sum = cp.rebuild(pkg, ones, lw, eng.run(L.name + "__weight_sums", lw.ops))[0]   # measured, not read from a file
@@ -1254,7 +1252,7 @@ def run_tflite_bundle(folder, a):
 # ====================================================================================================
 # x2c fix
 # ====================================================================================================
-_DOC_fix = "The fix agent: when a deploy is not exact, change the X2-path code until it is, on a new branch you review and merge.\n\n    x2c fix --workload deepgate --llm openrouter         # real model: it writes the fix (PAID, capped per task)\n    x2c fix --workload deepgate --demo-bug sign          # free: put a known bug in a throw-away workspace and watch\n                                                         #       the stand-in find and undo it (never pushed)\n    x2c fix --workload deepgate --demo-bug sign --llm openrouter   # the same demo with the real model (PAID)\n\nSteps (agents/repair.py): a git worktree of HEAD on branch fix/<workload>-<time> in .x2c_fix/ -> the deploy runs\nthere -> A3 names the cause -> the agent reads the code and edits ONLY the X2 path (x2_pack.py, chip_x2.py,\nx2_adapter.py) -> code checks: only allowed files changed, the deploy is VERIFIED again, the X2-path tests pass ->\ncommit + push the branch (--no-push keeps it local) -> you open the pull request and merge it. Nothing reaches main\nby itself, and a fix that does not pass every check is thrown away.\nReport: reports/fix_report.json"
+_DOC_fix = "The fix agent: when a deploy is not exact, change the X2-path code until it is, on a new branch you review and merge.\n\n    x2c fix --workload deepgate --llm openrouter         # real model: it writes the fix (PAID, capped per task)\n    x2c fix --workload deepgate --demo-bug sign          # free: put a known bug in a throw-away workspace and watch\n                                                         #       the stand-in find and undo it (never pushed)\n    x2c fix --workload deepgate --demo-bug sign --llm openrouter   # the same demo with the real model (PAID)\n\nSteps (agents/repair.py): a git worktree of HEAD on branch fix/<workload>-<time> in .x2c_fix/ -> the deploy runs\nthere -> A3 names the cause -> the agent reads the code and edits ONLY the X2 path (compiler/x2.py,\nverification/x2_checks.py) -> code checks: only allowed files changed, the deploy is VERIFIED again, the X2-path tests pass ->\ncommit + push the branch (--no-push keeps it local) -> you open the pull request and merge it. Nothing reaches main\nby itself, and a fix that does not pass every check is thrown away.\nReport: reports/fix_report.json"
 
 KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
 

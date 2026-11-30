@@ -6,7 +6,7 @@ HONESTY: each node still has exactly one legal target (matrix op -> X2, other op
 matrix ops on the MACC blocks exists yet), so the only legal target plan IS the baseline (the report says so in
 search_space). Every plan is also checked against the FROZEN fabric budget (chip.fabric_budget, G19): measured block
 resources, the 36 pins by role, and how data crosses them; a plan over any budget is illegal. With the chip hardware config (v1.0) every plan also carries
-a chip view (32 x 32 X2, 2 blocks): which layers stay programmed is chosen by code (chip_x2.best_resident_set) and
+a chip view (32 x 32 X2, 2 blocks): which layers stay programmed is chosen by code (compiler/x2.best_resident_set) and
 checked by validate_partition. Moving matrix ops to the eFPGA needs per-operator resource estimates (RTL).
 
 SCHEDULE (chip config only): the real decision on the chip is the X2 tile schedule (compiler/x2.py): which layers
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import x2c.agents.llm as harness
 from x2c.chip.fabric import FROZEN
-import x2c.compiler.x2 as xs
+import x2c.compiler.x2 as xp
 from x2c.compiler.partition import (allowed_targets, chip_view, has_chip, load_hardware, plan_from_targets,
                                 propose_partition_baseline, search_space_size, validate_partition)
 
@@ -110,14 +110,14 @@ class _Session:
 
     def describe_schedule(self):
         chip = self._chip_plan()["chip"]
-        costs, deps = xs.tile_costs(chip, self.hw), xs.x2_deps(self.g, chip["layers"])
-        today = xs.materialize(self.g, chip, self.hw, chip["resident"], "single_block")
-        _, m = xs.validate_schedule(self.g, chip, self.hw, today)
-        return {"blocks": self.hw["x2"]["blocks"], "policies": list(xs.POLICIES), "resident_options": xs.resident_options(chip, self.hw),
+        costs, deps = xp.tile_costs(chip, self.hw), xp.x2_deps(self.g, chip["layers"])
+        today = xp.materialize(self.g, chip, self.hw, chip["resident"], "single_block")
+        _, m = xp.validate_schedule(self.g, chip, self.hw, today)
+        return {"blocks": self.hw["x2"]["blocks"], "policies": list(xp.POLICIES), "resident_options": xp.resident_options(chip, self.hw),
                 "layers": [{"name": k, "depends_on": deps[k], "tiles": [{"program_cycles_upper": c["program"], "compute_cycles": c["compute"]}
-                                                                       for c in costs[k]]} for k in xs.layer_order(self.g, costs)],
+                                                                       for c in costs[k]]} for k in xp.layer_order(self.g, costs)],
                 "today": {"resident": chip["resident"], "policy": "single_block", "latency_cycles": (m or {}).get("latency_cycles")},
-                "cost_model": xs.CALIBRATION, "assumptions": xs.ASSUMPTIONS}
+                "cost_model": xp.CALIBRATION, "assumptions": xp.ASSUMPTIONS}
 
     def propose_schedule(self, resident, policy="earliest_free", tiles=None, rationale=""):
         plan = self._chip_plan()
@@ -126,10 +126,10 @@ class _Session:
         self.schedule_proposals += 1
         chip = chip_view(self.g, self.hw, plan["assignments"], resident)
         sched = {"resident": sorted(resident), "tiles": tiles, "policy": "explicit"} if tiles is not None else \
-            xs.materialize(self.g, chip, self.hw, resident, policy)
+            xp.materialize(self.g, chip, self.hw, resident, policy)
         trial = dict(plan, chip=chip)
         errs = validate_partition(self.g, trial, self.hw)
-        s_errs, metrics = xs.validate_schedule(self.g, chip, self.hw, sched)
+        s_errs, metrics = xp.validate_schedule(self.g, chip, self.hw, sched)
         self.schedule, self.schedule_errors, self.schedule_metrics = sched, errs + s_errs, metrics
         self.schedule_rationale = str(rationale)[:1000]
         out = {"legal": not self.schedule_errors, "errors": self.schedule_errors[:MAX_ERRORS_SHOWN], "errors_total": len(self.schedule_errors)}
@@ -181,9 +181,9 @@ def choose_schedule(g, hw, plan, session):
     """The SYSTEM's schedule for a final plan (chip config only): the LLM's if it is legal for this plan and at least as fast
     as code's best_schedule, else code's. Returns (plan with chip.resident set to the chosen schedule's, schedule report)."""
     chip = plan["chip"]
-    best, best_m, tried = xs.best_schedule(g, chip, hw)
-    today = xs.materialize(g, chip, hw, chip["resident"], "single_block")
-    _, today_m = xs.validate_schedule(g, chip, hw, today)
+    best, best_m, tried = xp.best_schedule(g, chip, hw)
+    today = xp.materialize(g, chip, hw, chip["resident"], "single_block")
+    _, today_m = xp.validate_schedule(g, chip, hw, today)
     llm = {"proposed": session.schedule is not None, "proposals": session.schedule_proposals,
            "rationale_unverified": session.schedule_rationale}
     llm_ok = False
@@ -191,7 +191,7 @@ def choose_schedule(g, hw, plan, session):
         res = session.schedule.get("resident") if isinstance(session.schedule, dict) else None
         lchip = chip_view(g, hw, plan["assignments"], res if isinstance(res, list) else [])
         errs = validate_partition(g, dict(plan, chip=lchip), hw)
-        s_errs, lm = xs.validate_schedule(g, lchip, hw, session.schedule)
+        s_errs, lm = xp.validate_schedule(g, lchip, hw, session.schedule)
         llm.update(legal=not (errs or s_errs), errors=(errs + s_errs)[:MAX_ERRORS_SHOWN], metrics=lm,
                    policy=session.schedule.get("policy") if isinstance(session.schedule, dict) else None)
         llm_ok = not (errs or s_errs)
@@ -213,7 +213,7 @@ def choose_schedule(g, hw, plan, session):
                    "tiles": sched["tiles"], "today": {"resident": chip["resident"], "policy": "single_block", "metrics": today_m},
                    "latency_reduction_vs_today_percent": gain, "code_best": {"resident": best["resident"], "policy": best["policy"],
                                                                              "metrics": best_m}, "candidates_tried": tried,
-                   "llm": llm, "cost_model": xs.CALIBRATION, "assumptions": xs.ASSUMPTIONS, "x2_facts": xs.x2_facts.summary(),
+                   "llm": llm, "cost_model": xp.CALIBRATION, "assumptions": xp.ASSUMPTIONS, "x2_facts": xp.x2_facts.summary(),
                    "evidence_level": "calibrated behavioral-model schedule estimate (NOT a simulation of the schedule, NOT silicon)"}
 
 

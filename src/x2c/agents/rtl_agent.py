@@ -186,7 +186,7 @@ def end_check(session, tools_used):
             "left). Only a checker 'pass' counts.")
 
 
-def run_rtl_agent(llm, op, out_dir="hardware/operators", max_steps=10, log_path="reports/rtl_agent_log.jsonl",
+def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path="reports/rtl_agent_log.jsonl",
                   failed_dir=None):
     """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockRTLLLM the pipeline uses, GroqLLM, test doubles). Only a checker pass is saved."""

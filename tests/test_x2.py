@@ -1,5 +1,4 @@
-"""Tests: x2 (10 former files: test_x2_bridge.py, test_x2_engine.py, test_x2_engine2.py, test_x2_facts.py, test_x2_fast.py, test_x2_golden.py, test_x2_layer_e2e.py, test_x2_pack.py, test_x2_recombine.py, test_x2_schedule.py)."""
-from tests.helpers import FIXTURES
+"""Tests: the X2 path (golden model, packing, recombiner, engines, schedule, fast model) and the INT8 models deployed and replayed on it."""
 import copy
 import json
 import numpy as np
@@ -8,50 +7,48 @@ import pytest
 import re
 import shutil
 import sys
+import x2c.chip.flow as cf
+import x2c.chip.x2 as xf
 import x2c.commands.deploy as D
 import x2c.commands.deploy as RB
-import x2c.commands.sim as bc
-import x2c.commands.sim as ec
 import x2c.commands.sim as e2
+import x2c.commands.sim as ec
 import x2c.commands.sim as le
 import x2c.commands.sim as pc
 import x2c.commands.sim as rc
 import x2c.commands.sim as rr
+import x2c.compiler.x2 as xp
+from collections import Counter
 from pathlib import Path
-from tests.conftest import yolo_full_int8_file
+from tests.helpers import yolo_full_int8_file
+from tests.helpers import FIXTURES
 from tests.helpers import mini, with_small_layer
 from types import SimpleNamespace as NS
 from x2c.agents.llm import Action
 from x2c.agents.mapping_agent import _Session
 from x2c.agents.mapping_agent import run_mapping_agent
-import x2c.chip.flow as cf
-import x2c.chip.x2 as xf
 from x2c.chip.flow import ChipRepo
 from x2c.chip.flow import ChipRepoError
-from x2c.chip.x2 import all_scenarios
-from x2c.chip.x2 import compare
-from x2c.chip.x2 import parse_log
 from x2c.chip.x2 import MODE_COMPUTE
 from x2c.chip.x2 import MODE_READ
 from x2c.chip.x2 import MODE_RESET
 from x2c.chip.x2 import MODE_SET
 from x2c.chip.x2 import Result
-from x2c.chip.x2 import unpack_result
 from x2c.chip.x2 import X2Config
 from x2c.chip.x2 import X2Golden
-from x2c.compiler import chip_x2
+from x2c.chip.x2 import all_scenarios
+from x2c.chip.x2 import compare
+from x2c.chip.x2 import parse_log
+from x2c.chip.x2 import unpack_result
 from x2c.compiler import int8_net as N
-import x2c.compiler.x2 as F
-import x2c.compiler.x2 as xp
-import x2c.compiler.x2 as xs
 from x2c.compiler.ir import IRGraph
 from x2c.compiler.partition import chip_view
 from x2c.compiler.partition import has_chip
 from x2c.compiler.partition import load_hardware
 from x2c.compiler.partition import propose_partition_baseline
 from x2c.compiler.partition import validate_partition
-from x2c.verification.rtl import golden_x2_acc_step
 from x2c.verification.rtl import OPS
+from x2c.verification.rtl import golden_x2_acc_step
 from x2c.verification.rtl import parse_eval_results
 from x2c.verification.rtl import vectors_for
 
@@ -94,14 +91,14 @@ def _connections(text, instance_marker):
 def test_engine_connects_every_primitive_port_of_both_blocks(repo):
     prim = set(re.findall(r"(?:input|output)\s+wire\s+([A-Z_0-9]+)", repo.read_text(PRIM)))
     assert len(prim) == 58
-    engine = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text()
+    engine = (ROOT / "hardware" / "rtl" / "x2_engine2.v").read_text()
     assert _connections(engine, ") x2_0 (") == prim and _connections(engine, ") x2_1 (") == prim
 
 
 def test_sim_stand_in_wires_the_macro_like_the_chip(repo):
     chip = repo.read_text("src/fabric_wrapper.sv")
     want = _connections(chip, "sky130_bmlabs_reram__cim32x32 reram_0 (")
-    stand_in = (ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v").read_text()
+    stand_in = (ROOT / "hardware" / "verify" / "RERAM_CIM_32x32_sim.v").read_text()
     got = _connections(stand_in, "sky130_bmlabs_reram__cim32x32 macro (")
     assert got == want and len(want) == 44
 
@@ -137,7 +134,7 @@ def test_fabric_rule_rebuilds_numpy(hws, bits, layer, seed):
     a, W, X = pc.make_data(layer, 3, seed)
     pkg = xp.pack_layer(layer, a, W, hws[bits])
     layout = ec.engine_layout(pkg)                          # raises if a block breaks the column rule
-    order, nacc = ec.read_order(pkg, X), pkg.hw["x2"]["cols"] // xp.chip_x2.cells_per_weight(pkg.hw)
+    order, nacc = ec.read_order(pkg, X), pkg.hw["x2"]["cols"] // xp.cells_per_weight(pkg.hw)
     _, _, counts = xp.run_layer(pkg, X, return_counts=True)
     accs = ec.engine_model_by_order(pkg, X, counts, order)
     assert nacc == (8 if bits == 4 else 2)
@@ -164,21 +161,21 @@ def test_a_missed_result_is_caught(hws):
 
 
 def test_stand_in_delays_every_output():
-    text = (ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v").read_text()
+    text = (ROOT / "hardware" / "verify" / "RERAM_CIM_32x32_sim.v").read_text()
     outs = set(re.findall(r"output\s+wire\s+([A-Z_0-9]+)", text))
     delayed = set(re.findall(r"assign\s+#1\s+([A-Z_0-9]+)\s*=", text))
     assert len(outs) == 32 and outs == delayed     # 21 data + 11 status/handshake
 
 
 def test_engine_rtl_states_the_same_rule():
-    rtl = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text()
+    rtl = (ROOT / "hardware" / "rtl" / "x2_engine2.v").read_text()
     for frag in ("CPW   = 2 * ((8 + CELL_BITS - 1) / CELL_BITS)", "slot    = r_col % CPW", "r_neg   = (slot >= HALF)",
                  "r_shift = (slot % HALF) * CELL_BITS + (r_slice ? SPLIT : 0)", "r_acc   = r_col / CPW"):
         assert frag in rtl, frag
 
 
 # ====================================================================================================
-# test_x2_engine2.py: Two-block X2 engine (hardware/designs/x2_engine2.v): both blocks used at once, measured in simulation.
+# test_x2_engine2.py: Two-block X2 engine (hardware/rtl/x2_engine2.v): both blocks used at once, measured in simulation.
 # ====================================================================================================
 sys.path.insert(0, str(ROOT))
 
@@ -232,7 +229,7 @@ def test_a_lost_result_is_caught(runs):
 
 
 def test_rtl_states_its_pins_arbiter_and_forwarding():
-    rtl = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text()
+    rtl = (ROOT / "hardware" / "rtl" / "x2_engine2.v").read_text()
     ports = re.findall(r"^\s*(input|output)\s+wire\s*(\[(\d+):0\])?\s*(\w+)", rtl, re.M)
     assert sum(int(w) + 1 if w else 1 for _, _, w, _ in ports) == 35
     for frag in ("wire        g0 = rv[0] && (!rv[1] || last_g1);", ".RESULT_READY(g0)", ".RESULT_READY(g1)",
@@ -278,15 +275,14 @@ def test_no_override_file_means_the_defaults(overrides):
 
 
 def test_an_override_reaches_the_schedule(overrides):
-    import x2c.compiler.x2 as xs
     from x2c.compiler.partition import load_hardware, propose_partition_baseline
     sys.path.insert(0, str(ROOT / "tests"))
     from tests.helpers import mini
     g, hw = mini(), load_hardware()
     chip = propose_partition_baseline(g, hw)["chip"]
-    before = xs.tile_costs(chip, hw)["c0"][0]["program"]
+    before = xp.tile_costs(chip, hw)["c0"][0]["program"]
     overrides.write_text(json.dumps({"program_cycles_per_cell": {"value": 730, "status": "measured", "source": "test"}}))
-    assert xs.tile_costs(chip, hw)["c0"][0]["program"] == 2 * before
+    assert xp.tile_costs(chip, hw)["c0"][0]["program"] == 2 * before
     assert xf.summary()["program_cycles_per_cell"] == {"value": 730, "status": "measured", "overridden_by": "x2_overrides.json"}
     overrides.write_text(json.dumps({"cell_compute_4bit": {"value": "sum(pwm*level)", "status": "decision", "source": "team"}}))
     assert xf.value("cell_compute_4bit") == "sum(pwm*level)"                      # a missing fact can be filled in
@@ -317,13 +313,12 @@ def test_clock_is_met_by_every_design_and_used_by_the_chain(overrides):
 
 
 def test_schedule_reports_microseconds(overrides):
-    import x2c.compiler.x2 as xs
     from x2c.compiler.partition import load_hardware, propose_partition_baseline
     sys.path.insert(0, str(ROOT / "tests"))
     from tests.helpers import mini
     g, hw = mini(), load_hardware()
     chip = propose_partition_baseline(g, hw)["chip"]
-    _, m = xs.validate_schedule(g, chip, hw, xs.materialize(g, chip, hw, [], "earliest_free"))
+    _, m = xp.validate_schedule(g, chip, hw, xp.materialize(g, chip, hw, [], "earliest_free"))
     assert m["clock_mhz"] == 14.0 and m["latency_us"] == round(m["latency_cycles"] / 14.0, 1)
 
 
@@ -365,9 +360,9 @@ def test_fast_model_equals_numpy_and_the_packer(bits, a):
     rng = np.random.default_rng(len(SHAPES) * bits + a["K"])
     W = rng.integers(-128, 128, (a["K"], a["C"] // a["groups"], a["R"], a["S"]))
     pkg = xp.pack_layer("t", a, W, hw(bits))
-    g, taps, _ = chip_x2.layer_shape(a)
+    g, taps, _ = xp.layer_shape(a)
     X = rng.integers(0, 256, (300, g, taps))
-    y = F.layer_sums(pkg, X)
+    y = xp.layer_sums(pkg, X)
     assert np.array_equal(y, xp.reference(W, X, a))
     assert np.array_equal(y[:7], xp.run_layer(pkg, X[:7])[0])
 
@@ -377,8 +372,8 @@ def test_fast_model_equals_the_chip_bytes(a):
     rng = np.random.default_rng(a["C"])
     W = rng.integers(-128, 128, (a["K"], a["C"] // a["groups"], a["R"], a["S"]))
     pkg = xp.pack_layer("t", a, W, hw(1))
-    g, taps, _ = chip_x2.layer_shape(a)
-    assert F.check_against_bytes(pkg, rng.integers(0, 256, (6, g, taps)), np.array([0, 3, 5]))
+    g, taps, _ = xp.layer_shape(a)
+    assert xp.check_against_bytes(pkg, rng.integers(0, 256, (6, g, taps)), np.array([0, 3, 5]))
 
 
 def test_a_wrong_cell_is_seen():
@@ -387,12 +382,12 @@ def test_a_wrong_cell_is_seen():
     W = rng.integers(-128, 128, (a["K"], a["C"], 1, 1))
     pkg = xp.pack_layer("t", a, W, hw(1))
     X = rng.integers(1, 256, (20, 1, a["C"]))
-    good = F.layer_sums(pkg, X)
+    good = xp.layer_sums(pkg, X)
     bad = copy.deepcopy(pkg)
     r, c = np.argwhere(np.asarray(bad.cells[0]) == 1)[0]
     bad.cells[0] = np.array(bad.cells[0])
     bad.cells[0][r, c] = 0                                                       # one cell RESET by mistake
-    assert not np.array_equal(F.layer_sums(bad, X), good)
+    assert not np.array_equal(xp.layer_sums(bad, X), good)
 
 
 def test_unsupported_ops_are_listed():
@@ -423,9 +418,9 @@ def test_counts_are_clamped_at_the_x2_ceiling_like_the_packer(bits):
     rng = np.random.default_rng(11)
     W = rng.integers(-128, 128, (a["K"], a["C"], a["R"], a["S"]))
     pkg = dataclasses.replace(xp.pack_layer("t", a, W, hw(bits)), required_tdc_time_out=1)     # ceiling 511
-    g, taps, _ = chip_x2.layer_shape(a)
+    g, taps, _ = xp.layer_shape(a)
     X = rng.integers(200, 256, (5, g, taps))                                                   # big inputs: counts > 255
-    y = F.layer_sums(pkg, X)
+    y = xp.layer_sums(pkg, X)
     assert np.array_equal(y, xp.run_layer(pkg, X)[0])
     assert not np.array_equal(y, xp.reference(W, X, a))                                        # the clamp really acted
 
@@ -697,7 +692,7 @@ def test_live_simulation_x2_layer_e2e(tmp_path):
 sys.path.insert(0, str(ROOT))
 
 
-FIX__x2_pack = ROOT / "tests" / "fixtures" / "x2_pack"
+FIX__x2_pack = FIXTURES / "x2_pack"
 
 
 @pytest.fixture(scope="module")
@@ -719,7 +714,7 @@ def test_every_int8_weight_rebuilds_exactly(hw4, bits):
     hw = copy.deepcopy(hw4); hw["x2"]["cell_bits"] = bits
     w = np.arange(-128, 128).reshape(-1, 1)
     cols = xp.weight_columns(w, hw)
-    assert cols.shape == (256, chip_x2.cells_per_weight(hw)) and cols.min() >= 0 and cols.max() < (1 << bits)
+    assert cols.shape == (256, xp.cells_per_weight(hw)) and cols.min() >= 0 and cols.max() < (1 << bits)
     back = sum(s * scale * cols[:, i] for i, (s, _, scale) in enumerate(xp.digits(hw)))
     assert np.array_equal(back, w[:, 0])
 
@@ -733,7 +728,7 @@ def test_packed_layer_equals_numpy(hw4, hw1__x2_pack, layer, cells, seed):
     pkg = xp.pack_layer(layer, a, W, hw)
     y, st = xp.run_layer(pkg, X)
     assert np.array_equal(y, xp.reference(W, X, a))
-    assert pkg.tiles == chip_x2.layer_tiles(a, hw)              # same placement as the partition
+    assert pkg.tiles == xp.layer_tiles(a, hw)              # same placement as the partition
     assert st["computes"] == pkg.tiles * 3 * -(-8 // pkg.input_split_bits)
 
 
@@ -917,34 +912,34 @@ def test_cost_model_refits_from_the_engine_simulations():
         meas.append(int((FIX__x2_schedule / f"engine_{k}.log").read_text().split("DONE")[1].split()[2]))
     coef, *_ = np.linalg.lstsq(np.array(rows, float), np.array(meas, float), rcond=None)
     assert len(rows) == 4 and abs(np.array(rows, float) @ coef - meas).max() < 5
-    assert abs(coef[0] - xs.PROGRAM_CMD) < 5 and abs(coef[1] - xs.MVM) < 5 and abs(coef[2] - xs.BEAT) < 0.5
+    assert abs(coef[0] - xp.PROGRAM_CMD) < 5 and abs(coef[1] - xp.MVM) < 5 and abs(coef[2] - xp.BEAT) < 0.5
 
 
 def test_tile_costs_come_from_the_placement(hw__x2_schedule):
     chip = plan_of(mini(), hw__x2_schedule)["chip"]
-    costs = xs.tile_costs(chip, hw__x2_schedule)
+    costs = xp.tile_costs(chip, hw__x2_schedule)
     for k, v in chip["layers"].items():
         assert sum(c["cells"] for c in costs[k]) == v["cells"]
-        assert all(c["program"] == c["cells"] * xs.PROGRAM_CMD and c["compute"] == v["mvms_per_tile"] * (xs.MVM + xs.BEAT * c["rows"])
+        assert all(c["program"] == c["cells"] * xp.PROGRAM_CMD and c["compute"] == v["mvms_per_tile"] * (xp.MVM + xp.BEAT * c["rows"])
                    for c in costs[k])
 
 
 def test_dependencies_look_through_non_x2_nodes(hw__x2_schedule):
     g = mini()
-    assert xs.x2_deps(g, plan_of(g, hw__x2_schedule)["chip"]["layers"]) == {"c0": [], "dw1": ["c0"], "pw1": ["dw1"], "pw2": ["c0", "pw1"], "fc": ["pw2"]}
+    assert xp.x2_deps(g, plan_of(g, hw__x2_schedule)["chip"]["layers"]) == {"c0": [], "dw1": ["c0"], "pw1": ["dw1"], "pw2": ["c0", "pw1"], "fc": ["pw2"]}
 
 
 # ------------------------------------------------------------ validator
 def test_latency_by_hand(hw__x2_schedule):
     """Two streamed layers c0 (2 tiles) then dw1 on the mini graph, one block: nothing overlaps, latency = the plain sum."""
     g = mini(); chip = plan_of(g, hw__x2_schedule)["chip"]
-    costs = xs.tile_costs(chip, hw__x2_schedule)
-    errs, m = xs.validate_schedule(g, chip, hw__x2_schedule, xs.materialize(g, chip, hw__x2_schedule, [], "single_block"))
+    costs = xp.tile_costs(chip, hw__x2_schedule)
+    errs, m = xp.validate_schedule(g, chip, hw__x2_schedule, xp.materialize(g, chip, hw__x2_schedule, [], "single_block"))
     total = sum(c["program"] + c["compute"] for k in costs for c in costs[k])
     assert errs == [] and m["latency_cycles"] == total and m["hidden_by_overlap_cycles"] == 0 and m["runs_on_built_x2_engine"]
     # two blocks: c0 tile 0 on block 0, tile 1 on block 1 -> both program at t=0 and compute in parallel
-    sched = xs.materialize(g, chip, hw__x2_schedule, [], "round_robin")
-    _, m2 = xs.validate_schedule(g, chip, hw__x2_schedule, sched)
+    sched = xp.materialize(g, chip, hw__x2_schedule, [], "round_robin")
+    _, m2 = xp.validate_schedule(g, chip, hw__x2_schedule, sched)
     c = costs["c0"]
     assert sched["tiles"][:2] == [["c0", 0, 0], ["c0", 1, 1]]
     assert m2["latency_cycles"] < total and m2["blocks_used"] == 2 and not m2["runs_on_built_x2_engine"]
@@ -953,7 +948,7 @@ def test_latency_by_hand(hw__x2_schedule):
 
 def _good(g, hw__x2_schedule):
     chip = plan_of(g, hw__x2_schedule)["chip"]
-    return chip, xs.materialize(g, chip, hw__x2_schedule, [], "earliest_free")
+    return chip, xp.materialize(g, chip, hw__x2_schedule, [], "earliest_free")
 
 
 @pytest.mark.parametrize("label,edit,msg", [
@@ -970,25 +965,25 @@ def _good(g, hw__x2_schedule):
 ])
 def test_validator_rejects(hw__x2_schedule, label, edit, msg):
     g = mini(); chip, s = _good(g, hw__x2_schedule)
-    errs, m = xs.validate_schedule(g, chip, hw__x2_schedule, edit(copy.deepcopy(s)))
+    errs, m = xp.validate_schedule(g, chip, hw__x2_schedule, edit(copy.deepcopy(s)))
     assert m is None and any(msg in e for e in errs), (label, errs)
 
 
 def test_resident_blocks_cannot_also_stream(hw__x2_schedule):
     g = with_small_layer(); plan = plan_of(g, hw__x2_schedule)
     chip = chip_view(g, hw__x2_schedule, plan["assignments"], ["c0"])
-    s = xs.materialize(g, chip, hw__x2_schedule, ["c0"], "single_block")
-    assert xs.validate_schedule(g, chip, hw__x2_schedule, s)[0] == []
+    s = xp.materialize(g, chip, hw__x2_schedule, ["c0"], "single_block")
+    assert xp.validate_schedule(g, chip, hw__x2_schedule, s)[0] == []
     s["tiles"] = [[l, t, 0] for l, t, b in s["tiles"]]                      # everything on the resident block
-    assert any("resident tile and are also used" in e for e in xs.validate_schedule(g, chip, hw__x2_schedule, s)[0])
+    assert any("resident tile and are also used" in e for e in xp.validate_schedule(g, chip, hw__x2_schedule, s)[0])
 
 
 def test_resident_filling_every_block_while_streaming_is_illegal(hw__x2_schedule):
     g = with_small_layer(); plan = plan_of(g, hw__x2_schedule)
     chip = chip_view(g, hw__x2_schedule, plan["assignments"], ["c0", "pw1"])
     s = {"resident": ["c0", "pw1"], "tiles": [[l, t, (0 if l == "c0" else 1 if l == "pw1" else 1)] for l, t, b in
-                                              xs.materialize(g, chip, hw__x2_schedule, [], "single_block")["tiles"]]}
-    errs = xs.validate_schedule(g, chip, hw__x2_schedule, s)[0]
+                                              xp.materialize(g, chip, hw__x2_schedule, [], "single_block")["tiles"]]}
+    errs = xp.validate_schedule(g, chip, hw__x2_schedule, s)[0]
     assert any("fill all 2 blocks" in e for e in errs) or any("also used" in e for e in errs)
 
 
@@ -996,11 +991,11 @@ def test_resident_filling_every_block_while_streaming_is_illegal(hw__x2_schedule
 @pytest.mark.parametrize("make", [mini, with_small_layer])
 def test_best_is_never_worse_than_any_candidate(hw__x2_schedule, make):
     g = make(); chip = plan_of(g, hw__x2_schedule)["chip"]
-    best, bm, tried = xs.best_schedule(g, chip, hw__x2_schedule)
+    best, bm, tried = xp.best_schedule(g, chip, hw__x2_schedule)
     lat = []
-    for res in xs.resident_options(chip, hw__x2_schedule):
-        for pol in xs.POLICIES:
-            e, m = xs.validate_schedule(g, dict(chip, resident=res), hw__x2_schedule, xs.materialize(g, chip, hw__x2_schedule, res, pol))
+    for res in xp.resident_options(chip, hw__x2_schedule):
+        for pol in xp.POLICIES:
+            e, m = xp.validate_schedule(g, dict(chip, resident=res), hw__x2_schedule, xp.materialize(g, chip, hw__x2_schedule, res, pol))
             assert e == []
             lat.append(m["latency_cycles"])
     assert tried == len(lat) and bm["latency_cycles"] == min(lat)
@@ -1008,9 +1003,9 @@ def test_best_is_never_worse_than_any_candidate(hw__x2_schedule, make):
 
 def test_with_a_one_tile_layer_streaming_both_blocks_beats_keeping_it_resident(hw__x2_schedule):
     g = with_small_layer(); chip = plan_of(g, hw__x2_schedule)["chip"]
-    assert chip["resident"] == ["c0"] and xs.resident_options(chip, hw__x2_schedule) == [[], ["c0"], ["pw1"]]
-    _, today = xs.validate_schedule(g, chip, hw__x2_schedule, xs.materialize(g, chip, hw__x2_schedule, ["c0"], "single_block"))
-    best, bm, _ = xs.best_schedule(g, chip, hw__x2_schedule)
+    assert chip["resident"] == ["c0"] and xp.resident_options(chip, hw__x2_schedule) == [[], ["c0"], ["pw1"]]
+    _, today = xp.validate_schedule(g, chip, hw__x2_schedule, xp.materialize(g, chip, hw__x2_schedule, ["c0"], "single_block"))
+    best, bm, _ = xp.best_schedule(g, chip, hw__x2_schedule)
     assert best["resident"] == [] and bm["latency_cycles"] < today["latency_cycles"]
     assert bm["program_cycles_per_inference_upper"] > today["program_cycles_per_inference_upper"]     # more programming, less latency
     assert not today["runs_on_built_x2_engine"]                     # even today's plan needs both blocks (one holds c0)
@@ -1096,3 +1091,343 @@ def test_real_tiny_mobilenetv2(hw__x2_schedule, tmp_path):
     assert s["metrics"]["tiles"] == out["final_plan"]["chip"]["totals"]["tiles"]
     assert s["metrics"]["latency_cycles"] <= s["today"]["metrics"]["latency_cycles"]
     assert s["code_best"]["metrics"]["latency_cycles"] == s["metrics"]["latency_cycles"]
+
+
+# ====================================================================================================
+# test_int8_net.py: compiler/int8_net.py: module kinds from structure, INT8 lowering, the independent golden model, and the chip path
+# ====================================================================================================
+IR = FIXTURES / "ir"
+
+
+def graph(name):
+    return IRGraph.from_dict(json.loads((IR / f"{name}.json").read_text()))
+
+
+def numpy_x2(L, P):
+    """Exact integer stand-in for the X2: per group, uint8 patch . weights."""
+    return xp.reference(L.W, P, L.attrs)
+
+
+@pytest.fixture(scope="module")
+def mnv2():
+    net = N.build_mobilenet(graph("mobilenetv2"))
+    x = np.random.default_rng(7).integers(0, 128, size=net.input_shape)
+    N.calibrate(net, x)
+    return net, x, N.golden(net, x)
+
+
+def test_module_kinds_on_the_real_graph():
+    kinds = N.infer_kinds(graph("mobilenetv2"))
+    assert Counter(kinds.values()) == {"batchnorm": 16, "relu6": 11}
+
+
+def test_kinds_refuse_an_unexplained_node():
+    g = graph("mobilenetv2")
+    sp = [n for n in g.nodes if n.op == "shape_preserving"]
+    relu = next(n for n in sp if N.infer_kinds(g)[n.name] == "relu6")
+    relu.inputs = [next(n.name for n in g.nodes if n.op == "add")]      # a shape_preserving node after an add: unknown
+    with pytest.raises(ValueError, match="cannot infer"):
+        N.infer_kinds(g)
+
+
+def test_mobilenet_lowering(mnv2):
+    net, x, gold = mnv2
+    layers = [s for s in net.steps if isinstance(s, N.Layer)]
+    assert len(layers) == 17 and sum(1 for s in net.steps if not isinstance(s, N.Layer)) == 4      # 3 adds + pool
+    assert sum(1 for L in layers if L.lo == 0) == 11                                                # ReLU6 folded
+    assert all(L.in_zp in (0, 128) for L in layers)
+    for s in net.steps:
+        v = gold[s.out if isinstance(s, N.Layer) else s[1]]
+        assert v.min() >= -128 and v.max() <= 127                                                   # INT8 everywhere
+    assert gold[net.output].shape == (10,)
+
+
+def test_chip_path_is_exact_with_a_numpy_x2(mnv2):
+    net, x, gold = mnv2
+    _, rows = N.run(net, x, numpy_x2, gold)
+    assert len(rows) == 21 and all(r["exact"] for r in rows)
+
+
+def test_chip_path_is_exact_on_the_4bit_x2_model(mnv2):
+    net, x, gold = mnv2
+    hw = load_hardware()
+    mm = lambda L, P: xp.run_layer(xp.pack_layer(L.name, {k: L.attrs[k] for k in ("K", "C", "R", "S", "groups")}, L.W, hw), P)[0]
+    _, rows = N.run(net, x, mm, gold)
+    assert all(r["exact"] for r in rows)
+
+
+def test_a_wrong_x2_result_is_reported_at_its_layer(mnv2):
+    net, x, gold = mnv2
+    bad = net.steps[5].name
+
+    def mm(L, P):
+        y = numpy_x2(L, P)
+        if L.name == bad:
+            y = y.copy(); y[0, 0] += 1 << 12
+        return y
+    _, rows = N.run(net, x, mm, gold)
+    first = next(r for r in rows if not r["exact"])
+    assert first["step"] == bad
+
+
+def test_offsets_are_corrected_exactly():
+    """Signed input (+128 for the X2) and a model zero point: W . (x - zp) exactly."""
+    rng = np.random.default_rng(3)
+    ds = [{"name": "a", "W": rng.integers(-128, 128, size=(6, 9)), "requant": lambda acc: np.clip(acc >> 9, -128, 127), "model_zp": -5},
+          {"name": "b", "W": rng.integers(-128, 128, size=(4, 6)), "requant": lambda acc: np.clip(acc >> 7, -128, 127), "model_zp": 3}]
+    net = N.build_chain("t", ds, (9,), True)
+    x = rng.integers(-128, 128, size=9)
+    gold = N.golden(net, x)
+    assert np.array_equal(gold["a"], np.clip((ds[0]["W"] @ (x + 5)) >> 9, -128, 127))
+    _, rows = N.run(net, x, numpy_x2, gold)
+    assert all(r["exact"] for r in rows) and net.steps[0].in_zp == 128
+
+
+def test_padding_uses_the_zero_point():
+    L = N.Layer("p", {"K": 1, "C": 1, "R": 3, "S": 3, "groups": 1, "stride": 1, "padding": 1, "op": "conv2d"},
+                np.ones((1, 1, 3, 3), dtype=np.int64), np.zeros(1, dtype=np.int64), "input", 128)
+    P, hw = N.im2col(-np.ones((1, 2, 2), dtype=np.int64), L)
+    assert hw == (2, 2) and P.shape == (4, 1, 9) and set(np.unique(P)) == {127, 128}
+
+
+def test_mnist_edge_filter_matches_its_definition():
+    rng = np.random.default_rng(5)
+    kp, kn = rng.integers(0, 2, size=(5, 5)), rng.integers(0, 2, size=(5, 5))
+    img = rng.integers(0, 2, size=(1, 28, 28))
+    net = N.build_mnist("m", kp, kn)
+    gold = N.golden(net, img)
+    pad = np.pad(img[0], 2)
+    want = np.array([[np.sum(pad[y:y + 5, x:x + 5] * (kp - kn)) for x in range(28)] for y in range(28)])
+    assert np.array_equal(gold["edge_map"], want)
+    _, rows = N.run(net, img, numpy_x2, gold)
+    assert all(r["exact"] for r in rows)
+
+
+# ====================================================================================================
+# test_deploy_chip.py: x2c deploy: one command from a model's IR to a verified deployment bundle for the chip.
+# ====================================================================================================
+def deploy(tmp_path, workload, *extra):
+    out = tmp_path / workload
+    rc = D.main_deploy(["--workload", workload, "--ir", str(IR / f"{workload}.json"), "--out", str(out), *extra])
+    return rc, out, json.loads((out / "report.json").read_text())
+
+
+def test_mobilenetv2_bundle(tmp_path):
+    rc, out, r = deploy(tmp_path, "mobilenetv2")
+    assert rc == 0 and r["ok"] and r["checks"] == {"x2_4bit_all_steps_exact": True, "bundle_replays_exactly": True}
+    assert r["x2_layers"] == 17 and r["steps"] == 21 and r["module_kinds_inferred"] == {"batchnorm": 16, "relu6": 11}
+    for f in ("plan.json", "host_program.json", "x2_program.npz", "expected.npz", "report.json"):
+        assert (out / f).is_file(), f
+    host = json.loads((out / "host_program.json").read_text())
+    assert [s["step"] for s in host["steps"]].count("x2_layer") == 17 and host["output"] == "classifier"
+    prog = np.load(out / "x2_program.npz")
+    levels = [k for k in prog.files if k.endswith("__levels")]
+    assert levels and all(prog[k].shape == (32, 32) and prog[k].max() <= 15 for k in levels)       # 4-bit cell levels
+    exp = np.load(out / "expected.npz")
+    assert "input" in exp.files and exp["classifier"].shape == (10,)
+    assert r["a1"]["schedule_source"] and r["a1"]["latency_us"] > 0
+    si = r["a1"]["silicon_estimate"]                      # programming x the team's mean verify pulses per 4-bit cell
+    assert si["verify_pulses_per_cell"] == 2.665 and si["latency_us"] > r["a1"]["latency_us"]
+    pa = r["programming_accuracy"]                       # weak levels 14/15 of the team's INT4 programming study
+    assert pa["cells"] == sum(prog[k].size for k in levels)
+    assert pa["cells_code14"] == sum(int((prog[k] == 14).sum()) for k in levels)
+    assert 7.7 <= pa["expected_wrong_percent_at_least"] < 100
+    assert "NOT silicon" in r["evidence_level"]
+
+
+@pytest.mark.parametrize("workload", ["deepgate", "mnist"])
+def test_synthetic_chains(tmp_path, workload):
+    rc, out, r = deploy(tmp_path, workload, "--synthetic")
+    assert rc == 0 and r["ok"] and "SYNTHETIC" in r["model"]
+
+
+def test_engine_bitstream_is_bundled_when_built(tmp_path):
+    rc, out, r = deploy(tmp_path, "mnist", "--synthetic")
+    built = (D.ROOT / "chip_build" / D.ENGINE / f"{D.ENGINE}.bit").is_file()
+    assert (r["engine_bitstream"]["file_in_bundle"] is not None) == built
+    if built:
+        assert (out / "engine" / "design.pcf").is_file()                     # the pin map travels with the bitstream
+    else:
+        assert "x2c build --example x2_engine2_4bit" in r["engine_bitstream"]["build"]
+
+
+def chip_repo_present():
+    from x2c.chip.flow import ChipRepoError, locate_repo
+    try:
+        locate_repo()
+        return True
+    except ChipRepoError:
+        return False
+
+
+@pytest.mark.skipif(not (shutil.which("iverilog") and shutil.which("vvp")), reason="Icarus not on PATH (Ubuntu terminal)")
+@pytest.mark.skipif(not chip_repo_present(), reason="no sky130-reram-fpga checkout (the engine RTL uses its X2 model)")
+def test_mnist_on_the_one_bit_engine_rtl(tmp_path):
+    rc, out, r = deploy(tmp_path, "mnist", "--synthetic", "--sim")
+    s = r["simulation_1bit"]
+    assert rc == 0 and r["checks"]["x2_1bit_engine_rtl_all_steps_exact"] and s["layers_simulated"] == 1
+    assert abs(s["total_cycles_predicted"] / s["total_cycles_measured"] - 1) < 0.05
+
+
+def test_real_bmsemi_workloads(tmp_path):
+    pytest.importorskip("BMsemi_Model.bm_models.models.deepgate")
+    for wl, key in (("deepgate", "golden_equals_repo_deepgate_chain"), ("mnist", "golden_equals_repo_edge_map")):
+        rc = D.main_deploy(["--workload", wl, "--out", str(tmp_path / wl)])
+        r = json.loads((tmp_path / wl / "report.json").read_text())
+        assert rc == 0 and r["checks"][key] and r["checks"]["x2_4bit_all_steps_exact"], (wl, r["checks"])
+
+
+def test_real_weights_replace_the_seeded_ones(tmp_path):
+    import x2c.compiler.int8_net as N
+    g = D.load_ir("mobilenetv2", str(IR / "mobilenetv2.json"))
+    net = N.build_mobilenet(g)
+    first = next(s for s in net.steps if isinstance(s, N.Layer))
+    w = np.random.default_rng(9).integers(-128, 128, size=first.W.shape)
+    np.savez(tmp_path / "w.npz", **{first.name: w, f"{first.name}__bias": np.arange(first.W.shape[0])})
+    rc, out, r = deploy(tmp_path, "mobilenetv2", "--weights", str(tmp_path / "w.npz"))
+    assert rc == 0 and r["ok"] and r["weights"] == {"file": str(tmp_path / "w.npz"), "real_layers": 1, "layers": 17}
+    assert any("real weights" in n for n in r["notes"])
+    host = json.loads((out / "host_program.json").read_text())
+    assert host["steps"][0]["epilogue"]["bias"] == list(range(first.W.shape[0]))
+
+
+def test_bad_weights_are_refused(tmp_path):
+    np.savez(tmp_path / "bad.npz", no_such_layer=np.zeros(3))
+    with pytest.raises(SystemExit, match="unknown names"):
+        D.main_deploy(["--workload", "mobilenetv2", "--ir", str(IR / "mobilenetv2.json"), "--weights", str(tmp_path / "bad.npz"),
+                "--out", str(tmp_path / "o")])
+
+
+def test_fabric_estimate_in_the_report(tmp_path):
+    rc, out, r = deploy(tmp_path, "mobilenetv2")
+    f = r["fabric"]
+    assert "host_steps_on_fabric" in f or "error" in f
+    if "host_steps_on_fabric" in f:
+        assert f["host_only_steps"] == ["pool"]
+
+
+# ====================================================================================================
+# test_run_bundle.py: x2c replay: a deployment bundle replays from its files alone; a changed cell or a changed expectation is caught.
+# ====================================================================================================
+@pytest.fixture(scope="module")
+def bundles(tmp_path_factory):
+    out = {}
+    for wl, extra in (("mnist", ["--synthetic"]), ("deepgate", ["--synthetic"]), ("mobilenetv2", [])):
+        d = tmp_path_factory.mktemp(wl)
+        assert D.main_deploy(["--workload", wl, "--ir", str(IR / f"{wl}.json"), "--out", str(d), *extra]) == 0
+        out[wl] = d
+    return out
+
+
+@pytest.mark.parametrize("wl", ["mnist", "deepgate", "mobilenetv2"])
+def test_replays_exactly_and_deploy_checks_it(bundles, wl):
+    r = RB.replay(bundles[wl])
+    assert r["exact"] and r["first_mismatch"] is None and r["x2_stats"]["compute_beats"] > 0
+    rep = json.loads((bundles[wl] / "report.json").read_text())
+    assert rep["checks"]["bundle_replays_exactly"] and rep["bundle_replay"]["exact"]
+
+
+def test_a_changed_cell_is_caught(bundles, tmp_path):
+    src = bundles["mnist"]
+    for f in ("host_program.json", "expected.npz"):
+        (tmp_path / f).write_bytes((src / f).read_bytes())
+    arrays = dict(np.load(src / "x2_program.npz"))
+    key = next(k for k in arrays if k.endswith("__levels"))
+    lv = arrays[key].copy()
+    r, c = map(int, np.argwhere(lv > 0)[0])
+    lv[r, c] -= 1                                                    # one cell programmed one level too low
+    arrays[key] = lv
+    np.savez_compressed(tmp_path / "x2_program.npz", **arrays)
+    res = RB.replay(tmp_path)
+    assert not res["exact"] and res["first_mismatch"] == "edge"
+
+
+def test_a_changed_expectation_is_caught(bundles, tmp_path):
+    src = bundles["deepgate"]
+    for f in ("host_program.json", "x2_program.npz"):
+        (tmp_path / f).write_bytes((src / f).read_bytes())
+    exp = dict(np.load(src / "expected.npz"))
+    exp["fc3"] = exp["fc3"].copy()
+    exp["fc3"][0] += 1
+    np.savez_compressed(tmp_path / "expected.npz", **exp)
+    assert RB.replay(tmp_path)["first_mismatch"] == "fc3"
+
+
+def test_requant_specs():
+    acc = np.array([5000, -5000, 123456])
+    assert np.array_equal(N.requant_from_spec({"kind": "shift_clip", "shift": 4})(acc), [127, -128, 127])
+    assert np.array_equal(N.requant_from_spec({"kind": "shift_clip", "shift": 12, "round": True})(acc), [1, -1, 30])
+    spec = {"bias": [0, 0, 0], "mult": 3, "shift": 14, "out_zp": 1}
+    ref = lambda a: np.clip(((np.asarray(a) * 3) >> 14) + 1, -128, 127)       # noqa: E731
+    assert N.match_formula(ref, spec, [acc, acc * 7]) == "floor"
+    assert N.match_formula(lambda a: np.zeros_like(a) + 99, spec, [acc]) is None
+    assert N.requant_from_spec({"kind": "unserialized"}) is None
+    with pytest.raises(ValueError, match="not replayable"):
+        RB._requant({"kind": "unserialized"}, [])
+
+
+def test_cli(bundles, capsys, tmp_path):
+    assert RB.main_replay([str(bundles["mnist"])]) == 0 and "BUNDLE REPLAYS EXACTLY" in capsys.readouterr().out
+    assert RB.main_replay([str(tmp_path)]) == 1 and "CANNOT REPLAY" in capsys.readouterr().out
+
+
+def test_an_old_bundle_is_refused_with_the_fix(bundles, tmp_path):
+    src = bundles["mnist"]
+    for f in ("x2_program.npz", "expected.npz"):
+        (tmp_path / f).write_bytes((src / f).read_bytes())
+    prog = json.loads((src / "host_program.json").read_text())
+    prog["steps"][0]["epilogue"] = "repo requant"                     # the format before replay support
+    del prog["steps"][0]["x2"]
+    (tmp_path / "host_program.json").write_text(json.dumps(prog))
+    with pytest.raises(ValueError, match="older x2c deploy"):
+        RB.replay(tmp_path)
+    assert RB.main_replay([str(tmp_path)]) == 1
+
+
+
+# ====================================================================================================
+# x2c tcam: the team's TCAM search on the two X2 blocks
+# ====================================================================================================
+def test_tcam_encoding_by_hand():
+    """Key bit 1 -> cells at (q row, B col) and (q-bar row, A col); query bit 1 drives the q row; don't-care: nothing."""
+    from x2c.commands import tcam as T
+    e = [{"slot": 17, "key": 0b10, "care": 0b11, "chunk_id": 7}]          # slot 17 = block 1, local slot 1 -> columns 2 (A), 3 (B)
+    b1 = T.bank(e, 1)
+    assert T.bank(e, 0).sum() == 0 and b1.sum() == 4
+    assert b1[0, 2] == 1 and b1[1, 3] == 1            # bit 0 = 0: q row 0 -> A, q-bar row 1 -> B
+    assert b1[2, 3] == 1 and b1[3, 2] == 1            # bit 1 = 1: q row 2 -> B, q-bar row 3 -> A
+    assert T.query_rows(0b10, 0b11)[:4] == [0, 1, 1, 0] and sum(T.query_rows(0xFFFF, 0x00F0)) == 4
+    c1 = [int(v) for v in np.asarray(T.query_rows(0b10, 0b11)) @ b1]
+    m = T.matches(e, [0] * 32, c1, 0b10, 0b11)[0]
+    assert (m["hamming_distance"], m["tdc_code"]) == (0, 4)
+    c1 = [int(v) for v in np.asarray(T.query_rows(0b01, 0b11)) @ b1]
+    assert T.matches(e, [0] * 32, c1, 0b01, 0b11)[0]["hamming_distance"] == 2
+
+
+def test_tcam_scenario_on_the_x2_golden():
+    from x2c.commands import tcam as T
+    ents = T.demo_entries()
+    qs = [(q, c) for q, c, _ in T.test_queries(ents)]
+    for b in range(2):
+        sc = T.scenario(b, T.bank(ents, b), qs)
+        assert T.counts(sc.expected(), len(qs)) == sc.numeric_check["expect"]
+
+
+def test_tcam_deploy_matches_the_team_search(tmp_path):
+    pytest.importorskip("BMsemi_Model.bm_models.models.tcam")
+    from x2c.commands import tcam as T
+    assert T.main_tcam(["--query", "0x36C8", "--query", "0x36C9", "--max-hamming", "1", "--out", str(tmp_path)]) == 0
+    r = json.loads((tmp_path / "report.json").read_text())
+    assert r["ok"] and r["checks"] == {"cells_match_team_encoder": True, "x2_counts_equal_rows_times_cells": True,
+                                       "matches_equal_team_search": True}
+    res = json.loads((tmp_path / "results.json").read_text())
+    assert [x["hit"] for x in res] == [True, True] and res[0]["matches"][0]["tdc_code"] == 32
+    assert np.load(tmp_path / "x2_program.npz")["block0__levels"].shape == (32, 32)
+
+
+def test_programming_accuracy_counts_weak_levels():
+    from x2c.chip.x2 import programming_accuracy
+    a = np.array([[0, 14], [15, 15]])
+    pa = programming_accuracy([a], 4)
+    assert (pa["cells"], pa["cells_code14"], pa["cells_code15"], pa["weak_share_percent"]) == (4, 1, 2, 75.0)
+    assert pa["warning"] and programming_accuracy([a], 1) is None

@@ -263,24 +263,24 @@ STAGE_STATUS = [
      "how": ("compiler view (64-row tiles) + chip view on the 32x32 X2 with 4-bit cells: explicit placements checked by "
              "check_placement, cell use, resident set; layers packed into X2 command streams, exact vs NumPy (x2_pack)"),
      "missing": "eFPGA budgets per IR node are not estimated by the partitioner (the chip flow measures built operators)",
-     "where": ["src/x2c/compiler/partition.py", "src/x2c/compiler/chip_x2.py", "src/x2c/compiler/x2.py"]},
+     "where": ["src/x2c/compiler/partition.py", "src/x2c/compiler/x2.py"]},
     {"id": "S05", "name": "Verilog generation", "status": "partial",
      "how": ("A2 (rtl_agent) writes Verilog for relu8, add8_sat, requant_i32_i8 and x2_acc_step; the X2 bridge / "
              "recombiner / engine are hand-written chip designs"),
      "missing": "Verilog is not generated from a BMsemi workload's IR; operators are a fixed list",
-     "where": ["src/x2c/agents/rtl_agent.py", "hardware/designs/x2_engine2.v"]},
+     "where": ["src/x2c/agents/rtl_agent.py", "hardware/rtl/x2_engine2.v"]},
     {"id": "S06", "name": "lint / assertions / equivalence", "status": "partial",
      "how": ("Yosys parse + check and NumPy evaluation of every operator; SAT proofs that each operator equals an "
              "independent spec and that its chip netlist equals its RTL; SymbiYosys bounded check of the two-block "
              "engine (P1-P3); Verilator lint"),
      "missing": "the engine properties are bounded (10 clocks), not unbounded; the other X2 designs have no assertions",
      "where": ["src/x2c/verification/rtl.py", "src/x2c/verification/chain.py", "src/x2c/verification/rtl.py",
-               "hardware/formal/x2_engine2_props.vh"]},
+               "hardware/verify/x2_engine2_props.vh"]},
     {"id": "S07-S09", "name": "Yosys / nextpnr / FASM bitstream", "status": "partial",
      "how": ("the chip repo's own flow (synth_fabulous with repo techmaps, nextpnr-generic, FASM, 35,304-byte bitstream) "
              "runs out of the repo via chip_flow; corrected signed-multiplier map; chain per operator: x2c chain --target chip"),
      "missing": "built per operator and per X2 design, not yet for a whole BMsemi workload",
-     "where": ["src/x2c/chip/flow.py", "src/x2c/commands/chip.py", "src/x2c/chip/techmap/MACC_8x8_20_map_signed.v", "src/x2c/commands/chip.py"]},
+     "where": ["src/x2c/chip/flow.py", "src/x2c/commands/chip.py", "hardware/rtl/MACC_8x8_20_map_signed.v", "src/x2c/commands/chip.py"]},
     {"id": "S10", "name": "bitstream audit (V0)", "status": "implemented",
      "how": ("every bitstream the chip flow builds: structure + decoded bits == FASM-required bits against the chip's "
              "bitstream spec (chip examples and chain operators)"),

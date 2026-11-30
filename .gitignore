@@ -39,5 +39,4 @@ inventory_report.txt
 *.docx
 
 # earlier versions unpacked tests/fixtures.zip here (now unpacked into the system temp folder)
-/tests/fixtures/*
-!/tests/fixtures/x2_pack/
+/tests/fixtures/

@@ -1,4 +1,5 @@
-"""Tests: tflite (6 former files: test_tflite_conv.py, test_tflite_int8.py, test_tflite_exec.py, test_tflite_exec_ops.py, test_tflite_ir.py, test_epilogue.py)."""
+"""Tests: .tflite models: the INT8 executor op by op against TFLite, convs on the X2 path, .tflite -> IR, and the conv
+epilogue."""
 from tests.helpers import FIXTURES
 import json
 import numpy as np
@@ -7,7 +8,7 @@ import pytest
 import shutil
 import subprocess
 from pathlib import Path
-from tests.conftest import yolo_full_int8_file
+from tests.helpers import yolo_full_int8_file
 from types import SimpleNamespace as NS
 import x2c.compiler.program as EP
 from x2c.compiler.ir import build_ir_from_tflite
@@ -937,16 +938,16 @@ def test_conv_on_every_x2_path_equals_the_formula(case):
 
 def test_x2_cost_is_positions_times_tiles():
     import copy
-    from x2c.compiler import chip_x2
+    import x2c.compiler.x2 as xp
     from x2c.compiler.partition import load_hardware
     hw = copy.deepcopy(load_hardware())
     hw["x2"]["cell_bits"] = 1
     g = graph([("int8", (1, 9, 9, 6), 0.1, 0), ("int8", (10, 3, 1, 3), 0.1, 0), ("int8", (1, 5, 4, 10), 0.1, 0),
                ("int8", (1, 3, 3, 6), 0.1, 0), ("int8", (1, 5, 4, 6), 0.1, 0)])
     c = op("CONV_2D", [0, 1, -1], [2])
-    assert E.x2_cost(g, c) == 5 * 4 * chip_x2.layer_tiles({"K": 10, "C": 6, "R": 3, "S": 1, "groups": 2}, hw)
+    assert E.x2_cost(g, c) == 5 * 4 * xp.layer_tiles({"K": 10, "C": 6, "R": 3, "S": 1, "groups": 2}, hw)
     d = op("DEPTHWISE_CONV_2D", [0, 3, -1], [4])
-    assert E.x2_cost(g, d) == 5 * 4 * chip_x2.layer_tiles({"K": 6, "C": 6, "R": 3, "S": 3, "groups": 6}, hw)
+    assert E.x2_cost(g, d) == 5 * 4 * xp.layer_tiles({"K": 6, "C": 6, "R": 3, "S": 3, "groups": 6}, hw)
 
 
 def _small_model():
@@ -1030,12 +1031,12 @@ def test_softmax_clips_a_certain_class_at_127():
 
 
 def test_the_fast_x2_model_runs_only_when_asked(monkeypatch):
-    import x2c.compiler.x2 as x2_fast
+    import x2c.compiler.x2 as xp
     from x2c.compiler.partition import load_hardware
     g, cop, x = _conv_graph__tflite_exec_ops(("CONV_2D", 3, 4, 3, 1, "SAME"))
     hw, calls = load_hardware(), []
-    real = x2_fast.layer_sums
-    monkeypatch.setattr(x2_fast, "layer_sums", lambda *a: calls.append(1) or real(*a))
+    real = xp.layer_sums
+    monkeypatch.setattr(xp, "layer_sums", lambda *a: calls.append(1) or real(*a))
     want = E.conv_op(g, cop, x[None])[0]
     for x2, used in (((1, hw), False), ((1, hw, False), False), ((1, hw, True), True)):
         calls.clear()
@@ -1050,9 +1051,9 @@ def test_execute_runs_a_conv_on_its_first_input_without_a_callback():
 
 
 def test_x2_cost_describes_the_layer_exactly(monkeypatch):
-    from x2c.compiler import chip_x2
+    import x2c.compiler.x2 as xp
     seen = []
-    monkeypatch.setattr(chip_x2, "layer_tiles", lambda a, hw: seen.append(dict(a)) or 7)
+    monkeypatch.setattr(xp, "layer_tiles", lambda a, hw: seen.append(dict(a)) or 7)
     g = graph([("int8", (1, 9, 8, 12), 0.1, 0), ("int8", (12, 3, 2, 4), 0.1, 0), ("int8", (1, 5, 4, 12), 0.1, 0),
                ("int8", (1, 5, 3, 12), 0.1, 0), ("int8", (1, 3, 2, 6), 0.1, 0)])
     assert E.x2_cost(g, op("CONV_2D", [0, 1, -1], [2])) == 5 * 4 * 7
@@ -1181,7 +1182,7 @@ def test_the_real_yolo26n_graph(hw):
 
 
 # ====================================================================================================
-# test_epilogue.py: The conv epilogue (compiler/program.py, hardware/operators/x2_epilogue.v): the operator's add-and-shift requant
+# test_epilogue.py: The conv epilogue (compiler/program.py, hardware/rtl/x2_epilogue.v): the operator's add-and-shift requant
 # ====================================================================================================
 def _multipliers(rng, n):
     reals = list(rng.uniform(1e-6, 0.999, n)) + [2.0 ** -k for k in range(1, 31)] + [0.5 + 2.0 ** -31]
@@ -1312,8 +1313,8 @@ def test_the_verilog_equals_the_model(tmp_path):
     lines, want = _vectors(rng, [_random_layer(rng, True), _random_layer(rng, False), _ties_layer(rng)])
     (tmp_path / "vectors.hex").write_text("\n".join(lines) + "\n")
     out = tmp_path / "tb.vvp"
-    subprocess.run(["iverilog", "-g2012", "-o", str(out), str(ROOT / "hardware/operators/x2_epilogue.v"),
-                    str(ROOT / "hardware/sim/x2_epilogue_tb.v")], check=True)
+    subprocess.run(["iverilog", "-g2012", "-o", str(out), str(ROOT / "hardware/rtl/x2_epilogue.v"),
+                    str(ROOT / "hardware/verify/x2_epilogue_tb.v")], check=True)
     run = subprocess.run(["vvp", "-n", str(out)], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
     got = [tuple(int(v) for v in line.split()[1:3]) for line in run.splitlines() if line.startswith("Y ")]
     assert len(got) == len(want) and got == want
@@ -1352,10 +1353,10 @@ def _through_pins(tmp_path, silu, top):
     lines += [f"{(4 << 44) | (n << 40) | (b << 36):012x}" for n in (0, 9, 15) for b in range(4)]   # raw reads still work
     (tmp_path / "vectors.hex").write_text("\n".join(lines + ["000000000000"]) + "\n")
     out = tmp_path / "tb.vvp"
-    tb = (ROOT / "hardware/sim/x2_engine2_epi_tb.v").read_text().replace("x2_engine2_epi dut", f"{top} dut")
+    tb = (ROOT / "hardware/verify/x2_engine2_epi_tb.v").read_text().replace("x2_engine2_epi dut", f"{top} dut")
     (tmp_path / "tb.v").write_text(tb)
-    subprocess.run(["iverilog", "-g2012", "-s", "x2_engine2_epi_tb", "-o", str(out), str(ROOT / "hardware/designs/x2_engine2_epi.v"), str(STUB),
-                    str(ROOT / "hardware/operators/x2_epilogue.v"), str(tmp_path / "tb.v")], check=True)
+    subprocess.run(["iverilog", "-g2012", "-s", "x2_engine2_epi_tb", "-o", str(out), str(ROOT / "hardware/rtl/x2_engine2_epi.v"), str(STUB),
+                    str(ROOT / "hardware/rtl/x2_epilogue.v"), str(tmp_path / "tb.v")], check=True)
     run = subprocess.run(["vvp", "-n", str(out)], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
     got = [tuple(int(v) for v in ln.split()[1:]) for ln in run.splitlines() if ln.startswith("Y ")]
     assert [(a, y) for a, y, _ in got] == [(int(n), int(want[n])) for n in order]
@@ -1367,7 +1368,7 @@ def _through_pins(tmp_path, silu, top):
 @pytest.mark.parametrize("top", ["x2_engine2_epi", "x2_engine2_epi1"])
 def test_the_combined_design_has_36_pins(top):
     import re
-    src = (ROOT / "hardware/designs/x2_engine2_epi.v").read_text()
+    src = (ROOT / "hardware/rtl/x2_engine2_epi.v").read_text()
     m = re.search(rf"module {top}\s*(?:#\(.*?\)\s*)?\((.*?)\);", src, re.S)
     bits = 0
     for width, names in re.findall(r"(?:input|output)\s+wire\s*(\[\d+:\d+\])?\s*([\w ,]+?)(?=,\s*(?:input|output)|$)",
@@ -1476,7 +1477,6 @@ def test_every_op_of_the_test_models_equals_tflite(name):
 def test_deploy_and_run_any_int8_model(tmp_path, name):
     pytest.importorskip("ai_edge_litert")
     pytest.importorskip("tflite")
-    from types import SimpleNamespace
     import x2c.commands.deploy as D
     out = tmp_path / name
     assert D.main_tflite(["--tflite", str(FIXTURES / "tflite" / f"{name}.tflite"), "--out", str(out)]) == 0

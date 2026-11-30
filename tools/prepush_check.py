@@ -26,7 +26,7 @@ _HERE = Path(__file__).resolve().parent
 ROOT = _HERE.parent if _HERE.name == "tools" else _HERE
 CLONES = ("BMsemi_Model", "sky130-reram-fpga")
 FORBIDDEN = CLONES + ("venv", ".venv", "env", "chip_build", "deploy", "__pycache__", ".pytest_cache")
-REPORTS_ALLOWED = ()                                  # reports/ is generated output only (A2's operators: hardware/operators/)
+REPORTS_ALLOWED = ()                                  # reports/ is generated output only (A2's operators: hardware/rtl/)
 BINARY_EXT = {".bit", ".bin", ".npz", ".npy", ".png", ".jpg", ".pdf", ".docx", ".zip", ".vvp", ".pyc"}
 SECRETS = [
     ("Groq API key", re.compile(r"gsk_[A-Za-z0-9]{20,}")),

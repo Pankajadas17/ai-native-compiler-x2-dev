@@ -1,4 +1,4 @@
-"""A small stand-in X2 processing element used ONLY by tests/test_pymutation.py: it has the same interface as the
+"""A small stand-in X2 processing element used ONLY by the A4 mutation tests in tests/test_bmsemi.py: it has the same interface as the
 BMsemi simulator's simulate() and computes an INT8 vector x matrix the way a crossbar might (weights as two 4-bit
 cells with an offset, inputs bit-serial), so mutation testing has realistic code to change."""
 

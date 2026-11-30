@@ -1,4 +1,5 @@
-"""Tests: chip (17 former files: test_chip_bitstream_audit.py, test_chip_chain.py, test_chip_debug.py, test_chip_flow.py, test_chip_partition.py, test_chip_profile.py, test_chip_program.py, test_chip_repo_x2.py, test_chip_tools.py, test_bitstream_audit.py, test_macc_signed_map.py, test_fabric_budget.py, test_fabric_costs.py, test_engine_ops.py, test_formal.py, test_chain_report_merge.py, test_repair.py)."""
+"""Tests: the real chip (sky130 ReRAM FPGA): profile, flow, bitstream audit, operator chain, partition, chip program,
+fabric costs and budget, formal checks, A3 and repair on the chip."""
 from tests.helpers import FIXTURES
 import copy
 import hashlib
@@ -40,7 +41,6 @@ from x2c.chip.flow import lf_sha256
 from x2c.chip.flow import locate_repo
 from x2c.chip.x2 import X2Config
 import x2c.compiler.program as cp
-from x2c.compiler import chip_x2
 import x2c.compiler.x2 as xp
 from x2c.compiler.ir import IRGraph
 from x2c.compiler.ir import IRNode
@@ -274,7 +274,7 @@ def test_missing_fasm_is_named():
 
 
 def test_iobuf_stand_in_has_chip_polarity():
-    text = (ROOT / "hardware" / "sim" / "IOBUF_chip_sim.v").read_text()
+    text = (ROOT / "hardware" / "verify" / "IOBUF_chip_sim.v").read_text()
     assert "assign PAD = EN_mux ? IN_mux : 1'bz;" in text and "module IOBUF" in text
 
 
@@ -367,8 +367,8 @@ class FakeUbuntu:
 @pytest.fixture
 def work(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "hardware" / "operators").mkdir(parents=True)
-    (tmp_path / "hardware" / "operators" / "relu8.v").write_text(reference("relu8"))
+    (tmp_path / "hardware" / "rtl").mkdir(parents=True)
+    (tmp_path / "hardware" / "rtl" / "relu8.v").write_text(reference("relu8"))
     return tmp_path
 
 
@@ -525,7 +525,7 @@ def test_undefined_outputs_are_not_the_multiplier(root):
     ("rtl", "fail", "Yosys vs NumPy: 3/256 vectors differ", "rtl_not_verified"),
     ("rtl", "blocked", "GROQ_API_KEY is not set in this window", "llm_key_missing"),
     ("rtl", "fail", "RuntimeError: Yosys not found: pip install yowasp-yosys (or install OSS CAD Suite)", "yosys_missing"),   # real run
-    ("prep", "fail", "no verified core hardware/operators/relu8.v (the rtl stage writes it)", "rtl_not_verified"),
+    ("prep", "fail", "no verified core hardware/rtl/relu8.v (the rtl stage writes it)", "rtl_not_verified"),
     ("prep", "fail", "wrapper check function: 3/256 vectors differ from NumPy through the chip pins", "chip_wrapper_check_failed"),
     ("env", "blocked", "Ubuntu (WSL) did not answer within 180 s", "ubuntu_not_answering"),
     ("flow", "blocked", "wsl.exe could not start Ubuntu", "ubuntu_not_answering"),
@@ -555,7 +555,7 @@ def test_a_changed_multiplier_line_is_named(root):
     job = root / "reports" / "chip_jobs" / "relu8"
     job.mkdir(parents=True)
     (job / "flow_console.log").write_text("RuntimeError: the repo's MULTIPLIER_MAP_PATH line in user_designs/makefile.include changed; "
-                                          "re-check chip/techmap/MACC_8x8_20_map_signed.v against it before building\n")
+                                          "re-check hardware/rtl/MACC_8x8_20_map_signed.v against it before building\n")
     r = result("flow", "fail", "the chip flow did not finish this run (report status started); see flow_console.log")
     assert rules("relu8", r) == ["chip_multiplier_setting_changed"]
 
@@ -878,7 +878,7 @@ def test_generator_can_model_the_chips_1bit_cells():
 # ---------------------------------------------------------------- chip maths
 def test_cells_per_weight(hw):
     # 4-bit cells: 2 signs x 2 banks (DeepGate) = 4.  1-bit cells: 2 signs x 8 bit planes = 16.
-    assert chip_x2.cells_per_weight(hw) == EXP[hw["x2"]["cell_bits"]]["cpw"]
+    assert xp.cells_per_weight(hw) == EXP[hw["x2"]["cell_bits"]]["cpw"]
 
 
 def test_known_layer_tiles(hw):
@@ -887,7 +887,7 @@ def test_known_layer_tiles(hw):
     # dw: 8 groups of 9 taps x 16 columns; block-diagonal 2 per tile (32 cols / 16) -> 4 tiles
     # pw: 8 taps; 16 x 16 = 256 columns -> 8 tiles.  fc: 16 taps; 10 x 16 = 160 columns -> 5 tiles
     # 4-bit: conv 32 cols -> 1; dw 3 groups per tile -> 3; pw 64 cols -> 2; fc 40 cols -> 2
-    assert [chip_x2.layer_tiles(g[k].attrs, hw) for k in ("conv", "dw", "pw", "fc")] == EXP[hw["x2"]["cell_bits"]]["tiles"]
+    assert [xp.layer_tiles(g[k].attrs, hw) for k in ("conv", "dw", "pw", "fc")] == EXP[hw["x2"]["cell_bits"]]["tiles"]
 
 
 def test_placements_are_valid_on_random_layers(hw):
@@ -896,12 +896,12 @@ def test_placements_are_valid_on_random_layers(hw):
         groups = rnd.choice([1, 1, 2, 4, 8, 16, 32])
         a = {"K": groups * rnd.randint(1, 6), "C": groups * rnd.randint(1, 12), "R": rnd.choice([1, 3, 5]),
              "S": rnd.choice([1, 3]), "groups": groups}
-        p = chip_x2.place_groups(a, hw)
-        assert chip_x2.check_placement(a, hw, p) == [], a
-        assert len(p) >= chip_x2.area_lower_bound(a, hw)
+        p = xp.place_groups(a, hw)
+        assert xp.check_placement(a, hw, p) == [], a
+        assert len(p) >= xp.area_lower_bound(a, hw)
         if groups == 1:                                               # ungrouped: exactly folds x chunks
-            g, taps, outs = chip_x2.layer_shape(a)
-            assert len(p) == -(-taps // 32) * -(-(outs * chip_x2.cells_per_weight(hw)) // 32)
+            g, taps, outs = xp.layer_shape(a)
+            assert len(p) == -(-taps // 32) * -(-(outs * xp.cells_per_weight(hw)) // 32)
 
 
 @pytest.mark.parametrize("label,mutate,msg", [
@@ -912,16 +912,16 @@ def test_placements_are_valid_on_random_layers(hw):
 ])
 def test_check_placement_catches_bad_placements(hw, label, mutate, msg):
     a = graph().by_name()["dw"].attrs                                 # 2 groups per tile, so tiles hold 2 blocks
-    p = copy.deepcopy(chip_x2.place_groups(a, hw)); mutate(p)
-    errs = chip_x2.check_placement(a, hw, p)
+    p = copy.deepcopy(xp.place_groups(a, hw)); mutate(p)
+    errs = xp.check_placement(a, hw, p)
     assert any(msg in e for e in errs), (label, errs)
 
 
 def test_resident_set_keeps_one_block_free_when_streaming():
     layers = {"a": {"tiles": 1, "program_upper": 10}, "b": {"tiles": 1, "program_upper": 30},
               "c": {"tiles": 3, "program_upper": 99}}
-    assert chip_x2.best_resident_set(layers, 2) == ["b"]              # 1 block resident, 1 free to stream into
-    assert chip_x2.best_resident_set({"a": layers["a"], "b": layers["b"]}, 2) == ["a", "b"]  # everything fits
+    assert xp.best_resident_set(layers, 2) == ["b"]              # 1 block resident, 1 free to stream into
+    assert xp.best_resident_set({"a": layers["a"], "b": layers["b"]}, 2) == ["a", "b"]  # everything fits
 
 
 # ---------------------------------------------------------------- plans
@@ -994,9 +994,9 @@ def test_validator_rejects_tampered_chip_views(hw, label, fn, msg):
 
 
 def test_old_config_still_works_without_a_chip_view():
-    old = json.loads((SPEC / "hardware_config.compiler_v2.json").read_text()) if (SPEC / "hardware_config.compiler_v2.json").is_file() else None
-    if old is None:
-        pytest.skip("no old config kept")
+    old = {"version": "0.1-ASSUMED", "status": "ASSUMED", "x2": {"pe_rows": 64, "default_tile_cols": 32},  # the first,
+           "efpga": {"luts": None, "flip_flops": None, "macc_blocks": None},                          # pre-chip config
+           "activation_bytes": 1, "activation_bytes_basis": "assumed INT8 activations"}
     g = graph()
     plan = propose_partition_baseline(g, old)
     assert "chip" not in plan and validate_partition(g, plan, old) == [] and plan["totals"]["x2_tiles"] == 4
@@ -1196,7 +1196,7 @@ def layer(hw, a, positions, seed):
     rng = np.random.default_rng(seed)
     W = rng.integers(-128, 128, (a["K"], a["C"] // a["groups"], a["R"], a["S"]))
     pkg = xp.pack_layer("t", a, W, hw)
-    g, taps, _ = chip_x2.layer_shape(a)
+    g, taps, _ = xp.layer_shape(a)
     return pkg, W, rng.integers(0, 256, (positions, g, taps))
 
 
@@ -1347,7 +1347,7 @@ def _engine_rule(hw, words):
     the lower half of the slots add, the upper half subtract, slot s weighs 2^((s % half) * cell_bits), input slice 1
     is shifted by SPLIT; reads are int32 (two's complement wrap)."""
     from x2c.chip.x2 import MODE_COMPUTE
-    cb, cpw = hw["x2"]["cell_bits"], chip_x2.cells_per_weight(hw)
+    cb, cpw = hw["x2"]["cell_bits"], xp.cells_per_weight(hw)
     acc, out = {0: {}, 1: {}}, []
     for kind, b, *rest in words:
         if kind == "cmd":
@@ -1369,7 +1369,7 @@ def test_execute_follows_the_engine_rule_slot_by_slot(hw1, monkeypatch):
     import x2c.chip.x2 as x2_golden
     from x2c.chip.x2 import MODE_COMPUTE
     monkeypatch.setattr(x2_golden, "X2Golden", _FakeX2)
-    cpw = chip_x2.cells_per_weight(hw1)
+    cpw = xp.cells_per_weight(hw1)
     other = (MODE_COMPUTE + 1) % 4
     steps = []
     for b in (0, 1):
@@ -1395,7 +1395,7 @@ def test_reads_wrap_like_an_int32(hw1, monkeypatch):
     import x2c.chip.x2 as x2_golden
     from x2c.chip.x2 import MODE_COMPUTE
     monkeypatch.setattr(x2_golden, "X2Golden", _FakeX2)
-    half = chip_x2.cells_per_weight(hw1) // 2
+    half = xp.cells_per_weight(hw1) // 2
     # count 255 * 2^9 in the top positive slot, input slice 1: 255 * 2^(9 + half - 1 + 8), between 2^31 and 2^32
     raw = 255 * 2 ** (9 + half - 1 + cp.ENGINE_SPLIT[1])
     pos = cp.op_cmd(0, 1, cp.cmd_word(MODE_COMPUTE, 9, half - 1, 255, last=True))
@@ -1410,7 +1410,7 @@ def test_read_map_places_every_read_like_rebuild(hw1, a):
     pkg, _, X = layer(hw1, a, 4, 8)
     prog = cp.layer_program(pkg, X)
     values = list(np.random.default_rng(1).integers(-1000, 1000, len(prog.reads)))
-    g, _, outs = chip_x2.layer_shape(a)
+    g, _, outs = xp.layer_shape(a)
     y = np.zeros((4, g * outs), dtype=np.int64)
     m = cp.read_map(pkg, prog)
     assert len(m) == len(prog.reads)
@@ -1431,7 +1431,7 @@ def test_counts_add_up(hw1):
     assert c["ops"] == len(prog.ops) and c["bytes"] == 4 * len(prog.ops)
     assert c["clears"] == kinds.count("CLEAR") == pkg.tiles * 3 and c["reads"] == kinds.count("READ")
     assert c["program_commands"] + c["compute_beats"] == kinds.count("CMD") and c["mvms"] <= c["compute_beats"]
-    nacc = hw1["x2"]["cols"] // chip_x2.cells_per_weight(hw1)
+    nacc = hw1["x2"]["cols"] // xp.cells_per_weight(hw1)
     assert c["reads"] == pkg.tiles * 3 * nacc and c["estimated_cycles"] > 0
 
 
@@ -1443,7 +1443,7 @@ def test_wrong_input_slices_are_refused(hw1):
 
 
 def test_accumulators_start_at_zero_and_only_real_ones_can_be_read(hw1):
-    nacc = hw1["x2"]["cols"] // chip_x2.cells_per_weight(hw1)
+    nacc = hw1["x2"]["cols"] // xp.cells_per_weight(hw1)
     assert cp.execute([cp.op_read(0, 0), cp.op_read(1, nacc - 1), cp.op_end()], hw1, X2Config(tdc_time_out=63)) == [0, 0]
     with pytest.raises(IndexError):
         cp.execute([cp.op_read(0, nacc)], hw1, X2Config(tdc_time_out=63))
@@ -1759,12 +1759,12 @@ def test_layout_assumption_is_recorded_with_its_evidence(prof):
 
 
 # ====================================================================================================
-# test_macc_signed_map.py: The corrected multiplier map (chip/techmap/MACC_8x8_20_map_signed.v) that chip_flow passes to the repo Makefile.
+# test_macc_signed_map.py: The corrected multiplier map (hardware/rtl/MACC_8x8_20_map_signed.v) that chip_flow passes to the repo Makefile.
 # ====================================================================================================
 sys.path.insert(0, str(ROOT))
 
 
-MAP = ROOT / "src" / "x2c" / "chip" / "techmap" / "MACC_8x8_20_map_signed.v"
+MAP = ROOT / "hardware" / "rtl" / "MACC_8x8_20_map_signed.v"
 FIX__macc_signed_map = FIXTURES / "chip_chain"
 TILE = "ip/fabulous-tiles/primitives/MACC_8x8_20/fabulous/MACC_8x8_20.v"
 CASES = [(aw, bw, sa, sb, yw) for aw in range(1, 9) for bw in range(1, 9) for sa in (0, 1) for sb in (0, 1)
@@ -1828,17 +1828,17 @@ def test_map_text():
 
 # ---------------------------------------------------------------- the override
 def test_override_is_in_the_generated_makefile():
-    mk = cf.MAKEFILE.format(name="d", top="d", rtl="rtl/d.v", multiplier_map="/x/project/src/x2c/chip/techmap/MACC_8x8_20_map_signed.v",
+    mk = cf.MAKEFILE.format(name="d", top="d", rtl="rtl/d.v", multiplier_map="/x/project/hardware/rtl/MACC_8x8_20_map_signed.v",
                             multiplier_args="8 8 2 2 12")
     lines = mk.splitlines()
     fixed = lines.index("MULTIPLIER_MAP_PATH := $(call fix,$(MULTIPLIER_MAP_PATH))")
-    ours = lines.index("MULTIPLIER_MAP_PATH := -multiplier-map /x/project/src/x2c/chip/techmap/MACC_8x8_20_map_signed.v 8 8 2 2 12")
+    ours = lines.index("MULTIPLIER_MAP_PATH := -multiplier-map /x/project/hardware/rtl/MACC_8x8_20_map_signed.v 8 8 2 2 12")
     assert ours > fixed > lines.index("include $(UD)/makefile.include")       # the later assignment wins
 
 
 def test_override_matches_the_repo():
     path, args = cf.multiplier_override(repo_or_skip())
-    assert path.endswith("chip/techmap/MACC_8x8_20_map_signed.v") and args == "8 8 2 2 12"
+    assert path.endswith("hardware/rtl/MACC_8x8_20_map_signed.v") and args == "8 8 2 2 12"
 
 
 class FakeRepo:
@@ -2107,9 +2107,9 @@ def test_load_takes_each_block_from_its_build_else_the_stored_table(tmp_path):
 # ====================================================================================================
 # test_engine_ops.py: The combined design x2_engine2_ops (engine + requant + ReLU + add, 36 pins) as a Yosys gate netlist, simulated with
 # ====================================================================================================
-FILES = [ROOT / "hardware/designs/x2_engine2_ops.v", FIXTURES / "engine_ops/stub_engine.v",
-         ROOT / "hardware/operators/requant_i32_i8.v", ROOT / "hardware/operators/relu8.v",
-         ROOT / "hardware/operators/add8_sat.v"]
+FILES = [ROOT / "hardware/rtl/x2_engine2_ops.v", FIXTURES / "engine_ops/stub_engine.v",
+         ROOT / "hardware/rtl/requant_i32_i8.v", ROOT / "hardware/rtl/relu8.v",
+         ROOT / "hardware/rtl/add8_sat.v"]
 
 
 @pytest.fixture(scope="module")
@@ -2176,7 +2176,7 @@ def test_the_version_without_adder_reads_requant_and_relu(tmp_path):
         exe = _yosys()
     except RuntimeError:
         pytest.skip("Yosys not found (uv run --with yowasp-yosys pytest)")
-    files = [ROOT / "hardware/designs/x2_engine2_rqrelu.v", *FILES[1:4]]
+    files = [ROOT / "hardware/rtl/x2_engine2_rqrelu.v", *FILES[1:4]]
     for f in files:
         shutil.copy(f, tmp_path / f.name)
     subprocess.run([exe, "-q", "-p", f"read_verilog {' '.join(f.name for f in files)}; hierarchy -top x2_engine2_rqrelu; "
@@ -2238,8 +2238,8 @@ def test_strip_pads_turns_pad_cells_into_wires():
 def test_specs_mutants_and_engine_hooks_match_the_sources():
     for op in F.OPS__formal:
         assert f"module {op}_spec(" in F.SPECS[op]
-        assert F.MUTANTS[op][0] in (ROOT / "hardware" / "operators" / f"{op}.v").read_text()
-    eng = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text()
+        assert F.MUTANTS[op][0] in (ROOT / "hardware" / "rtl" / f"{op}.v").read_text()
+    eng = (ROOT / "hardware" / "rtl" / "x2_engine2.v").read_text()
     assert F.ENGINE_MUTANT[0] in eng and '`ifdef FORMAL\n`include "x2_engine2_props.vh"\n`endif' in eng
     props = (F.FORMAL_DIR / "x2_engine2_props.vh").read_text()
     assert all(f"// {p}" in props for p in ("P1", "P2", "P3"))
@@ -2266,7 +2266,7 @@ def test_live_operator_proofs_and_lint(tmp_path, monkeypatch):
     monkeypatch.setattr(run_formal, "REPORT", tmp_path / "report.json")
     assert run_formal.main_formal(["--part", "spec,netlist,lint"]) == 0
     rep = json.loads((tmp_path / "report.json").read_text())
-    assert rep["ok"] and rep["chip_repo_unchanged"] and len(rep["rows"]) == 22
+    assert rep["ok"] and rep["chip_repo_unchanged"] and len(rep["rows"]) == 20
     bug = next(r for r in rep["rows"] if "REPO's multiplier map" in r["check"])
     assert bug["got"] == "counterexample"                        # the repo map's signed-multiply bug, found formally
 

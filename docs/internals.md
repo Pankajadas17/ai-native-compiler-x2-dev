@@ -47,7 +47,7 @@ It models what the block returns (mode, column, count, last), not cycle timing.
 
 #### Check
 `x2c sim x2 --sim` (Linux) writes 4 scenarios to `chip_build/x2_check/`, simulates the
-behavioral model with `hardware/sim/x2_vector_tb.sv`, and compares every result with the golden model.
+behavioral model with `hardware/verify/x2_vector_tb.sv`, and compares every result with the golden model.
 
 | Scenario | Covers |
 |---|---|
@@ -73,7 +73,7 @@ X2's 14-bit column counts. `x2c sim pack` checks it end to end.
 | Part | What it does |
 |---|---|
 | `weight_columns` | signed INT8 -> positive/negative banks (BMsemi deep_gate `Crossbar_array.py` l.29-30), each split into `cell_bits` digits (l.127, 165): 4 cells per weight with 4-bit cells, 16 with 1-bit |
-| `pack_layer` | places blocks exactly like the partition (`chip_x2.place_groups`), fills each 32 x 32 tile, and refuses a layer whose worst-case COMPUTE could pass the 14-bit cap (16383) |
+| `pack_layer` | places blocks exactly like the partition (`x2.place_groups`), fills each 32 x 32 tile, and refuses a layer whose worst-case COMPUTE could pass the 14-bit cap (16383) |
 | inputs | each 8-bit input is sent as 4-bit slices (two COMPUTE passes) with 4-bit cells: 32 x 15 x 15 = 7200 fits; one 8-bit pass would reach 122400 |
 | `program_commands` | the commands that change the block's cells into a tile's cells (only changed cells). 1-bit: SET / RESET, the chip's own commands. 4-bit: `WRITE_LEVEL`, which is NOT a chip command (the chip repo's X2 stores 1 bit) |
 | `compute_beats` | one COMPUTE beat per used row, pwm = that row's input slice, `compute_all_columns` |
@@ -98,7 +98,7 @@ The X2 returns 14-bit column counts. To get a layer's real output, the eFPGA add
 | Piece | File | Check |
 |---|---|---|
 | operator `x2_acc_step` (one step, combinational) | `src/x2c/verification/rtl.py` OPS, reference in `src/x2c/agents/rtl_agent.py` | Yosys eval vs NumPy, 636 vectors (edges incl. 32-bit wrap); A2 can be asked to write it |
-| design `x2_recombiner` (clocked, 32-bit acc, read 1 byte at a time) | `hardware/designs/x2_recombiner.v` | Icarus: X2 counts -> outputs == NumPy for conv, depthwise, pointwise, linear |
+| design `x2_recombiner` (clocked, 32-bit acc, read 1 byte at a time) | `hardware/rtl/x2_recombiner.v` | Icarus: X2 counts -> outputs == NumPy for conv, depthwise, pointwise, linear |
 | on the chip | `x2c build --example x2_recombiner` | 32/36 pins, 227/2160 logic cells, V0 audit exact (5392/5392 bits); nextpnr estimate 21-26 MHz (delay model, not silicon) |
 
 The 1-bit cases use counts produced by the BM Labs X2 behavioral model (the packing logs), so
@@ -125,7 +125,7 @@ History: this stand-alone design and its `x2c sim bridge` check were removed in 
 
 #### Why a bridge
 The fabric's memory is 36 x RAM_32x4 = 4608 bits; one 4-bit-cell tile is 4096 bits of weights. The command stream
-from `src/x2c/compiler/x2.py` therefore comes from a host through the pins, and `hardware/designs/x2_bridge.v`
+from `src/x2c/compiler/x2.py` therefore comes from a host through the pins, and `hardware/rtl/x2_bridge.v`
 hands it to the X2 block (`RERAM_CIM_32x32`, the chip's own primitive) and returns its results.
 
 | Host pins (30 of 36) | Meaning |
@@ -142,7 +142,7 @@ X2 settings (`TDC_TIME_OUT`, targets, ...) are parameters of the bridge, i.e. bi
 | Check | Result |
 |---|---|
 | bridge connects all 58 ports of `RERAM_CIM_32x32` | yes |
-| simulation stand-in `hardware/sim/RERAM_CIM_32x32_sim.v` connects the BM Labs macro like `sky130-reram-fpga/src/fabric_wrapper.sv` (l.259-312, 566-624) | same 44 connections |
+| simulation stand-in `hardware/verify/RERAM_CIM_32x32_sim.v` connects the BM Labs macro like `sky130-reram-fpga/src/fabric_wrapper.sv` (l.259-312, 566-624) | same 44 connections |
 | host -> bridge pins -> X2 model, the packed conv / depthwise / pointwise / linear layers | every result = X2 golden model; identical line for line to the direct X2 run; rebuilt outputs = NumPy |
 | cost of the bridge | conv: 376,514 cycles vs 375,082 direct (+0.4%); programming dominates |
 | on the chip (`x2c build --example x2_bridge`) | ok: 30/36 pins, 42 logic cells, 1 of 2 X2 blocks (X20Y6), V0 audit exact (1813/1813 bits, X2 settings included); nextpnr estimate 80-85 MHz (not silicon) |
@@ -164,13 +164,13 @@ History: `x2_engine.v`, its 4-bit wrapper and `x2c sim engine1` were removed in 
 has the same column rule. Its recorded runs still check the engine's Python model (`tests/test_x2.py`).
 
 With the bridge alone, every X2 COMPUTE result goes back to the host, which does the shift/sign/add. The engine does
-that on the fabric. `hardware/designs/x2_engine.v` takes the packed command stream through the same 12-bit host
+that on the fabric. `hardware/rtl/x2_engine.v` takes the packed command stream through the same 12-bit host
 port as the bridge, and every COMPUTE count goes straight into an on-fabric 32-bit accumulator (`acc +/- count << shift`,
 the recombiner's `x2_acc_step` arithmetic). The host only reads finished partial outputs. Only row folds (layers with more
 than 32 inputs per output) are still added on the host.
 
 #### How a column finds its accumulator
-The packing (src/x2c/compiler/x2.py, chip_x2.place_groups) starts every block on a multiple of CPW columns, so the
+The packing (src/x2c/compiler/x2.py, x2.place_groups) starts every block on a multiple of CPW columns, so the
 column number alone decides everything:
 
 | | formula | 4-bit cells | 1-bit cells |
@@ -213,14 +213,14 @@ on the chip: the chip's X2 commands only SET/RESET 1-bit cells.
 #### Finding: clock-to-output race in simulation
 The BM behavioral model updates its outputs with blocking assignments at the rising edge. Fabric logic that samples
 at the same edge raced it and sometimes missed a result (the pw layer failed). The real macro has a clock-to-output
-delay, so `hardware/sim/RERAM_CIM_32x32_sim.v` passes all 32 outputs through `assign #1`. Bridge results are unchanged by it
+delay, so `hardware/verify/RERAM_CIM_32x32_sim.v` passes all 32 outputs through `assign #1`. Bridge results are unchanged by it
 (identical to the recorded bridge runs).
 
 
 ### Two-block engine: `x2c sim engine2`
 
 A1's fastest schedules program one X2 block while the other computes, but the one-block engine drives only one block.
-`hardware/designs/x2_engine2.v` drives both. It has the same column rule, the same command format, and per-block
+`hardware/rtl/x2_engine2.v` drives both. It has the same column rule, the same command format, and per-block
 accumulator banks.
 
 #### Pins (35 of 36)
@@ -283,13 +283,13 @@ SiLU, 25.1 % of all conv output values (the big early layers). The small MobileN
 | element-wise op | y = table[x + 128] | after requant, SiLU (TFLite's LOGISTIC then MUL) depends on x alone: 256 bytes per layer, made by running the model's own two ops on every input; ReLU, ReLU6 or no activation are tables too |
 
 The add-and-shift requant equals TFLite's C code. It is proved for every 64-bit product and every shift 0..31 (Yosys
-SAT, `hardware/formal/epilogue_requant_equiv.v`, in `x2c formal`, where a broken copy must give a counterexample), and
+SAT, `hardware/verify/epilogue_requant_equiv.v`, in `x2c formal`, where a broken copy must give a counterexample), and
 also tested on 3,020,706 cases.
 
-**The hardware.** `hardware/operators/x2_epilogue.v` takes about 24 + e clocks per value (at most one carry chain per clock). Its settings are inferred
+**The hardware.** `hardware/rtl/x2_epilogue.v` takes about 24 + e clocks per value (at most one carry chain per clock). Its settings are inferred
 memories that the chip flow maps to RAM_32x4_2R_1W blocks: the table (256 x 8), c and M (16 accumulators x 4 bytes
 each), e (16 x 5) and zo. They are loaded per layer (table, zo) and per tile (c, M, e of its 16 accumulators).
-`hardware/designs/x2_engine2_epi.v` puts it behind the 4-bit two-block engine with 36 of 36 pins:
+`hardware/rtl/x2_engine2_epi.v` puts it behind the 4-bit two-block engine with 36 of 36 pins:
 
 | op_sel | strobes | does |
 |---|---|---|
@@ -507,7 +507,7 @@ Two real tool behaviours found while calibrating:
 * Over capacity shows up both in the utilisation table (`MACC_8x8_20: 20/18`) and as
   `no BELs remaining to implement cell type ...`.
 
-#### Examples (`hardware/designs/` and `hardware/test_designs/`; `x2c build --examples` checks each gives the expected result)
+#### Examples (`hardware/rtl/` and the small test designs in `commands/chip.py`; `x2c build --examples` checks each gives the expected result)
 | Example | Expected | Why |
 |---|---|---|
 | repo_counter (counter.v from the repo) | ok | 11 pins, 9 logic cells |
@@ -560,7 +560,7 @@ Yosys and the block, `ip/fabulous-tiles/primitives/MACC_8x8_20/yosys/techmap/MAC
 `np.int8(-3).view(np.uint8) == 253`. It also wires bits 7..0 even when a piece is narrower, which leaves undefined bits.
 
 #### The fix
-`src/x2c/chip/techmap/MACC_8x8_20_map_signed.v` is a copy of that adapter with two changes:
+`hardware/rtl/MACC_8x8_20_map_signed.v` is a copy of that adapter with two changes:
 1. The operands are zero-extended to 8 bits (no undefined bits).
 2. Signed pieces get a correction through the block's own `C` input. A W-bit operand with sign bit m is
    `unsigned - m*2^W`, so
@@ -570,7 +570,7 @@ Yosys and the block, `ip/fabulous-tiles/primitives/MACC_8x8_20/yosys/techmap/MAC
 `src/x2c/chip/flow.py` puts it into the Makefile it generates in `chip_build/<design>/`. That file is ours; the line comes
 after the repo recipe is included, so it wins:
 ```make
-MULTIPLIER_MAP_PATH := -multiplier-map <project>/src/x2c/chip/techmap/MACC_8x8_20_map_signed.v 8 8 2 2 12
+MULTIPLIER_MAP_PATH := -multiplier-map <project>/hardware/rtl/MACC_8x8_20_map_signed.v 8 8 2 2 12
 ```
 Before each build, `chip_flow` checks that `user_designs/makefile.include` still has exactly
 `MULTIPLIER_MAP_PATH = -multiplier-map ../../../../ip/fabulous-tiles/primitives/MACC_8x8_20/yosys/techmap/MACC_8x8_20_map.v 8 8 2 2 12`.
@@ -679,7 +679,7 @@ A1 (`x2c agent a1 --llm openrouter`) and A4 (`x2c agent a4 --llm openrouter`, `x
 one after another with the same model, then prints one table with each result, its time and cost, and the total
 (also saved to `reports/agents/REPORT.md`). `--model` picks the model, `--skip a3,a4` leaves agents out, and without
 `--llm` it runs the no-model stand-ins for free. The Verilog it writes goes to `reports/agents/operators/`, never to
-`hardware/operators/`.
+`hardware/rtl/`.
 
 **Repeated runs:** a model can answer differently each run (A2 has scored 3/4 and 2/4 with the same model), so one run
 is weak evidence. `--repeat N` (1-10) runs everything N times and adds a table with, per agent, the score that depends on
@@ -749,7 +749,7 @@ Every A1 plan carries `plan["efpga"]`, and `validate_partition` recomputes it an
 
 Matrix ops still go only to X2: no eFPGA design for them on the MACC blocks has been built and measured yet.
 
-**The combined design (`hardware/designs/x2_engine2_ops.v`, `x2c build --example x2_engine2_ops`).** The engine with
+**The combined design (`hardware/rtl/x2_engine2_ops.v`, `x2c build --example x2_engine2_ops`).** The engine with
 requant, ReLU and add on its result path, in one design, so the chip flow measures them together instead of summing
 separate builds. One more pin, `op_sel`: with `op_sel = 1` the design reads the 4 bytes of the chosen accumulator
 itself (an internal sequencer drives the engine's `byte_sel`), and `acc_byte` carries one INT8 result 7 clocks later;
@@ -954,7 +954,7 @@ named cause. On the team's DeepGate graph the `offset` demo bug reaches a step a
 #### The fix agent: `x2c fix` (`agents/repair.py`)
 The last step of the feedback lane, for code bugs. It runs the deploy in a separate git worktree (`.x2c_fix/`, branch
 `fix/<workload>-<time>`), takes A3's cause and evidence, and lets a model read the code and edit **only the X2 path**
-(`x2_pack.py`, `chip_x2.py`, `x2_adapter.py`). Code, not the model, decides:
+(`x2_pack.py`, `x2.py`, `x2_adapter.py`). Code, not the model, decides:
 1. after the run, `git diff` may name only those files (the golden model `int8_net.py`, the checkers, the agents and
    the tests can never be changed: a fix that makes a check pass by changing the check is impossible);
 2. the deploy of the failing workload must be VERIFIED again, and the X2-path tests must pass, both run in the worktree;
@@ -1067,7 +1067,7 @@ ops, progress text and timing.
 1. *Our own tool lied at first.* Python reuses a module's cached bytecode (`.pyc`) when the file's size and modification
    second match. A one-character mutant often has the size of the one before it, so a copy could run the PREVIOUS
    mutant's code: some bugs were reported caught or survived for the wrong mutant. The copies now never write bytecode
-   (`PYTHONDONTWRITEBYTECODE=1`), and `tests/test_mutation.py` checks that.
+   (`PYTHONDONTWRITEBYTECODE=1`), and `tests/test_agents.py` checks that.
 2. *The strongest test hid gaps.* The INT8 executor and convolution code were mainly checked by the real-YOLO test,
    which needs the TFLite runtime and the model file; without them it is skipped. The first scores were 45-48%. Each op
    now also has a test against an independent scalar copy of TFLite's reference kernel on fake tensors
@@ -1118,7 +1118,7 @@ unreachable checks), 26 real bugs; fixed suite 26/26, A4's generated tests 24/26
 the fixed suite reject 1-row weight matrices (K = 1): the baseline A4 plan has no K = 1 test. Most of those 26 are
 broken input checks that crash on valid input, so the arithmetic itself is tested with `--module compute`.
 
-Checked on `tests/toy_pe.py` (a stand-in with the same interface that computes like a crossbar: two 4-bit cells per
+Checked on `tests/toys/pe.py` (a stand-in with the same interface that computes like a crossbar: two 4-bit cells per
 weight, bit-serial inputs): 44 mutants, 41 real bugs, 41 caught by both suites, 3 with no output change (they only
 change the cycle count or an error check). Two hand-made subtle mutants land where they should: a bug only for the
 weight -128 is caught only by A4's generated tests, and a bug only when K = 11 is reported as missed by both.
@@ -1151,13 +1151,13 @@ a bound. All the tools are already in the chip OSS CAD Suite: Yosys SAT, SymbiYo
 
 | part | what is proved | result (Yosys 0.70+368) |
 |---|---|---|
-| spec | each A2 operator (`hardware/operators/*.v`) equals an **independently written** spec (different constructions: `x < 0` vs `x[7]`; truncating division with a floor fix vs `>>>`) for every input. A broken copy of each must give a counterexample | relu8, add8_sat, requant_i32_i8 proved in < 0.2 s; all 3 broken copies caught, with the failing input |
+| spec | each A2 operator (`hardware/rtl/*.v`) equals an **independently written** spec (different constructions: `x < 0` vs `x[7]`; truncating division with a floor fix vs `>>>`) for every input. A broken copy of each must give a counterexample | relu8, add8_sat, requant_i32_i8 proved in < 0.2 s; all 3 broken copies caught, with the failing input |
 | netlist | each operator synthesized by **the chip's own synthesis** (generated Makefile → the repo's `makefile.include`, techmaps, our signed multiplier map) equals its RTL for every input. Pad cells are removed and every LUT, carry and MACC uses the **repo's primitive models** | all 3 proved |
 | netlist (repo map) | the same, with the repo's original `MACC_8x8_20_map.v` | **counterexample: acc = -2147483648 gives +127 instead of -128**. This is the signed-multiply bug that the corrected map fixes, found by a proof rather than by chance (see [chip.md](internals.md#signed-multiplies-on-the-hard-multipliers)) |
 | lint | Verilator `-Wall` on the operators, recombiner, the two-block engine (1- and 4-bit), the epilogue engine and the vendor config. Fails on errors or serious classes (UNDRIVEN, MULTIDRIVEN, LATCH, BLKSEQ, CASEINCOMPLETE, …) | 8 designs clean. Remaining warnings are WIDTH* (32-bit `localparam` arithmetic assigned to narrow wires: intended) and one unused `x2_res_last` in the one-block engine |
-| engine | SymbiYosys BMC of `x2_engine2` (CELL_BITS 1 and 4) against `hardware/formal/RERAM_CIM_32x32_formal.v`, an X2 whose outputs are **free** apart from the handshake rules the BM model keeps | P1-P3 hold for 10 clocks after reset (33 s / 63 s). A copy **without the forwarding path fails P3** in 3 s |
+| engine | SymbiYosys BMC of `x2_engine2` (CELL_BITS 1 and 4) against `hardware/verify/RERAM_CIM_32x32_formal.v`, an X2 whose outputs are **free** apart from the handshake rules the BM model keeps | P1-P3 hold for 10 clocks after reset (33 s / 63 s). A copy **without the forwarding path fails P3** in 3 s |
 
-Engine properties (`hardware/formal/x2_engine2_props.vh`):
+Engine properties (`hardware/verify/x2_engine2_props.vh`):
 - **P1:** the arbiter never grants both blocks in one clock.
 - **P2:** a pending command stays unchanged until its block takes it.
 - **P3:** whenever both blocks are idle, the solver's chosen accumulator equals a shadow that adds every granted COMPUTE result exactly once. That rules out lost, doubled or misrouted results, and covers the 3-stage pipeline and its forwarding.
@@ -1234,7 +1234,7 @@ map is described in [chip.md](internals.md#signed-multiplies-on-the-hard-multipl
 `primitives/IOBUF/yosys/primitives/IOBUF.v` drives the pad when `EN=0`. The techmap ties `EN=1` on outputs, and the chip
 passes EN out as `fabric_io_oe_o` with `gpio_oeb = ~oe` (`sky130-reram-fpga/src/double_wide_openframe_project_wrapper.v` l.122). So on
 the chip, `EN=1` drives. With the repo model every output of a synthesized design floats.
-`hardware/sim/IOBUF_chip_sim.v` has the chip's polarity; the repo is not edited.
+`hardware/verify/IOBUF_chip_sim.v` has the chip's polarity; the repo is not edited.
 
 #### Finding 3: `prims.v` LUTFF_SSE uses an undeclared `R` (l.173)
 Icarus treats every unused module as a top and stops on it. The chain selects the testbench with `-s`, so that cell

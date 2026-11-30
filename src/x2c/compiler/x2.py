@@ -1,11 +1,139 @@
-"""Merged modules: x2_pack, x2_schedule, x2_fast."""
+"""The X2 path of the compiler, in order: placement on the 32 x 32 blocks (chip view), packing a layer into X2
+commands (x2_pack), the two-block schedule (x2_schedule), and the fast model of the same arithmetic (x2_fast)."""
 import numpy as np
+import x2c.chip.x2 as x2_facts
 from dataclasses import dataclass
 from dataclasses import field
 from itertools import combinations
 from math import ceil
-import x2c.chip.x2 as x2_facts
-from x2c.compiler import chip_x2
+
+
+# ====================================================================================================
+# placement: chip view of matrix layers on the real X2 (32 x 32, 1-bit cells, 2 blocks).
+# ====================================================================================================
+
+def cells_per_weight(hw):
+    w = hw["weights"]
+    return w["sign_factor"] * ceil(w["magnitude_bits"] / hw["x2"]["cell_bits"])
+
+
+def layer_shape(a):
+    """(groups, rows needed per group, columns needed per group) for one matrix layer."""
+    g = a.get("groups", 1)
+    taps = (a["C"] // g) * a["R"] * a["S"]
+    outs = a["K"] // g
+    return g, taps, outs
+
+
+def place_groups(a, hw):
+    """Explicit placement (first-fit, diagonal fill) of every block of a layer.
+
+    A block is (group, row fold, column chunk). Returns a list of tiles; each tile is a list of
+    [group, row_off, col_off, r0, c0, nrows, ncols]: rows row_off..+nrows of the group's taps and
+    columns col_off..+ncols of the group's output cells sit at (r0, c0) in the 32 x 32 tile."""
+    rows, cols = hw["x2"]["rows"], hw["x2"]["cols"]
+    g, taps, outs = layer_shape(a)
+    ocols = outs * cells_per_weight(hw)
+    tiles = []
+    for grp in range(g):
+        for ro in range(0, taps, rows):
+            for co in range(0, ocols, cols):
+                nr, nc = min(rows, taps - ro), min(cols, ocols - co)
+                for t in tiles:
+                    if t["r"] + nr <= rows and t["c"] + nc <= cols:
+                        t["blocks"].append([grp, ro, co, t["r"], t["c"], nr, nc]); t["r"] += nr; t["c"] += nc
+                        break
+                else:
+                    tiles.append({"r": nr, "c": nc, "blocks": [[grp, ro, co, 0, 0, nr, nc]]})
+    return [t["blocks"] for t in tiles]
+
+
+def check_placement(a, hw, placement):
+    """Independent check of ANY placement (planner's or proposed). Returns a list of errors."""
+    rows, cols = hw["x2"]["rows"], hw["x2"]["cols"]
+    g, taps, outs = layer_shape(a)
+    ocols = outs * cells_per_weight(hw)
+    errs, cover = [], {}
+    if not isinstance(placement, list):
+        return ["placement must be a list of tiles"]
+    for ti, tile in enumerate(placement):
+        rr, cc = [], []
+        for b in tile if isinstance(tile, list) else []:
+            if not (isinstance(b, list) and len(b) == 7 and all(isinstance(v, int) for v in b)):
+                errs.append(f"tile {ti}: bad block {b}"); continue
+            grp, ro, co, r0, c0, nr, nc = b
+            if not (0 <= grp < g and nr > 0 and nc > 0 and r0 >= 0 and c0 >= 0 and r0 + nr <= rows and c0 + nc <= cols):
+                errs.append(f"tile {ti}: block {b} outside the {rows} x {cols} array or group range"); continue
+            if not (0 <= ro and ro + nr <= taps and 0 <= co and co + nc <= ocols):
+                errs.append(f"tile {ti}: block {b} outside its group's {taps} x {ocols} weight matrix"); continue
+            rr.append((r0, r0 + nr)); cc.append((c0, c0 + nc))
+            for r in range(ro, ro + nr):
+                key = (grp, r)
+                cover.setdefault(key, []).append((co, co + nc))
+        # blocks in one tile share one MVM: they need their own input rows AND their own output columns
+        for spans, what in ((rr, "rows"), (cc, "columns")):
+            spans = sorted(spans)
+            if any(a1[1] > a2[0] for a1, a2 in zip(spans, spans[1:])):
+                errs.append(f"tile {ti}: blocks share {what}")
+    for grp in range(g):
+        for r in range(taps):
+            got = sorted(cover.get((grp, r), []))
+            pos = 0
+            for lo, hi in got:
+                if lo != pos:
+                    break
+                pos = hi
+            if pos != ocols or len(got) != len(set(got)) or sum(h - l for l, h in got) != ocols:
+                errs.append(f"group {grp} tap {r}: weight columns not covered exactly once")
+                return errs
+    return errs
+
+
+def layer_tiles(a, hw):
+    return len(place_groups(a, hw))
+
+
+def area_lower_bound(a, hw):
+    return -(-layer_cells(a, hw) // (hw["x2"]["rows"] * hw["x2"]["cols"]))
+
+
+def layer_cells(a, hw):
+    """Cells that hold weights (upper bound on cells to program; the exact number depends on the values)."""
+    g, taps, outs = layer_shape(a)
+    return g * taps * outs * cells_per_weight(hw)
+
+
+def mvm_count(a, out_numel):
+    """Crossbar MVMs per tile per inference = output positions (out elements / K)."""
+    return max(1, out_numel // a["K"])
+
+
+def cycles(hw, a, out_numel, tiles):
+    t = hw["x2"]["timing_cycles"]
+    rows, cols = hw["x2"]["rows"], hw["x2"]["cols"]
+    per_mvm = rows + t["compute"] + cols                # beats + COMPUTE_DELAY + one result per column (lower bound)
+    return {"compute": tiles * mvm_count(a, out_numel) * per_mvm,
+            "program_upper": layer_cells(a, hw) * t["program"]}
+
+
+def best_resident_set(layers, blocks):
+    """layers: {name: {"tiles": t, "program_upper": c}}. Keep the set of layers programmed that saves the most
+    programming per inference. If any layer is left streamed, one block must stay free to stream into it."""
+    names = sorted(layers)
+    if sum(layers[n]["tiles"] for n in names) <= blocks:
+        return names
+    cap = blocks - 1
+    best = (0, [])
+    def rec(i, used, saved, chosen):                    # tiny exhaustive search (cap is 1 on this chip)
+        nonlocal best
+        if saved > best[0] or (saved == best[0] and chosen < best[1]):
+            best = (saved, list(chosen))
+        for j in range(i, len(names)):
+            t = layers[names[j]]["tiles"]
+            if used + t <= cap:
+                rec(j + 1, used + t, saved + layers[names[j]]["program_upper"], chosen + [names[j]])
+    rec(0, 0, 0, [])
+    return sorted(best[1])
 
 
 # ====================================================================================================
@@ -48,7 +176,7 @@ class LayerPackage:
     attrs: dict
     hw: dict
     input_split_bits: int
-    placement: list                      # chip_x2.place_groups(...)
+    placement: list                      # place_groups(...)
     cells: list                          # per tile: 32 x 32 int array of cell values
     w_cols: list                         # per group: (taps, outs*cpw)
     required_tdc_time_out: int
@@ -70,7 +198,7 @@ def required_tdc(max_count):
 
 def pack_layer(name, attrs, weights, hw, input_split_bits=None):
     """weights: (K, C/groups, R, S) INT8. Returns a LayerPackage, or raises if a COMPUTE could saturate."""
-    g, taps, outs = chip_x2.layer_shape(attrs)
+    g, taps, outs = layer_shape(attrs)
     w = np.asarray(weights, dtype=np.int64)
     if w.shape != (attrs["K"], attrs["C"] // g, attrs["R"], attrs["S"]):
         raise ValueError(f"{name}: weights shape {w.shape} != (K, C/groups, R, S)")
@@ -79,7 +207,7 @@ def pack_layer(name, attrs, weights, hw, input_split_bits=None):
     if not (1 <= split <= hw["x2"]["input_bits"]):
         raise ValueError("input_split_bits must be 1..input_bits")
     w_cols = [weight_columns(w[gi * outs:(gi + 1) * outs].reshape(outs, taps).T, hw) for gi in range(g)]
-    placement = chip_x2.place_groups(attrs, hw)
+    placement = place_groups(attrs, hw)
     rows, cols = hw["x2"]["rows"], hw["x2"]["cols"]
     cells = []
     max_count = 0
@@ -141,7 +269,7 @@ def compute_beats(pkg, tile_index, patch_by_group, slice_index):
 
 def recombine(pkg, counts):
     """counts[(tile, slice)] = list of 32 column counts -> outputs per group: list of arrays (outs,)."""
-    g, taps, outs = chip_x2.layer_shape(pkg.attrs)
+    g, taps, outs = layer_shape(pkg.attrs)
     dg = digits(pkg.hw)
     cpw = len(dg)
     y = [np.zeros(outs, dtype=np.int64) for _ in range(g)]
@@ -185,7 +313,7 @@ class MultiLevelX2:
 def recombine_steps(pkg, counts):
     """The same sum as recombine(), as the step list the eFPGA recombiner executes:
     per output channel (in output order), [(count, shift, neg)] with acc += (neg ? -1 : 1) * (count << shift)."""
-    g, taps, outs = chip_x2.layer_shape(pkg.attrs)
+    g, taps, outs = layer_shape(pkg.attrs)
     dg = digits(pkg.hw)
     cpw = len(dg)
     cb = pkg.hw["x2"]["cell_bits"]
@@ -209,7 +337,7 @@ def run_layer(pkg, patches, executor="auto", return_counts=False):
         blk = X2Golden(X2Config(tdc_time_out=pkg.required_tdc_time_out), rows=pkg.hw["x2"]["rows"], cols=pkg.hw["x2"]["cols"])
     else:
         blk = MultiLevelX2(pkg.hw["x2"]["rows"], pkg.hw["x2"]["cols"], ceiling)
-    g, taps, outs = chip_x2.layer_shape(pkg.attrs)
+    g, taps, outs = layer_shape(pkg.attrs)
     n_slices = ceil(8 / pkg.input_split_bits)
     P = patches.shape[0]
     counts = [dict() for _ in range(P)]
@@ -246,7 +374,7 @@ def run_layer(pkg, patches, executor="auto", return_counts=False):
 
 def reference(weights, patches, attrs):
     """NumPy reference: per group, y = patch . W (exact integers). patches (positions, groups, taps)."""
-    g, taps, outs = chip_x2.layer_shape(attrs)
+    g, taps, outs = layer_shape(attrs)
     w = np.asarray(weights, dtype=np.int64).reshape(attrs["K"], taps)
     return np.stack([np.concatenate([patches[p, gi].astype(np.int64) @ w[gi * outs:(gi + 1) * outs].T
                                      for gi in range(g)]) for p in range(patches.shape[0])])
@@ -491,9 +619,9 @@ def _static(pkg):
     if key in _CACHE:
         return _CACHE[key]
     rows, cols = pkg.hw["x2"]["rows"], pkg.hw["x2"]["cols"]
-    cb, cpw = pkg.hw["x2"]["cell_bits"], chip_x2.cells_per_weight(pkg.hw)
+    cb, cpw = pkg.hw["x2"]["cell_bits"], cells_per_weight(pkg.hw)
     half = cpw // 2
-    g, taps, outs = chip_x2.layer_shape(pkg.attrs)
+    g, taps, outs = layer_shape(pkg.attrs)
     T = pkg.tiles
     src = np.full((T, rows), g * taps, dtype=np.int64)             # flat (group, tap) index; g*taps = a zero input
     col_out = np.full((T, cols), -1, dtype=np.int64)
@@ -551,4 +679,4 @@ def check_against_bytes(pkg, patches, positions, cfg=None):
     return bool(np.array_equal(cp.rebuild(pkg, P, prog, reads), layer_sums(pkg, P)))
 
 
-__all__ = ["layer_sums", "check_against_bytes", "xp"]
+__all__ = ["layer_sums", "check_against_bytes"]
