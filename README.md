@@ -91,27 +91,23 @@ which is assumed (the chip's X2 model is 1-bit; every 1-bit result is computed).
 
 | | |
 |---|---|
-| [docs/guide.md](docs/guide.md) | **start here**: set up, deploy, run, read the results, when something fails |
+| [docs/guide.md](docs/guide.md) | **start here**: set up, deploy, run, read the results, the pipeline, the deployment bundle, development |
+| [docs/internals.md](docs/internals.md) | how it works: the X2 path and engines, the chip flow and audit, the agents, the verification |
 | [docs/results.md](docs/results.md) | every result with its command, figures, findings for the chip team |
-| [docs/pipeline.md](docs/pipeline.md) | every pipeline stage, its output, replaying a bundle |
-| [docs/deploy.md](docs/deploy.md) | from a model to a verified bundle, the chip program, the host runner, `.tflite` models |
-| [docs/chip.md](docs/chip.md) | chip profile, chip flow, bitstream audit, the signed-multiplier fix |
-| [docs/x2.md](docs/x2.md) | X2 golden model, packing, recombiner, bridge, engines, real layers |
-| [docs/agents.md](docs/agents.md) | the agents, their models and cost caps, A1's schedule, A3's diagnosis and repair, A4 |
-| [docs/verification.md](docs/verification.md) | mutation testing, formal proofs and lint, operators on the chip, benchmark stages |
-| [docs/development.md](docs/development.md) | layout, public mode, CI, maintainer tools, keeping the code clean |
 
 ## Repository layout
 
 ```
-src/x2c/          the package: cli.py (the x2c command), commands/, agents/, compiler/, chip/, verification/,
-                  inputs/, media.py (pictures in and out), bmsemi/ (bridges to the private model repository)
+src/x2c/          the package: cli.py (the x2c command); commands/ (one file per command group: deploy, chip, sim,
+                  agents, evals, doctor, pipeline); agents/, compiler/, chip/, verification/, inputs/;
+                  media.py (pictures and audio in and out); bmsemi/ (bridges to the team's model repository)
 hardware/         designs/ (X2 recombiner, bridge, engines), operators/ (A2's verified operators),
                   formal/, sim/ (testbenches), test_designs/ (small designs for the flow tests)
 specifications/   chip profile, hardware config, fabric costs, pinned repos
-tests/            the test suite (1100+ tests) and its fixtures
-docs/             the guide, results and the pages above; figures/ (made by tools/make_figures.py)
-tools/            maintainer scripts: pre-push check, public export, fixtures, figures
+tests/            the test suite (1100+ tests, one file per area) and fixtures.zip (recorded logs and bitstreams,
+                  unpacked automatically when the tests run)
+docs/             guide, internals, results; figures/ (made by tools/make_figures.py)
+tools/            maintainer scripts: pre-push check, public export, public stand-in graphs, figures
 ```
 
 ## Public mode

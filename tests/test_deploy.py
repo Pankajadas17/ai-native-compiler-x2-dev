@@ -1,0 +1,792 @@
+"""Tests: deploy (6 former files: test_deploy_debug.py, test_run.py, test_bundle_repair.py, test_fix_agent.py, test_pipeline.py, test_media.py)."""
+import json
+import numpy as np
+import pytest
+import shutil
+import subprocess
+import x2c.commands.pipeline as P__pipeline
+from pathlib import Path
+from x2c import media
+import x2c.agents.repair as B
+import x2c.agents.repair as fa
+from x2c.agents.llm import Action
+import x2c.commands.deploy as D
+import x2c.commands.deploy as P
+import x2c.commands.deploy as R
+from x2c.compiler import int8_net as N
+from x2c.compiler.partition import has_chip
+from x2c.compiler.partition import load_hardware
+import x2c.verification.debug as dd
+
+
+# ====================================================================================================
+# test_deploy_debug.py: G23: A3 inside x2c deploy. A bug is injected into the X2 path of the DeepGate stand-in (no BMsemi_Model needed);
+# ====================================================================================================
+@pytest.fixture(scope="module")
+def setup():
+    hw = load_hardware()
+    if not has_chip(hw):
+        pytest.skip("hardware_config.json is the old 0.1 file")
+    net, x, _ = D.build("deepgate", None, True)
+    return net, x, N.golden(net, x), D.x2_4bit(hw, {})
+
+
+def buggy(good, layer, kind):
+    def mm(L, P):
+        y = np.asarray(good(L, P), dtype=np.int64)
+        if L.name != layer:
+            return y
+        return {"sign": -y, "offset": y + 7, "scale": 2 * y}[kind]
+    return mm
+
+
+@pytest.mark.parametrize("kind,cause", [("sign", "output_sign_inverted"), ("offset", "constant_offset"),
+                                        ("scale", "output_scaled")])
+def test_a3_names_an_x2_bug_in_the_deploy(setup, tmp_path, monkeypatch, kind, cause):
+    monkeypatch.chdir(tmp_path)
+    net, x, gold, good = setup
+    layer = net.steps[2].name
+    mm = buggy(good, layer, kind)
+    t, rows = N.run(net, x, mm, gold)
+    d = dd.diagnose(net, gold, t, rows, mm)
+    assert d["facts"]["first_failing_step"] == layer and d["facts"]["acc_equal"] is False
+    assert "hidden_earlier" not in d["facts"]                       # only this layer is broken
+    assert d["final_cause"] == cause and d["known_fix"]
+
+
+def test_an_exact_run_needs_no_a3(setup, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    net, x, gold, good = setup
+    t, rows = N.run(net, x, good, gold)
+    assert dd.diagnose(net, gold, t, rows, good) is None
+
+
+def test_the_error_is_isolated_to_the_first_failing_step(setup, tmp_path, monkeypatch):
+    """A bug in layer 2 makes every later step wrong too; A3 is pointed at layer 2, re-run on its golden input."""
+    monkeypatch.chdir(tmp_path)
+    net, x, gold, good = setup
+    layer = net.steps[2].name
+    t, rows = N.run(net, x, buggy(good, layer, "offset"), gold)
+    rep = dd.build_report(net, gold, t, rows, buggy(good, layer, "offset"))
+    assert rep["facts"]["first_failing_step"] == layer and len(rep["facts"]["failing_steps"]) > 1
+
+
+def test_deploy_prints_a3_when_a_step_is_not_exact(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    real = D.x2_4bit
+
+    def broken(hw4, programs):
+        good = real(hw4, programs)
+        return lambda L, P: -np.asarray(good(L, P), dtype=np.int64)
+    monkeypatch.setattr(D, "x2_4bit", broken)
+    ir = Path(__file__).resolve().parent / "fixtures" / "ir_public" / "mlp_chain.json"   # public stand-in: in every copy
+    rc = D.main_deploy(["--workload", "deepgate", "--ir", str(ir), "--synthetic", "--out", str(tmp_path / "bundle")])
+    out = capsys.readouterr().out
+    assert rc == 1 and "ROOT CAUSE: output_sign_inverted" in out and "DEPLOYMENT FAILED" in out
+
+
+def test_an_error_hidden_by_requantisation_is_traced_to_its_first_layer(setup, tmp_path, monkeypatch):
+    """+7 on every X2 sum: early layers round it away (output still exact), a later one shows it. A3 is pointed at
+    the FIRST layer whose X2 sums are wrong, and the report says the error was hidden."""
+    monkeypatch.chdir(tmp_path)
+    net, x, gold, good = setup
+    mm = lambda L, P: np.asarray(good(L, P), dtype=np.int64) + 7
+    t, rows = N.run(net, x, mm, gold)
+    rep = dd.build_report(net, gold, t, rows, mm)
+    assert rep is not None
+    first_layer = next(s.name for s in net.steps if isinstance(s, N.Layer))
+    assert rep["facts"]["first_failing_step"] == first_layer
+    first_wrong_output = next(r["step"] for r in rows if not r["exact"])
+    assert ("hidden_earlier" in rep["facts"]) == (first_wrong_output != first_layer)
+
+
+# ====================================================================================================
+# test_run.py: x2c run: a deployed model on any input, the bytes made per input at run time, from the bundle's files alone.
+# ====================================================================================================
+MNIST = ["--workload", "mnist", "--ir", "tests/fixtures/ir_public/edge5x5.json", "--synthetic"]
+
+
+@pytest.fixture(scope="module")
+def bundle(tmp_path_factory):
+    d = tmp_path_factory.mktemp("bundle")
+    assert D.main_deploy([*MNIST, "--out", str(d)]) == 0
+    assert P.main_package([*MNIST, "--out", str(d / "chip_program")]) == 0
+    return d
+
+
+def test_the_test_input_reproduces_every_expected_tensor(bundle):
+    x = np.load(bundle / "expected.npz")["input"]
+    r = R.run(bundle, x)
+    assert R.check(bundle, x, r, True).startswith("expected.npz")
+    assert all(row["exact"] for row in r["rows"]) and r["totals"]["bytes"] > 0
+
+
+def test_a_new_input_matches_the_independent_replay(bundle):
+    test_x = np.load(bundle / "expected.npz")["input"]
+    x = np.random.default_rng(3).integers(test_x.min(), test_x.max() + 1, size=test_x.shape)
+    r = R.run(bundle, x)
+    assert "replay" in R.check(bundle, x, r, False)
+    assert all(row["exact"] for row in r["rows"])
+    y_test = R.run(bundle, test_x)["tensors"][r["output"]]
+    assert not np.array_equal(r["tensors"][r["output"]], y_test)                 # a different input, a different answer
+
+
+def test_a_wrong_engine_is_caught(bundle, monkeypatch):
+    real = R.PythonEngine.run
+    monkeypatch.setattr(R.PythonEngine, "run", lambda self, tag, ops: [v + (tag == "edge") for v in real(self, tag, ops)])
+    x = np.load(bundle / "expected.npz")["input"]
+    r = R.run(bundle, x)
+    R.check(bundle, x, r, True)
+    assert not all(row["exact"] for row in r["rows"])
+
+
+def test_the_weight_sums_are_measured_on_the_engine(bundle, monkeypatch):
+    seen = []
+    real = R.PythonEngine.run
+    monkeypatch.setattr(R.PythonEngine, "run", lambda self, tag, ops: (seen.append(tag), real(self, tag, ops))[1])
+    R.run(bundle, np.load(bundle / "expected.npz")["input"])
+    assert seen == ["edge", "edge__weight_sums"]
+
+
+def test_without_a_package_it_says_what_to_run(tmp_path, bundle):
+    import shutil
+    shutil.copy(bundle / "host_program.json", tmp_path / "host_program.json")
+    with pytest.raises(FileNotFoundError, match="x2c package"):
+        R.run(tmp_path, np.zeros((1, 28, 28)))
+
+
+def test_main_rejects_an_input_of_the_wrong_shape(bundle, tmp_path):
+    np.save(tmp_path / "x.npy", np.zeros((3, 3)))
+    with pytest.raises(SystemExit, match="shape"):
+        R.main_run([str(bundle), "--input", str(tmp_path / "x.npy")])
+    assert R.main_run([str(bundle), "--random", "1"]) == 0
+    assert (bundle / "run" / "run_report.json").is_file() and (bundle / "run" / "output.npy").is_file()
+
+
+# ====================================================================================================
+# test_bundle_repair.py: Self-repair of deployed bundles (agents/repair.py, x2c run --repair N): mechanical causes are fixed by
+# ====================================================================================================
+@pytest.fixture(scope="module")
+def made(tmp_path_factory):
+    d = tmp_path_factory.mktemp("b") / "m"
+    assert D.main_deploy([*MNIST, "--out", str(d)]) == 0
+    assert P.main_package([*MNIST, "--out", str(d / "chip_program")]) == 0
+    return d
+
+
+@pytest.fixture
+def bundle__bundle_repair(made, tmp_path):
+    d = tmp_path / "m"
+    shutil.copytree(made, d)
+    for f in ("report.json", "chip_program/manifest.json"):                     # the recorded --out points at the copy
+        j = json.loads((d / f).read_text())
+        for k in ("deploy_args", "package_args"):
+            if k in j:
+                j[k] = [str(d / "chip_program") if v == str(made / "chip_program") else str(d) if v == str(made) else v
+                        for v in j[k]]
+        (d / f).write_text(json.dumps(j))
+    return d
+
+
+def test_the_bundle_records_how_it_was_made(made):
+    deploy, package = B.recorded(made)
+    assert deploy[:2] == ["deploy", "--workload"] and "--synthetic" in deploy
+    assert package[0] == "package" and "--workload" in package
+    assert json.loads((made / "report.json").read_text())["bundle_format"] == D.BUNDLE_FORMAT
+
+
+def test_missing_cells_are_repaired_with_x2c_package(bundle__bundle_repair):
+    (bundle__bundle_repair / "chip_program" / "cells.npz").unlink()
+    assert B.diagnose(bundle__bundle_repair, FileNotFoundError("cells.npz"))["final_cause"] == "package_missing"
+    assert R.main_run([str(bundle__bundle_repair), "--random", "2"]) == 0
+    rep = json.loads((bundle__bundle_repair / "run" / "run_report.json").read_text())
+    assert rep["ok"] and rep["repair"]["status"] == "repaired" and rep["repair"]["attempts"][0]["cause"] == "package_missing"
+
+
+def test_a_missing_bundle_file_is_repaired_by_deploying_again(bundle__bundle_repair):
+    (bundle__bundle_repair / "host_program.json").unlink()
+    assert R.main_run([str(bundle__bundle_repair), "--random", "2"]) == 0
+    assert (bundle__bundle_repair / "host_program.json").is_file()
+
+
+def test_repair_off_changes_nothing(bundle__bundle_repair):
+    (bundle__bundle_repair / "host_program.json").unlink()
+    assert R.main_run([str(bundle__bundle_repair), "--random", "2", "--repair", "0"]) == 1
+    assert not (bundle__bundle_repair / "host_program.json").is_file()
+
+
+def test_wrong_numbers_are_never_repaired_automatically(bundle__bundle_repair, monkeypatch):
+    real = R.PythonEngine.run
+    monkeypatch.setattr(R.PythonEngine, "run", lambda self, tag, ops: [v + 1 for v in real(self, tag, ops)])
+    assert R.main_run([str(bundle__bundle_repair), "--random", "2"]) == 1
+    rep = json.loads((bundle__bundle_repair / "run" / "run_report.json").read_text())
+    d = B.diagnose(bundle__bundle_repair, None, rep)
+    assert d["final_cause"] == "numbers_wrong" and "x2c fix" in d["known_fix"] and "first step" in d["evidence"]
+
+
+def test_a_missing_tool_stops_with_the_command(bundle__bundle_repair):
+    d = B.diagnose(bundle__bundle_repair, RuntimeError("images need Pillow: run the command as  uv run --with pillow x2c ..."))
+    assert d["final_cause"] == "tool_missing" and "--with pillow" in d["known_fix"]
+    plan = B.plan_for(d["final_cause"], None, {"fix": d["known_fix"]})
+    assert not plan.auto
+
+
+def test_tflite_bundle_causes(tmp_path):
+    model = tmp_path / "m.tflite"
+    model.write_bytes(b"model v1")
+    man = {"kind": "tflite_int8", "deploy_args": ["deploy", "--tflite", str(model)],
+           "model": {"path": str(model), "sha256": "0" * 64}}
+    (tmp_path / "manifest.json").write_text(json.dumps(man))
+    d = B.diagnose(tmp_path, ValueError(f"{model} changed since the deploy (SHA-256 differs): deploy it again"))
+    assert d["final_cause"] == "model_file_changed" and "--tflite" in d["known_fix"]
+    model.unlink()
+    assert B.diagnose(tmp_path, FileNotFoundError("model"))["final_cause"] == "model_file_missing"
+
+
+def test_an_old_bundle_without_recorded_arguments_asks_for_a_new_deploy(bundle__bundle_repair):
+    rep = json.loads((bundle__bundle_repair / "report.json").read_text())
+    del rep["deploy_args"]
+    (bundle__bundle_repair / "report.json").write_text(json.dumps(rep))
+    shutil.rmtree(bundle__bundle_repair / "chip_program")
+    d = B.diagnose(bundle__bundle_repair, FileNotFoundError("cells.npz"))
+    assert d["final_cause"] == "bundle_format_old"
+    assert R.main_run([str(bundle__bundle_repair), "--random", "2"]) == 1                          # stops: nothing is guessed
+
+
+def test_package_arguments_are_derived_from_the_deploy_when_not_recorded(bundle__bundle_repair):
+    m = json.loads((bundle__bundle_repair / "chip_program" / "manifest.json").read_text())
+    del m["package_args"]
+    (bundle__bundle_repair / "chip_program" / "manifest.json").write_text(json.dumps(m))
+    _, package = B.recorded(bundle__bundle_repair)
+    assert package == ["package", "--workload", "mnist", "--ir", "tests/fixtures/ir_public/edge5x5.json", "--synthetic"]
+
+
+def test_a_complete_bundle_without_error_or_report_is_unknown(bundle__bundle_repair):
+    d = B.diagnose(bundle__bundle_repair)
+    assert d["final_cause"] == "unknown" and d["evidence"] == "no error, no report"
+    assert B.diagnose(bundle__bundle_repair, None, {"ok": True})["final_cause"] == "unknown"
+
+
+def test_either_wording_of_a_changed_model_file_is_recognised(tmp_path):
+    model = tmp_path / "m.tflite"
+    model.write_bytes(b"v2")
+    (tmp_path / "manifest.json").write_text(json.dumps({"kind": "tflite_int8", "deploy_args": ["deploy", "--tflite", "m"],
+                                                        "model": {"path": str(model)}}))
+    for msg in ("SHA-256 differs", "changed since the deploy"):
+        assert B.diagnose(tmp_path, ValueError(msg))["final_cause"] == "model_file_changed", msg
+    for f in ("cells.npz", "expected.npz"):                                      # a complete bundle: then the numbers
+        (tmp_path / f).write_bytes(b"")
+    d = B.diagnose(tmp_path, None, {"ok": False, "steps": []})
+    assert d["final_cause"] == "numbers_wrong" and "eval yolo-int8" in d["known_fix"]
+
+
+def test_the_fix_names_the_workload(bundle__bundle_repair):
+    d = B.diagnose(bundle__bundle_repair, None, {"ok": False, "steps": [{"step": "edge", "exact": False}]})
+    assert "x2c fix --workload mnist" in d["known_fix"] and d["evidence"] == "first step not exact: edge"
+
+
+def test_the_repair_status_and_messages(bundle__bundle_repair, capsys):
+    rc, rec = B.repair_run(bundle__bundle_repair, lambda: (0, {"ok": True}), 2, say=print)
+    assert rc == 0 and rec["status"] == "not_needed"
+    rc, rec = B.repair_run(bundle__bundle_repair, lambda: (_ for _ in ()).throw(OSError("disk gone")), 0, say=print)
+    assert rc == 1 and rec["status"] == "off" and "failed: OSError: disk gone" in capsys.readouterr().out
+    (bundle__bundle_repair / "chip_program" / "cells.npz").unlink()
+    B.act(B.plan_for("package_missing"), bundle__bundle_repair, None)
+    line = capsys.readouterr().out
+    assert "x2c package --workload mnist" in line and "->  CHIP PROGRAM VERIFIED" in line
+
+
+def test_a_single_repair_is_enough_when_allowed_one(bundle__bundle_repair):
+    (bundle__bundle_repair / "chip_program" / "cells.npz").unlink()
+    assert R.main_run([str(bundle__bundle_repair), "--random", "2", "--repair", "1"]) == 0
+    assert json.loads((bundle__bundle_repair / "run" / "run_report.json").read_text())["repair"]["status"] == "repaired"
+
+
+# ====================================================================================================
+# test_fix_agent.py: G24: the fix agent. Runs on a throw-away clone of this repository (never on the real one), with the DeepGate
+# ====================================================================================================
+ROOT = Path(__file__).resolve().parents[1]
+IR = ROOT / "tests" / "fixtures" / "ir_public" / "mlp_chain.json"      # DeepGate's public stand-in: in every copy
+EXTRA = ("--ir", str(IR), "--synthetic")
+FAST = ("tests/test_x2.py::recombine",)
+
+
+@pytest.fixture
+def clone(tmp_path):
+    if shutil.which("git") is None or not (ROOT / ".git").exists():
+        pytest.skip("needs git and a git checkout")
+    dst = tmp_path / "repo"
+    # --no-hardlinks: the project may sit on another drive than /tmp (WSL: /mnt/e), where git cannot hard-link
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(dst)], check=True)
+    # the code ON DISK, committed or not: a fresh public copy is tested before its files are committed
+    files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                           capture_output=True, text=True, check=True).stdout.split("\0")
+    for rel in filter(None, files):
+        if (ROOT / rel).is_file():
+            (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / rel, dst / rel)
+    for rel in subprocess.run(["git", "ls-files", "-z"], cwd=dst, capture_output=True, text=True, check=True).stdout.split("\0"):
+        if rel and not (ROOT / rel).is_file():                          # deleted on disk: deleted here too
+            (dst / rel).unlink(missing_ok=True)
+    for k, v in (("user.email", "test@example.com"), ("user.name", "test")):
+        subprocess.run(["git", "config", k, v], cwd=dst, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=dst, check=True)
+    subprocess.run(["git", "commit", "-qm", "the code on disk", "--allow-empty"], cwd=dst, check=True)   # the agent's HEAD
+    bare = tmp_path / "remote.git"                      # a bare copy of the clone stands in for GitHub
+    subprocess.run(["git", "clone", "-q", "--bare", str(dst), str(bare)], check=True)
+    subprocess.run(["git", "remote", "set-url", "origin", str(bare)], cwd=dst, check=True)
+    return dst
+
+
+class Scripted:
+    """A test double for the model: plays fixed tool calls, then answers."""
+    def __init__(self, calls):
+        self.calls = list(calls)
+
+    def start(self, goal, tool_schemas, system_prompt=None):
+        return self._next()
+
+    def send_tool_results(self, results, force_final=False):
+        self.results = getattr(self, "results", []) + results
+        return self._next()
+
+    def _next(self):
+        if self.calls:
+            return Action("tool_calls", calls=[self.calls.pop(0)])
+        return Action("final", text=json.dumps({"summary": "scripted", "files_changed": []}))
+
+
+def test_the_demo_bug_is_found_fixed_and_checked_by_code(clone):
+    rec = fa.fix("deepgate", fa.MockFixLLM(), root=clone, demo_bug="sign", deploy_extra=EXTRA, tests=FAST, say=lambda m: None)
+    assert rec["deploy_before"]["a3"]["final_cause"] == "output_sign_inverted"
+    assert rec["final_check"]["ok"] and rec["final_check"]["changed"] == ["src/x2c/compiler/x2.py"]
+    assert rec["status"] == "fixed_demo" and rec["diff_vs_main"] == ""          # bug + fix = the original code
+    assert rec["workspace_removed"] and not Path(rec["workspace"]).exists()
+    assert "fix/" not in subprocess.run(["git", "branch"], cwd=clone, capture_output=True, text=True).stdout
+
+
+def test_a_real_fix_is_committed_and_pushed_to_its_own_branch(clone):
+    """No demo commit this time: the bug is committed on main of the clone, as a real one would be. The sign bug: on
+    the public DeepGate stand-in the offset bug is rounded away inside every layer and only the replay sees it, where
+    A3 does not run (docs/agents.md, known limits)."""
+    f, good, bad = fa.DEMO_BUGS["sign"]
+    p = clone / f
+    p.write_text(p.read_text().replace(good, bad))
+    subprocess.run(["git", "commit", "-qam", "a real bug"], cwd=clone, check=True)
+    rec = fa.fix("deepgate", fa.MockFixLLM(), root=clone, deploy_extra=EXTRA, tests=FAST, say=lambda m: None)
+    assert rec["status"] == "fixed_pushed", rec.get("final_check")
+    branches = subprocess.run(["git", "ls-remote", "--heads", "origin"], cwd=clone, capture_output=True, text=True).stdout
+    assert rec["branch"] in branches                                            # pushed to the remote
+    main = subprocess.run(["git", "show", "HEAD:" + f], cwd=clone, capture_output=True, text=True).stdout
+    assert bad in main                                                          # main itself is untouched
+    log = subprocess.run(["git", "log", "-1", "--format=%B", rec["branch"]], cwd=clone, capture_output=True, text=True).stdout
+    assert log.startswith("fix(output_sign_inverted)") and "review before merging" in log
+
+
+def test_the_agent_cannot_change_tests_golden_or_checkers(clone):
+    llm = Scripted([("edit_file", {"path": "tests/test_x2_pack.py", "old": "import", "new": "import"}),
+                    ("edit_file", {"path": "src/x2c/compiler/int8_net.py", "old": "def golden", "new": "def golden"}),
+                    ("read_file", {"path": "../outside.txt"}),
+                    ("read_file", {"path": "BMsemi_Model/catalog.json"}),
+                    ("run_check", {})])
+    rec = fa.fix("deepgate", llm, root=clone, demo_bug="sign", deploy_extra=EXTRA, tests=FAST, say=lambda m: None)
+    errs = [r[1].get("error", "") for r in llm.results]
+    assert "you may edit only" in errs[0] and "you may edit only" in errs[1]
+    assert "'..'" in errs[2] and "you may read only" in errs[3]
+    assert rec["status"] == "not_fixed" and rec["final_check"]["why"] == "nothing was changed"
+
+
+def test_a_change_outside_the_allowed_files_is_rejected(clone):
+    wt = fa.make_workspace(clone, "fix/guard-test")
+    try:
+        (wt / "tests" / "test_x2_pack.py").write_text("# weakened\n")
+        v = fa.verify(wt, "deepgate", EXTRA, FAST)
+        assert not v["ok"] and v["guard"]["outside_allowed"] == ["tests/test_x2_pack.py"]
+    finally:
+        fa.remove_workspace(clone, wt, "fix/guard-test", keep_branch=False)
+
+
+def test_an_exact_deploy_needs_no_fix(clone):
+    rec = fa.fix("deepgate", fa.MockFixLLM(), root=clone, deploy_extra=EXTRA, tests=FAST, say=lambda m: None)
+    assert rec["status"] == "nothing_to_fix" and rec["workspace_removed"]
+
+
+# ====================================================================================================
+# test_pipeline.py: x2c pipeline: the stage order, one summary report, partial runs labelled as partial, failures counted.
+# ====================================================================================================
+def test_stage_order_is_the_pipeline_order():
+    assert [k for k, *_ in P__pipeline.STAGES] == ["environment", "operators", "formal", "engine", "x2-model", "engine-sim",
+                                          "deploy", "replay", "package", "run", "status", "tests"]
+
+
+def _fake(monkeypatch, tmp_path, results):
+    monkeypatch.setattr(P__pipeline, "OUT", tmp_path)
+    monkeypatch.setattr(P__pipeline, "ROOT", tmp_path.parent)
+    monkeypatch.setattr(P__pipeline.platform, "system", lambda: "Linux")
+    stages = [(k, t, w, (lambda ok: (lambda ctx: (ok, {"k": 1}, "fine" if ok else "broken")))(results.get(k, True)))
+              for k, t, w, _ in P__pipeline.STAGES]
+    monkeypatch.setattr(P__pipeline, "STAGES", stages)
+
+
+def test_all_pass_gives_one_report(monkeypatch, tmp_path):
+    _fake(monkeypatch, tmp_path, {})
+    assert P__pipeline.main([]) == 0
+    ev = json.loads((tmp_path / "report.json").read_text())
+    assert ev["verdict"] == "PASS" and ev["stages_passed"] == "11/11" and ev["not_proven"]
+    md = (tmp_path / "REPORT.md").read_text()
+    assert md.startswith("# Pipeline report: PASS (11/11 stages)") and "What this does NOT prove" in md
+
+
+def test_a_failing_stage_fails_the_pipeline_but_the_rest_still_runs(monkeypatch, tmp_path):
+    _fake(monkeypatch, tmp_path, {"formal": False})
+    assert P__pipeline.main([]) == 1
+    ev = json.loads((tmp_path / "report.json").read_text())
+    assert ev["verdict"] == "FAIL" and ev["stages_passed"] == "10/11"
+    assert [s["status"] for s in ev["stages"]][:11] == ["ran"] * 11
+
+
+def test_partial_runs_are_labelled(monkeypatch, tmp_path):
+    _fake(monkeypatch, tmp_path, {})
+    assert P__pipeline.main(["--only", "deploy,replay"]) == 0
+    assert json.loads((tmp_path / "report.json").read_text())["verdict"].startswith("PARTIAL")
+    with pytest.raises(SystemExit):
+        P__pipeline.main(["--only", "nonsense"])
+
+
+def test_windows_is_sent_to_ubuntu(monkeypatch, capsys):
+    monkeypatch.setattr(P__pipeline.platform, "system", lambda: "Windows")
+    assert P__pipeline.main([]) == 2 and "Ubuntu terminal" in capsys.readouterr().out
+
+
+def test_a_failed_environment_stops_the_run(monkeypatch, tmp_path):
+    _fake(monkeypatch, tmp_path, {"environment": False})
+    assert P__pipeline.main([]) == 1
+    ev = json.loads((tmp_path / "report.json").read_text())
+    assert ev["verdict"] == "FAIL" and ev["stages"][0]["status"] == "ran"
+    assert all(s["status"].startswith("not run") for s in ev["stages"][1:11])
+
+
+def test_public_deploy_uses_only_public_graphs():
+    for wl, args in P__pipeline.PUBLIC_DEPLOY.items():
+        assert args[1].startswith("tests/fixtures/ir_public/") and (P__pipeline.ROOT / args[1]).is_file()
+
+
+def test_the_package_stage_reads_each_manifest(monkeypatch, tmp_path):
+    """st_package runs x2c package per workload and passes only if every manifest says ok."""
+    calls = []
+    monkeypatch.setattr(P__pipeline, "_run", lambda name, cmd, log: (calls.append(cmd), log.write_text("ok\n"), (0, 0.1))[-1])
+    man = {"ok": True, "engine": {"bitstream": None},
+           "layers": [{"counts": {"bytes": 8}, "python": {"reads_match_model": True, "rebuild_equals_numpy": True},
+                       "rtl": {"reads_match": True}}]}
+    monkeypatch.setattr(P__pipeline, "_json", lambda p: dict(man))
+    ok, facts, summary = P__pipeline.st_package({"log": tmp_path / "09_package.log"})
+    assert ok and len(calls) == 3 and all("package" in c for c in calls)
+    assert facts["mnist"]["rtl_exact"] == "1/1" and "VERIFIED" in summary
+    man["ok"] = False
+    assert P__pipeline.st_package({"log": tmp_path / "09_package.log"})[0] is False
+
+
+def test_the_run_stage_uses_a_new_input(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(P__pipeline, "_run", lambda name, cmd, log: (calls.append(cmd), log.write_text("ok\n"), (0, 0.1))[-1])
+    monkeypatch.setattr(P__pipeline, "_json", lambda p: {"ok": True, "engine": "python", "steps": [{"exact": True}], "totals": {"bytes": 4}})
+    ok, facts, summary = P__pipeline.st_run({"log": tmp_path / "10_run.log"})
+    assert ok and len(calls) == 3 and all("--random" in c for c in calls) and "new random input" in summary
+    assert [c[c.index("--engine") + 1] for c in calls] == [P__pipeline.RUN_ENGINE[wl] for wl in P__pipeline.WORKLOADS]
+
+
+def _fake_model_run(monkeypatch, tmp_path, run_ok=True):
+    calls = []
+    monkeypatch.setattr(P__pipeline, "ROOT", tmp_path)
+    monkeypatch.setattr(P__pipeline, "OUT", tmp_path / "pipeline")
+    monkeypatch.setattr(P__pipeline, "_run", lambda name, cmd, log: (calls.append(cmd), log.write_text("ok\n"), (0, 0.1))[-1])
+    reports = {"deploy/mnist/report.json": {"ok": True, "x2_layers": 1, "checks": {}},
+               "deploy/mnist/chip_program/manifest.json": {"ok": True},
+               "deploy/mnist/run/run_report.json": {"ok": run_ok, "input": "random", "steps": [{"exact": run_ok}]}}
+    monkeypatch.setattr(P__pipeline, "_json", lambda p: reports.get(p))
+    return calls
+
+
+def test_model_mode_runs_deploy_package_and_run_and_writes_its_own_report(monkeypatch, tmp_path):
+    calls = _fake_model_run(monkeypatch, tmp_path)
+    stages_before = P__pipeline.STAGES
+    assert P__pipeline.main(["--model", "mnist"]) == 0
+    assert [c[3] for c in calls] == ["deploy", "package", "run"] and "--random" in calls[2]
+    ev = json.loads((tmp_path / "pipeline" / "mnist" / "report.json").read_text())
+    assert ev["verdict"] == "PASS" and ev["stages_passed"] == "3/3"
+    assert P__pipeline.STAGES is stages_before and P__pipeline.OUT == tmp_path / "pipeline"          # the full pipeline is left as it was
+
+
+def test_model_mode_stops_at_the_first_failing_stage(monkeypatch, tmp_path):
+    _fake_model_run(monkeypatch, tmp_path, run_ok=False)
+    assert P__pipeline.main(["--model", "mnist"]) == 1
+    ev = json.loads((tmp_path / "pipeline" / "mnist" / "report.json").read_text())
+    assert ev["verdict"] == "FAIL" and ev["stages"][-1]["key"] == "model-run" and not ev["stages"][-1]["ok"]
+
+
+def test_model_mode_rejects_an_unknown_model(monkeypatch, tmp_path):
+    _fake_model_run(monkeypatch, tmp_path)
+    assert P__pipeline.main(["--model", "no_such_model"]) == 1
+    ev = json.loads((tmp_path / "pipeline" / "no_such_model" / "report.json").read_text())
+    assert "not found" in ev["stages"][0]["summary"] and ev["stages"][1]["status"].startswith("not run")
+
+
+def test_model_mode_passes_the_picture_to_the_run(monkeypatch, tmp_path):
+    pytest.importorskip("PIL")
+    calls = _fake_model_run(monkeypatch, tmp_path)
+    P__pipeline.main(["--model", "mnist", "--image", "photo.png"])
+    assert calls[-1][-2:] == ["--image", "photo.png"]
+
+
+# ====================================================================================================
+# test_media.py: Real files in and out (src/x2c/media.py): letterboxing and mapping boxes back, the INT8 YOLO input, decoding the
+# ====================================================================================================
+try:
+    import PIL as PIL
+except ImportError:
+    PIL = None
+_mark_media_0 = pytest.mark.skipif(PIL is None, reason='PIL is not installed')
+
+
+@_mark_media_0
+def test_letterbox_keeps_the_aspect_ratio_and_boxes_map_back():
+    img = np.zeros((600, 800, 3), dtype=np.uint8)
+    img[150:450, 200:600] = 255                                                  # a white box in the original
+    boxed, (r, px, py) = media.letterbox(img, 640)
+    assert boxed.shape == (640, 640, 3) and r == 0.8 and (px, py) == (0, 80)
+    assert boxed[0, 0, 0] == 114 and boxed[320, 320, 0] == 255                   # grey padding, the box inside
+    ys, xs = np.nonzero(boxed[:, :, 0] == 255)
+    frame_box = np.array([xs.min(), ys.min(), xs.max() + 1, ys.max() + 1]) / 640.0
+    # an output row that says "that box, score 0.9, class 5" decodes back to the original pixels
+    scale, zp = 0.04, -128                                                       # class 5 must fit in INT8 too
+    q = np.round(np.r_[frame_box, 0.88, 5] / scale + zp).astype(np.int8)
+    dets = media.yolo_detections(q[None, None], scale, zp, (r, px, py))
+    assert dets[0]["name"] == "bus" and dets[0]["score"] == 0.88
+    assert np.allclose(dets[0]["box"], [200, 150, 600, 450], atol=0.04 * 640 / r)   # within one output step
+
+
+@_mark_media_0
+def test_low_scores_are_dropped_and_the_order_is_by_score():
+    rows = np.array([[0, 0, .5, .5, .3, 0], [0, 0, .5, .5, .9, 2], [0, 0, .5, .5, .1, 1]])
+    q = np.round(rows / 0.01 - 128).astype(np.int8)[None]
+    dets = media.yolo_detections(q, 0.01, -128, (1.0, 0, 0))
+    assert [d["name"] for d in dets] == ["car", "person"]
+
+
+@_mark_media_0
+def test_yolo_input_is_pixel_minus_128():
+    img = np.array([[[0, 128, 255]]], dtype=np.uint8)
+    assert media.yolo_input(img).tolist() == [[[[-128, 0, 127]]]]
+
+
+@_mark_media_0
+def test_mnist_input_is_binary_28x28():
+    img = np.zeros((56, 56, 3), dtype=np.uint8)
+    img[10:40, 10:40] = 255
+    x = media.mnist_input(img)
+    assert x.shape == (1, 28, 28) and set(np.unique(x)) <= {0, 1} and x.sum() > 100
+
+
+@_mark_media_0
+def test_pictures_are_written(tmp_path):
+    media.save_gray(np.arange(28 * 28).reshape(28, 28), tmp_path / "m.png")
+    im = PIL.Image.open(tmp_path / "m.png")
+    assert im.size == (280, 280)                                                 # small maps enlarged
+    img = np.zeros((100, 120, 3), dtype=np.uint8)
+    media.draw_detections(img, [{"name": "bus", "score": 0.9, "box": [10, 20, 60, 80]}], tmp_path / "r.png")
+    assert PIL.Image.open(tmp_path / "r.png").size == (120, 100)
+    media.save_json([{"a": 1}], tmp_path / "d.json")
+    assert json.loads((tmp_path / "d.json").read_text()) == [{"a": 1}]
+
+
+@_mark_media_0
+def test_bmsemi_channel_text_files_load_as_one_image(tmp_path):
+    for c, v in zip("RGB", (10, 20, 30)):
+        (tmp_path / f"bus_{c}_channel_4x4.txt").write_text("\n".join(" ".join([str(v)] * 4) for _ in range(4)))
+    img = media.load_image(tmp_path / "bus_G_channel_4x4.txt")
+    assert img.shape == (4, 4, 3) and img[0, 0].tolist() == [10, 20, 30]
+
+
+# ---------------------------------------------------------------- exact values (mutation testing found these gaps)
+@_mark_media_0
+def test_an_image_whose_name_looks_like_a_channel_file_but_is_a_png(tmp_path):
+    p = tmp_path / "bus_R_channel.png"
+    PIL.Image.fromarray(np.full((4, 5, 3), 9, np.uint8)).save(p)
+    assert media.load_image(p).shape == (4, 5, 3)
+
+
+@_mark_media_0
+@pytest.mark.parametrize("h,w,r,px,py,nw,nh", [(200, 300, 640 / 300, 0, 106, 640, 427),
+                                               (300, 100, 640 / 300, 213, 0, 213, 640),
+                                               (640, 640, 1.0, 0, 0, 640, 640)])
+def test_letterbox_scale_and_padding_exactly(h, w, r, px, py, nw, nh):
+    img = np.full((h, w, 3), 200, np.uint8)
+    out, (r2, px2, py2) = media.letterbox(img, 640)
+    assert (r2, px2, py2) == (r, px, py)
+    inside = out[:, :, 0] == 200
+    ys, xs = np.nonzero(inside)
+    assert (xs.min(), ys.min(), xs.max() + 1 - xs.min(), ys.max() + 1 - ys.min()) == (px, py, nw, nh)
+    assert inside.sum() == nw * nh and (out[~inside] == 114).all()
+
+
+@_mark_media_0
+def test_mnist_threshold_is_inclusive():
+    assert media.mnist_input(np.full((28, 28), 128, np.uint8)).sum() == 28 * 28
+    assert media.mnist_input(np.full((28, 28), 127, np.uint8)).sum() == 0
+    assert media.mnist_input(np.full((28, 28), 200, np.uint8), threshold=201).sum() == 0
+
+
+@_mark_media_0
+def test_detection_decoding_exact_numbers():
+    zp, scale = -100, 0.01
+    rows = np.array([[10, 20, 30, 40, 25, 1], [0, 0, 100, 100, 24, 7], [50, 60, 70, 80, 90, 2]]) / 100
+    rows[:, 5] *= 100                                                 # the class column is a plain number
+    q = (np.round(rows / scale) + zp).astype(np.int8)[None]
+    dets = media.yolo_detections(q, scale, zp, (0.5, 10, 20), frame=100, conf=0.25)
+    assert [d["score"] for d in dets] == [0.9, 0.25]                    # a score of exactly conf is kept
+    assert dets[0] == {"class": 2, "name": "car", "score": 0.9, "box": [80.0, 80.0, 120.0, 120.0]}
+    assert dets[1] == {"class": 1, "name": "bicycle", "score": 0.25, "box": [0.0, 0.0, 40.0, 40.0]}
+    past = media.yolo_detections(np.array([[[0, 0, 0, 0, 1, 80]]], np.int8), 1.0, 0, (1.0, 0, 0), conf=0.5)
+    assert past[0]["name"] == "80"                                    # past the last COCO class: the number
+    one = media.yolo_detections(np.array([[[0, 0, 0, 0, 1, 79]]], np.int8), 1.0, 0, (1.0, 0, 0), conf=0.5)
+    assert one[0]["name"] == "toothbrush" and one[0]["score"] == 1.0  # the last COCO class
+    neg = media.yolo_detections(np.array([[[0, 0, 0, 0, 1, -1]]], np.int8), 1.0, 0, (1.0, 0, 0), conf=0.5)
+    assert neg[0]["name"] == "-1"
+
+
+@_mark_media_0
+def test_box_outline_width_and_colour(tmp_path):
+    img = np.zeros((300, 900, 3), np.uint8)
+    p = media.draw_detections(img, [{"name": "car", "score": 0.5, "box": [100, 100, 400, 250]}], tmp_path / "r.png")
+    a = np.asarray(PIL.Image.open(p).convert("RGB"))
+    orange, black = [255, 64, 0], [0, 0, 0]
+    w = 900 // 300                                                    # 3 pixels wide on a 900-wide picture
+    for x in range(100, 100 + w):
+        assert a[180, x].tolist() == orange
+    assert a[180, 100 + w].tolist() == black and a[180, 99].tolist() == black
+    for y in range(250 - w + 1, 251):
+        assert a[y, 250].tolist() == orange
+    assert a[251, 250].tolist() == black and a[250 - w, 250].tolist() == black
+    assert a[200, 250].tolist() == black                              # not filled
+    tw = 6 * len("car 0.50") + 6                                      # the label: 14 high above the box, tw wide
+    assert a[86, 100].tolist() == orange and a[99, 100 + tw].tolist() == orange
+    assert a[86, 101 + tw].tolist() == black and a[85, 100].tolist() == black
+    light = np.nonzero((a[80:100, :, 1] > 100) & (a[80:100, :, 2] > 100))   # the near-white text
+    assert light[1].min() == 103 and light[0].min() + 80 >= 87 and light[1].max() < 100 + tw
+    small = media.draw_detections(np.zeros((50, 60, 3), np.uint8), [], tmp_path / "s.png")
+    assert np.asarray(PIL.Image.open(small)).sum() == 0
+
+
+@_mark_media_0
+def test_save_gray_scaling_and_enlarging(tmp_path):
+    a = np.asarray(PIL.Image.open(media.save_gray(np.array([[-5, 0, 5.0]]), tmp_path / "a.png", min_size=3)))
+    assert a.tolist() == [[0, 127, 255]]
+    c = np.asarray(PIL.Image.open(media.save_gray(np.full((2, 2), 7.0), tmp_path / "c.png", min_size=2)))
+    assert c.tolist() == [[0, 0], [0, 0]]
+    big = PIL.Image.open(media.save_gray(np.eye(10, 20), tmp_path / "b.png", min_size=280))
+    assert big.size == (280, 140)                                     # 20 wide -> k = 14
+    e = np.asarray(big)
+    assert e[0, :14].tolist() == [255] * 14 and e[0, 14] == 0 and e[13, 0] == 255 and e[14, 0] == 0
+    assert PIL.Image.open(media.save_gray(np.eye(10, 20), tmp_path / "d.png", min_size=20)).size == (20, 10)
+    assert PIL.Image.open(media.save_gray(np.eye(10, 20), tmp_path / "e.png", min_size=21)).size == (40, 20)
+
+
+@_mark_media_0
+def test_save_json_layout(tmp_path):
+    p = media.save_json({"a": [1, 2]}, tmp_path / "o.json")
+    assert p.read_text(encoding="utf-8") == '{\n "a": [\n  1,\n  2\n ]\n}'
+
+
+@_mark_media_0
+def test_scores_keep_3_digits_and_boxes_1():
+    q = np.array([[[10, 20, 31, 47, 100, 2]]], np.int8)
+    d = media.yolo_detections(q, 0.001234, 0, (0.3, 0, 0), frame=100, conf=0.1)[0]
+    assert d["score"] == 0.123                                       # 0.1234 -> 3 digits
+    assert d["box"] == [4.1, 8.2, 12.8, 19.3]                          # 1.234 / 0.3 = 4.113 -> 4.1, ...
+
+
+@_mark_media_0
+@pytest.mark.parametrize("width,w", [(400, 2), (897, 2), (900, 3), (1500, 5)])
+def test_outline_width_follows_the_picture_width(tmp_path, width, w):
+    img = np.zeros((200, width, 3), np.uint8)
+    p = media.draw_detections(img, [{"name": "car", "score": 0.5, "box": [100, 100, 300, 190]}], tmp_path / "w.png")
+    a = np.asarray(PIL.Image.open(p).convert("RGB"))
+    row = (a[150, 90:130] == [255, 64, 0]).all(axis=1)
+    assert row.sum() == w and row[10:10 + w].all()
+
+
+@_mark_media_0
+def test_a_flat_map_is_saved_black_without_dividing_by_zero(tmp_path):
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        p = media.save_gray(np.full((3, 3), -4.0), tmp_path / "f.png", min_size=3)
+    assert np.asarray(PIL.Image.open(p)).tolist() == [[0] * 3] * 3
+
+
+@_mark_media_0
+def test_a_box_at_the_top_keeps_its_label_inside_the_picture(tmp_path):
+    img = np.zeros((100, 300, 3), np.uint8)
+    p = media.draw_detections(img, [{"name": "dog", "score": 0.7, "box": [20, 5, 250, 90]}], tmp_path / "t.png")
+    a = np.asarray(PIL.Image.open(p).convert("RGB"))
+    tw = 6 * len("dog 0.70") + 6
+    col = (a[:, 20 + tw - 1] == [255, 64, 0]).all(axis=1)             # inside the label, inside the box's width
+    assert col[0:15].all() and not col[15]                            # the label: rows 0..14 (pushed down to fit)
+
+
+# ---------------------------------------------------------------- audio out
+def _read_wav(p):
+    import wave
+    with wave.open(str(p), "rb") as w:
+        frames = np.frombuffer(w.readframes(w.getnframes()), "<i2")
+        return w.getframerate(), w.getnchannels(), w.getsampwidth(), frames.reshape(-1, w.getnchannels())
+
+
+@_mark_media_0
+def test_wav_from_an_int8_output_uses_its_scale_and_zero_point(tmp_path):
+    q = np.array([[-128, -3, 5, 13, 127]], np.int8)                       # (1, N): mono
+    p = media.save_wav(q, tmp_path / "a.wav", rate=22050, scale=0.125, zero_point=5)
+    rate, ch, width, f = _read_wav(p)
+    assert (rate, ch, width) == (22050, 1, 2)
+    want = np.round(np.clip((q[0].astype(float) - 5) * 0.125, -1, 1) * 32767)
+    assert f[:, 0].tolist() == want.tolist() == [-32767, -32767, 0, 32767, 32767]
+
+
+@_mark_media_0
+def test_wav_from_floats_ints_and_channels(tmp_path):
+    _, _, _, f = _read_wav(media.save_wav(np.array([0.5, -0.25, 2.0, -3.0]), tmp_path / "f.wav"))
+    assert f[:, 0].tolist() == [16384, -8192, 32767, -32767]              # clipped to -1..1
+    _, _, _, f = _read_wav(media.save_wav(np.array([100, -400, 200]), tmp_path / "i.wav"))
+    assert f[:, 0].tolist() == [8192, -32767, 16384]                       # divided by the peak, 400
+    _, _, _, f = _read_wav(media.save_wav(np.zeros(4, np.int32), tmp_path / "z.wav"))
+    assert f[:, 0].tolist() == [0, 0, 0, 0]
+    rate, ch, _, f = _read_wav(media.save_wav(np.array([[[0.0, 1.0], [0.5, -0.5]]]), tmp_path / "s.wav", rate=8000))
+    assert (rate, ch, f.tolist()) == (8000, 2, [[0, 32767], [16384, -16384]])
+
+
+@_mark_media_0
+@pytest.mark.parametrize("shape", [(2, 3, 4), (1, 10, 9), (0,), (4, 0)])
+def test_wav_refuses_outputs_that_are_not_audio(tmp_path, shape):
+    with pytest.raises(ValueError, match="not audio-shaped"):
+        media.save_wav(np.zeros(shape), tmp_path / "x.wav")
+    assert not (tmp_path / "x.wav").exists()
+
+
+@_mark_media_0
+def test_run_writes_a_wav_or_says_why_not(tmp_path):
+    import x2c.commands.deploy as R
+    p = R.wav_output(np.array([[1, -2, 3]], np.int8), tmp_path, 16000, {"scale": [0.25], "zero_point": [0]})
+    assert _read_wav(p)[3][:, 0].tolist() == [8192, -16384, 24575]
+    with pytest.raises(SystemExit, match="--wav: the output is not audio-shaped"):
+        R.wav_output(np.zeros((1, 28, 28)), tmp_path, 16000)
+
+
+@_mark_media_0
+def test_wav_lengths_and_channel_limits(tmp_path):
+    clip = np.sin(np.arange(1000) / 7.0)                                  # a real clip: 1000 samples, mono
+    rate, ch, _, f = _read_wav(media.save_wav(clip[None], tmp_path / "c.wav"))
+    assert (ch, len(f)) == (1, 1000) and f[:, 0].tolist() == np.round(clip * 32767).astype(int).tolist()
+    _, ch, _, f = _read_wav(media.save_wav(np.array([0.5]), tmp_path / "one.wav"))
+    assert (ch, f.tolist()) == (1, [[16384]])                              # a single sample is still a WAV
+    _, ch, _, f = _read_wav(media.save_wav(np.zeros((300, 8)), tmp_path / "eight.wav"))
+    assert (ch, len(f)) == (8, 300)                                        # 8 channels: the most allowed

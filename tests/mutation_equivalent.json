@@ -87,7 +87,6 @@
    "int_minus_1@27 | s, z = _q(g, op.inputs[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
    "int_minus_1@29 | return np.maximum(v, 0) if o[\"half_pixel_centers\"] else v": "with half-pixel centers (i + 0.5) x scale is never negative, so the index is already >= 0 (TFLite keeps the guard too)",
    "int_minus_1@29 | si, zi = _q(g, op.inputs[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
-   "int_minus_1@30 | L = T.conv_layer(g, op, x[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
    "int_minus_1@30 | dt = g.tensors[op.outputs[0]].dtype": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
    "int_minus_1@31 | return [_out(g, op.outputs[0], lut[x.astype(np.int64) + 128])]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
    "int_minus_1@31 | return [_out(g, op.outputs[0], np.clip(_round(softmax_rescaled(g, op, x)) + zo, -128, 127))]": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]",
@@ -110,7 +109,8 @@
    "int_plus_1@71 | pw = max((Wo - 1) * sw + fw - W, 0) if o[\"padding\"] == \"SAME\" else 0": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
    "int_plus_1@78 | table = np.exp(np.float32(-np.float32(si) * np.float32(beta)) * np.arange(256, dtype=np.float32))": "a 257th table entry: max - x is at most 255, so it is never indexed",
    "int_plus_1@85 | return [_out(g, op.outputs[0], np.clip(_round(softmax_rescaled(g, op, x)) + zo, -128, 127))]": "a probability is never negative, so the output is at least the zero point (>= -128): the lower clip never acts",
-   "int_plus_1@91 | xp = np.pad(x.astype(np.int64), ((0, 0), (ph // 2, ph - ph // 2), (pw // 2, pw - pw // 2), (0, 0)),": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it"
+   "int_plus_1@91 | xp = np.pad(x.astype(np.int64), ((0, 0), (ph // 2, ph - ph // 2), (pw // 2, pw - pw // 2), (0, 0)),": "the change only adds padding after the last row/column or makes the never-winning pad value bigger or smaller; no window that is kept reaches it",
+   "int_minus_1@28 | L = conv_layer(g, op, x[0])": "a one-element list here (one output, one input, per-tensor quantization, a batch of one): [-1] is [0]"
   }
  },
  "tflite_int8": {

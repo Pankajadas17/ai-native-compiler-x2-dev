@@ -1,14 +1,21 @@
-"""x2c CLI: every command maps to a module that exists, arguments pass through, Linux-only commands refuse elsewhere."""
+"""Tests: cli (2 former files: test_cli.py, test_cli_help.py)."""
+import importlib
 import importlib.util
-
 import pytest
-
 from x2c import cli
 
 
+# ====================================================================================================
+# test_cli.py: x2c CLI: every command maps to a module that exists, arguments pass through, Linux-only commands refuse elsewhere.
+# ====================================================================================================
 def test_every_command_points_at_an_existing_module():
-    missing = [f"{n} -> {m}" for n, (m, _, _) in cli.COMMANDS.items()
-               if not m.startswith("@") and importlib.util.find_spec(f"x2c.{m}") is None]
+    missing = []
+    for n, (m, _, _) in cli.COMMANDS.items():
+        if m.startswith("@"):
+            continue
+        mod, _, func = m.partition(":")
+        if importlib.util.find_spec(f"x2c.{mod}") is None or func and not hasattr(importlib.import_module(f"x2c.{mod}"), func):
+            missing.append(f"{n} -> {m}")
     assert not missing, missing
 
 
@@ -36,27 +43,68 @@ def test_linux_only_commands_refuse_elsewhere(monkeypatch, capsys):
     assert "Ubuntu terminal" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("argv, module, rest", [
-    (["deploy", "--workload", "mnist"], "x2c.commands.deploy", ["--workload", "mnist"]),
-    (["sim", "engine2", "--sim"], "x2c.commands.sim_engine2", ["--sim"]),
-    (["chip", "costs"], "x2c.chip.fabric_costs", []),
+@pytest.mark.parametrize("argv, target, rest", [
+    (["deploy", "--workload", "mnist"], "x2c.commands.deploy:main_deploy", ["--workload", "mnist"]),
+    (["sim", "engine2", "--sim"], "x2c.commands.sim:main_engine2", ["--sim"]),
+    (["chip", "costs"], "x2c.chip.fabric:main_costs", []),
 ])
-def test_arguments_pass_through(monkeypatch, argv, module, rest):
+def test_arguments_pass_through(monkeypatch, argv, target, rest):
     seen = {}
     monkeypatch.setattr(cli, "on_linux", lambda: True)
-
-    def fake_run_module(name, run_name):
-        seen["module"], seen["argv"] = name, list(cli.sys.argv)
-        raise SystemExit(0)
-    monkeypatch.setattr(cli.runpy, "run_module", fake_run_module)
+    mod, _, func = target.partition(":")
+    if func:
+        def fake():
+            seen["argv"] = list(cli.sys.argv)
+            return 0
+        monkeypatch.setattr(importlib.import_module(mod), func, fake)
+    else:
+        def fake_run_module(name, run_name):
+            seen["module"], seen["argv"] = name, list(cli.sys.argv)
+            raise SystemExit(0)
+        monkeypatch.setattr(cli.runpy, "run_module", fake_run_module)
     assert cli.main(argv) == 0
-    assert seen["module"] == module and seen["argv"][1:] == rest
+    assert seen["argv"][1:] == rest and (func or seen["module"] == mod)
 
 
 def test_exit_codes(monkeypatch):
     monkeypatch.setattr(cli, "on_linux", lambda: True)
+    import x2c.commands.deploy as D
     for code, want in ((None, 0), (0, 0), (3, 3), ("message", 1)):
-        def fake(name, run_name, code=code):
+        def fake(code=code):
             raise SystemExit(code)
-        monkeypatch.setattr(cli.runpy, "run_module", fake)
+        monkeypatch.setattr(D, "main_replay", fake)
         assert cli.main(["replay", "deploy/mnist"]) == want
+    monkeypatch.setattr(D, "main_replay", lambda: 3)          # a returned code counts too
+    assert cli.main(["replay", "deploy/mnist"]) == 3
+
+
+# ====================================================================================================
+# test_cli_help.py: Every x2c command shows its help and stops (exit 0), also on a public clone without BMsemi_Model: a command
+# ====================================================================================================
+COMMANDS = [n for g in cli.GROUPS.values() for n, (m, _, _) in g.items() if m != "@test"]
+# runpy warns when a module that other tests already imported is run again in the same process; a real `x2c`
+# command is a fresh process, so the warning says nothing about the commands
+_mark_cli_help_0 = pytest.mark.filterwarnings("ignore:.*found in sys.modules after import of package:RuntimeWarning")
+
+
+@_mark_cli_help_0
+@pytest.mark.parametrize("name", COMMANDS)
+def test_help_works_everywhere(name, capsys, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    assert cli.run(name, ["--help"]) == 0
+    out = capsys.readouterr()
+    assert len(out.out + out.err) > 30, name
+
+
+def test_every_python_m_target_in_the_code_exists():
+    """Job scripts and subprocesses run `python -m x2c.<module>`: each must exist and be runnable as a script."""
+    import re
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1] / "src" / "x2c"
+    targets = {m for p in src.rglob("*.py") for m in re.findall(r"-m (x2c(?:\.\w+)+)", p.read_text())}
+    assert targets
+    for t in sorted(targets):
+        spec = importlib.util.find_spec(t)
+        assert spec is not None, t
+        assert t == "x2c.cli" or '__name__ == "__main__"' in Path(spec.origin).read_text(), t

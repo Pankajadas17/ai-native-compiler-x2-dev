@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 
 from x2c.bmsemi.x2_adapter import x2_matmul_report
-from x2c.commands.bmsemi_verify import run_all, run_one
-from x2c.verification.failure_classifier import classify_failure
+from x2c.verification.matmul_check import run_all, run_one
+from x2c.verification.debug import classify_failure
 from x2c.verification.matmul_check import make_cases
 
 DEFAULT_REPORT = "reports/report.json"
@@ -77,10 +77,10 @@ def run_model_workloads(report_path: str = MODEL_WORKLOAD_REPORT, mapping_transf
 
 def list_workloads():
     """Workloads discovered in the read-only BMsemi_Model repository, normalised to the local schema, plus the stage table."""
-    from x2c.inputs.bmsemi_source import ReadOnlyRepo
-    from x2c.inputs.catalog import discover
-    from x2c.inputs.normalize import all_workloads
-    from x2c.bmsemi.benchmark import STAGE_STATUS
+    from x2c.inputs.sources import ReadOnlyRepo
+    from x2c.inputs.sources import discover
+    from x2c.inputs.schemas import all_workloads
+    from x2c.bmsemi.x2_adapter import STAGE_STATUS
     repo = ReadOnlyRepo()
     cat = discover(repo)
     return {"repo_commit": cat["repo_commit"], "operations": len(cat["operations"]), "assets": len(cat["assets"]),
@@ -92,7 +92,7 @@ def list_workloads():
 def run_benchmark(workload_id: str = None, report_path: str = BENCHMARK_REPORT, vecmat=None, mapping_transform=None):
     """Run real BMsemi workloads (read-only source) through the verification pipeline. workload_id: one id from
     list_workloads, or omit for all. Returns counts, failing test names, findings and the result digest."""
-    from x2c.bmsemi.benchmark import run_benchmark as _run
+    from x2c.bmsemi.x2_adapter import run_benchmark as _run
     from x2c.bmsemi.x2_adapter import x2_vecmat
     try:
         rep = _run(workload_ids=[workload_id] if workload_id else None, vecmat=vecmat or x2_vecmat,
@@ -226,7 +226,7 @@ TOOL_SCHEMAS = [
 
 def _safe_report_path(p):
     """LLM-supplied paths may only point to a .json file inside the reports/ folder."""
-    from x2c.verification.report_paths import safe_report_path
+    from x2c.verification.debug import safe_report_path
     return safe_report_path(p)
 
 

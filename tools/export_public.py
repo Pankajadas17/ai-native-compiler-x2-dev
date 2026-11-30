@@ -54,6 +54,18 @@ def check(target, files):
         if rel.startswith(PRIVATE) or rel.startswith(NEVER):
             problems.append(f"private path exported: {rel}")
         f = target / rel
+        if rel == "tests/fixtures.zip":                       # the recorded test data: check every member too
+            import zipfile
+            with zipfile.ZipFile(f) as z:
+                for name in z.namelist():
+                    text = z.read(name).decode("utf-8", errors="ignore")
+                    if any(m in text for m in PRIVATE_MARKERS):
+                        problems.append(f"fixture carries the team repo's data: {rel}:{name}")
+                    for what, rx in SECRETS:
+                        m = rx.search(text)
+                        if m and not PLACEHOLDER.search(m.group(0)):
+                            problems.append(f"{what} in {rel}:{name}")
+            continue
         if f.suffix.lower() in BINARY_EXT or f.stat().st_size > 5_000_000:
             continue
         text = f.read_text(encoding="utf-8", errors="ignore")

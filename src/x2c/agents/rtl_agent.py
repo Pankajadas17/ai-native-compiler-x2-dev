@@ -9,11 +9,11 @@ Evidence level: Yosys RTL evaluation vs NumPy golden (NOT nextpnr, NOT bitstream
 """
 from pathlib import Path
 
-from x2c.agents import harness
-from x2c.agents.llm_client import Action
-from x2c.verification.rtl_bench import BENCH_OPS, REFERENCE_BENCH, check_bench, describe_bench
-from x2c.verification.rtl_bench import EVIDENCE_LEVEL as BENCH_EVIDENCE
-from x2c.verification.rtl_check import EVIDENCE_LEVEL, OPS, check_rtl, describe_op
+import x2c.agents.llm as harness
+from x2c.agents.llm import Action
+from x2c.verification.rtl import BENCH_OPS, REFERENCE_BENCH, check_bench, describe_bench
+from x2c.verification.rtl import EVIDENCE_LEVEL__bench as BENCH_EVIDENCE
+from x2c.verification.rtl import EVIDENCE_LEVEL, OPS, check_rtl, describe_op
 
 MAX_SUBMISSIONS = 4
 MAX_TESTS = 10                      # test_verilog calls: free (not submissions), bounded
@@ -138,7 +138,7 @@ class _Session:
                                  "random sequences than the final checker"}
             res = check_bench(self.op, verilog, seed=7)
         else:
-            from x2c.verification.rtl_check import try_vectors
+            from x2c.verification.rtl import try_vectors
             res = check_rtl(self.op, verilog, vectors=try_vectors(self.op, inputs), show=16)
         out = {k: v for k, v in res.items() if k != "evidence_level"}
         out["note"] = f"draft test {self.tests}/{MAX_TESTS}: not a submission; the checker uses more vectors"

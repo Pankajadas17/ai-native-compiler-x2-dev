@@ -18,7 +18,7 @@ re-verified for any other fabric before the decode check is trusted.
 
 BM Labs chip (classic_fabric_reram, sky130-reram-fpga): border rows are INCLUDED (spec ArchSpecs IncludeBorderRows),
 so the first row word is Y = rows_per_frame - 1 (FabricProfile.top_row_y). Verified 2026-11-12 on 7 designs, every
-required bit present and no other bit set; see chip/chip_bitstream.py.
+required bit present and no other bit set; see chip/flow.py.
 """
 import csv
 import hashlib

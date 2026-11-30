@@ -70,8 +70,8 @@ def _strip_formal(text):
 
 # ---------------------------------------------------------------- stages: (key, title, who, runner)
 def st_environment(ctx):
-    from x2c.chip import chip_flow as cf
-    from x2c.chip.chip_repo import ChipRepo, x2_model_label
+    import x2c.chip.flow as cf
+    from x2c.chip.flow import ChipRepo, x2_model_label
     env = cf.tool_env()
     tools = {}
     for t in ("yosys", "nextpnr-generic", "iverilog", "verilator", "sby"):

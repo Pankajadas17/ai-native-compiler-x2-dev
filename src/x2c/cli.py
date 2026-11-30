@@ -28,62 +28,49 @@ GROUPS = {
         "test": ("@test", ANY, "the test suite (pytest; arguments pass through)"),
     },
     "Deploy a model": {
-        "deploy": ("commands.deploy", ANY, "model -> verified bundle (--workload mobilenetv2|deepgate|mnist; --sim on Linux)"),
-        "replay": ("commands.replay", ANY, "re-run a bundle from its files alone (e.g. x2c replay deploy/mnist)"),
-        "package": ("commands.package", ANY, "the chip program: exact bytes per X2 layer for the host (--sim: replay on the engine RTL)"),
-        "run": ("commands.run", ANY, "run a deployed model on any input: bytes made per input, sent to the engine (--engine rtl on Linux)"),
-        "fix": ("commands.fix", ANY, "fix agent: a deploy that is not exact -> X2-path fix on a branch you merge (--demo-bug: free demo)"),
+        "deploy": ("commands.deploy:main_deploy", ANY, "model -> verified bundle (--workload mobilenetv2|deepgate|mnist; --sim on Linux)"),
+        "replay": ("commands.deploy:main_replay", ANY, "re-run a bundle from its files alone (e.g. x2c replay deploy/mnist)"),
+        "package": ("commands.deploy:main_package", ANY, "the chip program: exact bytes per X2 layer for the host (--sim: replay on the engine RTL)"),
+        "run": ("commands.deploy:main_run", ANY, "run a deployed model on any input: bytes made per input, sent to the engine (--engine rtl on Linux)"),
+        "fix": ("commands.deploy:main_fix", ANY, "fix agent: a deploy that is not exact -> X2-path fix on a branch you merge (--demo-bug: free demo)"),
     },
     "Build and prove the chip design": {
-        "build": ("commands.build", LINUX, "Verilog -> Yosys -> nextpnr -> bitstream (e.g. --example x2_engine2_4bit)"),
-        "audit": ("commands.audit", ANY, "V0: decode a chip bitstream, every required bit"),
-        "chain": ("commands.chain", LINUX, "A2 operators on the chip (--op all --target chip --runner native)"),
-        "formal": ("commands.formal", LINUX, "proofs for all inputs, engine bounded check, Verilator lint"),
+        "build": ("commands.chip:main_build", LINUX, "Verilog -> Yosys -> nextpnr -> bitstream (e.g. --example x2_engine2_4bit)"),
+        "audit": ("commands.chip:main_audit", ANY, "V0: decode a chip bitstream, every required bit"),
+        "chain": ("commands.chip:main_chain", LINUX, "A2 operators on the chip (--op all --target chip --runner native)"),
+        "formal": ("commands.chip:main_formal", LINUX, "proofs for all inputs, engine bounded check, Verilator lint"),
     },
     "Simulate the X2 path (add --sim)": {
-        "sim x2": ("commands.sim_x2", LINUX, "Python X2 golden == the X2 developer's Verilog model"),
-        "sim pack": ("commands.sim_pack", LINUX, "weight packing and command stream"),
-        "sim recombine": ("commands.sim_recombine", LINUX, "recombiner Verilog"),
-        "sim bridge": ("commands.sim_bridge", LINUX, "fabric <-> X2 bridge"),
-        "sim engine1": ("commands.sim_engine1", LINUX, "engine with one X2 block"),
-        "sim engine2": ("commands.sim_engine2", LINUX, "engine with two X2 blocks (the deployment engine)"),
-        "sim layers": ("commands.sim_layers", LINUX, "every real MobileNetV2 layer shape"),
+        "sim x2": ("commands.sim:main_x2", LINUX, "Python X2 golden == the X2 developer's Verilog model"),
+        "sim pack": ("commands.sim:main_pack", LINUX, "weight packing and command stream"),
+        "sim recombine": ("commands.sim:main_recombine", LINUX, "recombiner Verilog"),
+        "sim bridge": ("commands.sim:main_bridge", LINUX, "fabric <-> X2 bridge"),
+        "sim engine1": ("commands.sim:main_engine1", LINUX, "engine with one X2 block"),
+        "sim engine2": ("commands.sim:main_engine2", LINUX, "engine with two X2 blocks (the deployment engine)"),
+        "sim layers": ("commands.sim:main_layers", LINUX, "every real MobileNetV2 layer shape"),
     },
     "Describe the chip": {
-        "chip profile": ("commands.chip_profile", ANY, "chip resources read from sky130-reram-fpga -> specifications/chip_profile.json"),
-        "chip config": ("commands.chip_config", ANY, "specifications/hardware_config.json for A1"),
-        "chip costs": ("chip.fabric_costs", ANY, "measured fabric cost per block (engine, relu, add, requant)"),
+        "chip profile": ("commands.chip:main_profile", ANY, "chip resources read from sky130-reram-fpga -> specifications/chip_profile.json"),
+        "chip config": ("commands.chip:main_config", ANY, "specifications/hardware_config.json for A1"),
+        "chip costs": ("chip.fabric:main_costs", ANY, "measured fabric cost per block (engine, relu, add, requant)"),
     },
     "Agents": {
-        "agent a1": ("commands.agent_a1", ANY, "A1: partition + X2 schedule (LLM proposes, code validates)"),
-        "agent a2": ("commands.agent_a2", ANY, "A2: Verilog for a fabric operator, checked by Yosys vs NumPy"),
-        "agent a3": ("commands.agent_a3", ANY, "A3: names the cause of a failed run (add --target chip)"),
-        "agent a4": ("commands.agent_a4", ANY, "A4: verification agent (generated tests, the oracle decides)"),
-        "eval a3": ("commands.eval_a3", ANY, "A3 benchmark on injected bugs"),
-        "eval a4": ("commands.eval_a4", ANY, "A4 generated vs fixed tests on planted bugs"),
-        "eval agents": ("commands.eval_agents", ANY, "A1-A4 in one go: one table with every result and the total cost"),
-        "eval a4-mutants": ("commands.eval_a4_mutants", ANY, "A4 tests vs auto-generated bugs in the X2 simulator code (free with mock)"),
-        "eval yolo-layer0": ("commands.eval_yolo_layer0", ANY, "YOLO26n layer 0 on the X2 simulator vs NumPy and TFLite (real weights, bus image)"),
-        "eval yolo-int8": ("commands.eval_yolo_int8", ANY, "YOLO26n fully INT8: all 102 convs on the X2 path, bit-exact vs TFLite (--rtl N: engine RTL)"),
-        "eval epilogue": ("commands.eval_epilogue", ANY, "requant + SiLU on the chip for convs that fit one tile, bit-exact vs TFLite"),
-        "eval mutation": ("commands.eval_mutation", ANY, "auto-generated bugs vs the RTL checker's tests (free; SAT labels survivors)"),
-        "eval code-mutants": ("commands.eval_code_mutants", ANY, "auto-generated bugs in the compiler's own Python vs its tests (free)"),
+        "agent a1": ("commands.agents:main_agent_a1", ANY, "A1: partition + X2 schedule (LLM proposes, code validates)"),
+        "agent a2": ("commands.agents:main_agent_a2", ANY, "A2: Verilog for a fabric operator, checked by Yosys vs NumPy"),
+        "agent a3": ("commands.agents:main_agent_a3", ANY, "A3: names the cause of a failed chain run on the chip"),
+        "agent a4": ("commands.agents:main_agent_a4", ANY, "A4: verification agent (generated tests, the oracle decides)"),
+        "eval a3": ("commands.agents:main_eval_a3", ANY, "A3 benchmark on injected bugs"),
+        "eval a4": ("commands.agents:main_eval_a4", ANY, "A4 generated vs fixed tests on planted bugs"),
+        "eval agents": ("commands.agents:main_eval_agents", ANY, "A1-A4 in one go: one table with every result and the total cost"),
+        "eval a4-mutants": ("commands.agents:main_eval_a4_mutants", ANY, "A4 tests vs auto-generated bugs in the X2 simulator code (free with mock)"),
+        "eval yolo-int8": ("commands.evals:main_eval_yolo_int8", ANY, "YOLO26n fully INT8: all 102 convs on the X2 path, bit-exact vs TFLite (--rtl N: engine RTL)"),
+        "eval epilogue": ("commands.evals:main_eval_epilogue", ANY, "requant + SiLU on the chip for convs that fit one tile, bit-exact vs TFLite"),
+        "eval mutation": ("commands.evals:main_eval_mutation", ANY, "auto-generated bugs vs the RTL checker's tests (free; SAT labels survivors)"),
+        "eval code-mutants": ("commands.evals:main_eval_code_mutants", ANY, "auto-generated bugs in the compiler's own Python vs its tests (free)"),
     },
     "Check the setup": {
-        "doctor env": ("commands.doctor_env", ANY, "Python, packages and BMsemi_Model found"),
-        "doctor llm": ("commands.doctor_llm", ANY, "LLM keys and models answer (OpenRouter / Groq)"),
-        "doctor wsl": ("commands.doctor_wsl", ANY, "from Windows: can WSL/Ubuntu run the tools, memory"),
-    },
-    "BMsemi simulator workloads (first project stage)": {
-        "bmsemi verify": ("commands.bmsemi_verify", ANY, "X2 vs Python golden, fault injection"),
-        "bmsemi workloads": ("commands.bmsemi_workloads", ANY, "convolution workloads tiled onto the X2"),
-        "bmsemi models": ("commands.bmsemi_models", ANY, "MNIST edge filter + DeepGate vs the repo's own results"),
-        "bmsemi benchmark": ("commands.bmsemi_benchmark", ANY, "all BMsemi workloads, stage table and digest"),
-    },
-    "FABulous demo fabric (before the chip repo)": {
-        "demo prep": ("commands.demo_prep", ANY, "prepare the FABulous demo project"),
-        "demo flow-check": ("commands.demo_flow_check", ANY, "check a FABulous flow run's logs"),
-        "demo audit": ("commands.demo_audit", ANY, "V0 audit on the demo fabric"),
+        "doctor env": ("commands.doctor:main_env", ANY, "Python, packages and BMsemi_Model found"),
+        "doctor llm": ("commands.doctor:main_llm", ANY, "LLM keys and models answer (OpenRouter / Groq)"),
     },
 }
 COMMANDS = {name: spec for group in GROUPS.values() for name, spec in group.items()}
@@ -135,7 +122,7 @@ def status():
 
 
 def recheck():
-    from x2c.chip.chip_repo import x2_model_label
+    from x2c.chip.flow import x2_model_label
     print(f"X2 model used: {x2_model_label()}")
     rows = []
     for name, args in RECHECK:
@@ -168,13 +155,19 @@ def run(name, args):
         return status()
     if module == "@recheck":
         return recheck()
-    target = "pytest" if module == "@test" else f"x2c.{module}"
     sys.argv = [f"x2c {name}", *(args or (["-q"] if module == "@test" else []))]
     try:
-        runpy.run_module(target, run_name="__main__")   # sys.argv[0] stays "x2c <command>" for --help
+        if module == "@test":
+            runpy.run_module("pytest", run_name="__main__")
+            return 0
+        mod, _, func = module.partition(":")           # "commands.sim:main_x2" -> x2c.commands.sim.main_x2()
+        if not func:
+            runpy.run_module(f"x2c.{mod}", run_name="__main__")   # sys.argv[0] stays "x2c <command>" for --help
+            return 0
+        import importlib
+        return _exit_code(getattr(importlib.import_module(f"x2c.{mod}"), func)())
     except SystemExit as e:
         return _exit_code(e.code)
-    return 0
 
 
 def main(argv=None):

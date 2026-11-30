@@ -9,7 +9,7 @@ resources, the 36 pins by role, and how data crosses them; a plan over any budge
 a chip view (32 x 32 X2, 2 blocks): which layers stay programmed is chosen by code (chip_x2.best_resident_set) and
 checked by validate_partition. Moving matrix ops to the eFPGA needs per-operator resource estimates (RTL).
 
-SCHEDULE (chip config only): the real decision on the chip is the X2 tile schedule (compiler/x2_schedule.py): which layers
+SCHEDULE (chip config only): the real decision on the chip is the X2 tile schedule (compiler/x2.py): which layers
 stay programmed and which of the 2 blocks programs / computes each streamed tile. The LLM may propose one; validate_schedule
 decides legality and computes the cycles (calibrated on the X2 engine simulations); code computes its own best_schedule.
 The system keeps the LLM's schedule only if it is legal and at least as fast as code's; otherwise code's.
@@ -17,9 +17,9 @@ The system keeps the LLM's schedule only if it is legal and at least as fast as 
 import copy
 from pathlib import Path
 
-from x2c.agents import harness
-from x2c.chip.fabric_budget import FROZEN
-from x2c.compiler import x2_schedule as xs
+import x2c.agents.llm as harness
+from x2c.chip.fabric import FROZEN
+import x2c.compiler.x2 as xs
 from x2c.compiler.partition import (allowed_targets, chip_view, has_chip, load_hardware, plan_from_targets,
                                 propose_partition_baseline, search_space_size, validate_partition)
 

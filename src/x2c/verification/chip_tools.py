@@ -38,7 +38,7 @@ def _json(rel, root):
 
 
 def _design(name, root, clock):
-    from x2c.verification.chip_chain import final_timing
+    from x2c.verification.chain import final_timing
     rep, when = _json(f"chip_build/{name}/flow_report.json", root)
     if rep is None:
         return {"status": "not run", "how": HOW["design"].format(name=name)}
@@ -55,7 +55,7 @@ def _design(name, root, clock):
 
 
 def chip_status(root=ROOT):
-    from x2c.chip import x2_facts
+    import x2c.chip.x2 as x2_facts
     clock = x2_facts.value("clock_mhz")
     out = {"project_clock_mhz": clock, "evidence_level": EVIDENCE}
     chain, when = _json(CHAIN_REPORT, root)
@@ -91,16 +91,16 @@ def _layers(rep, when):
             "1bit_simulated": len(sim), "1bit_skipped": sum(1 for r in rows if "skipped" in r.get("bits1", {})),
             "latency_cut_percent_range": [min(cuts), max(cuts)] if cuts else None,
             "max_model_error_percent": max(errs) if errs else None,
-            "cell_rule_4bit": "ASSUMED sum(pwm*level) (chip/x2_facts.py cell_compute_4bit is missing)"}
+            "cell_rule_4bit": "ASSUMED sum(pwm*level) (chip/x2.py cell_compute_4bit is missing)"}
 
 
 def chip_schedule():
     """Best X2 schedule for the real tiny MobileNetV2 (code's own search) vs today's (resident + one streaming block)."""
-    from x2c.compiler import x2_schedule as xs
-    from x2c.compiler.ir_builder import build_ir_from_compiler_graph
+    import x2c.compiler.x2 as xs
+    from x2c.compiler.ir import build_ir_from_compiler_graph
     from x2c.compiler.partition import load_hardware, propose_partition_baseline
-    from x2c.inputs.bmsemi_source import ReadOnlyRepo
-    from x2c.inputs.normalize import compiler_v2_workload
+    from x2c.inputs.sources import ReadOnlyRepo
+    from x2c.inputs.schemas import compiler_v2_workload
     r = ReadOnlyRepo()
     g, hw = build_ir_from_compiler_graph(r, compiler_v2_workload(r)), load_hardware()
     chip = propose_partition_baseline(g, hw)["chip"]
@@ -118,11 +118,11 @@ def chip_schedule():
 
 def run_chip_layers(positions=2, out=LAYERS_PY_REPORT):
     """4-bit end-to-end check of every real layer in Python. Writes reports/chip_layer_e2e/report.json."""
-    import x2c.commands.sim_layers as le
+    import x2c.commands.sim as le
     if not 1 <= int(positions) <= 16:
         raise ValueError("positions must be between 1 and 16")
     folder = Path(out).parent
-    code = le.main(["--positions", str(int(positions)), "--out", str(folder)])
+    code = le.main_layers(["--positions", str(int(positions)), "--out", str(folder)])
     p = Path(out)
     rep = json.loads(p.read_text(encoding="utf-8"))
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))

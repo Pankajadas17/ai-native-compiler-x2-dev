@@ -1,5 +1,5 @@
 // x2c: corrected copy of fabulous-tiles primitives/MACC_8x8_20/yosys/techmap/MACC_8x8_20_map.v
-// (mole99/fabulous-tiles @ 0651993f, 2026-11-10). Neither chip repo is edited: chip/chip_flow.py passes this file to the
+// (mole99/fabulous-tiles @ 0651993f, 2026-11-10). Neither chip repo is edited: chip/flow.py passes this file to the
 // repo Makefile as  make MULTIPLIER_MAP_PATH="-multiplier-map <this file> 8 8 2 2 12"  (a command-line make variable
 // overrides the value in user_designs/makefile.include l.26).
 //
@@ -13,7 +13,7 @@
 //     a * b = a_u*b_u - am*(b_u << AW) - bm*(a_u << BW) + am*bm*2^(AW+BW)
 // The block computes Q = a_u*b_u + C (unsigned, mod 2^20), so the correction terms go in through C; the block's own
 // 20-bit adder adds them. Exact for Y_WIDTH <= 20 (mod 2^Y_WIDTH, as Yosys' $mul is). For unsigned pieces C = 0 as before.
-// Verified exhaustively for every A_WIDTH, B_WIDTH in 1..8, both signednesses, several Y_WIDTH (tests/test_macc_signed_map.py).
+// Verified exhaustively for every A_WIDTH, B_WIDTH in 1..8, both signednesses, several Y_WIDTH (tests/test_chip.py).
 
 module \$__FABULOUS_MUL (A, B, Y);
   parameter A_SIGNED = 0;

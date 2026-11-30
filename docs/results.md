@@ -86,7 +86,7 @@ predicts every cut. Source: `x2c sim engine2 --sim` (BM behavioral X2, 1-bit cel
 | A2's operators (`relu8`, `add8_sat`, `requant_i32_i8`) | per operator | ≤ 36 | — | ≥ 14 MHz | complete; netlist simulation = NumPy |
 
 The first 4-bit engine reached only 7.8 MHz (an accumulator multiplexer and a 32-bit adder in one clock); a registered
-read stage with forwarding fixed it. Source: `x2c build --example x2_engine2_4bit`, [chip.md](chip.md).
+read stage with forwarding fixed it. Source: `x2c build --example x2_engine2_4bit`, [chip.md](internals.md#the-chip-profile-flow-and-bitstream-audit).
 
 Timing depends on the tool build: fmax is nextpnr's estimate, and placement changes between nightly builds. The
 numbers here come from OSS CAD Suite 2026-11-18 (CI pins it). The same 4-bit engine source gives 15.31 MHz with that
@@ -95,7 +95,7 @@ build and 12.66 MHz with the 2026-11-28 nightly, so its margin above 14 MHz is n
 ## The conv epilogue on the chip
 
 The chip finishing a conv itself (TFLite-exact requant, then SiLU as a 256-entry table) so the host reads 1 byte
-per output instead of a 4-byte sum ([x2.md](x2.md#the-conv-epilogue-on-the-chip-x2_engine2_epi)).
+per output instead of a 4-byte sum ([x2.md](internals.md#the-conv-epilogue-on-the-chip-x2_engine2_epi)).
 
 | check | result |
 |---|---|
@@ -152,15 +152,15 @@ The first runs did miss bugs, and each one led to a fix:
 - the INT8 code was only checked by a test that is skipped without TFLite, so per-op tests were added;
 - the tool itself ran stale cached code, which is now fixed.
 
-Details: [verification.md](verification.md).
+Details: [verification.md](internals.md#verification).
 
 ## Findings for the chip team
 
 1. **Signed multiplies on the hard multiplier are wrong in the chip's stock map**: acc = -2³¹ gives +127 instead
    of -128. A corrected map is used here without editing the chip repo; the latest upstream still has the original
-   ([chip.md](chip.md#signed-multiplies-on-the-hard-multipliers)).
+   ([chip.md](internals.md#signed-multiplies-on-the-hard-multipliers)).
 2. The repo's IOBUF simulation model has the enable inverted (simulation only), and `prims.v` LUTFF_SSE uses an
-   undeclared `R` ([verification.md](verification.md#operators-on-the-chip-x2c-chain---target-chip)).
+   undeclared `R` ([verification.md](internals.md#operators-on-the-chip-x2c-chain---target-chip)).
 3. A 640 x 640 detector needs every weight reprogrammed per image and about 5.9 GB of host traffic per image (above).
 4. Finishing conv outputs on the chip (requant + SiLU) reaches only the convs whose sum fits one 32-row tile: 16 of
    YOLO26n's 102, 3.8 % of its read-back. More crossbar rows, or partial-sum storage next to the engine, would change

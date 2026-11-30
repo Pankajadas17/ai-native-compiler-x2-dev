@@ -4,21 +4,51 @@ Team checkout (BMsemi_Model next to the code): every test runs, exactly as befor
 Public clone (no private BMsemi_Model): the test files that are built on BMsemi's simulator or on the team's private
 model graphs are not collected, and the header says which; everything else runs.
 """
+import hashlib
 import importlib.util
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+
+def unpack_fixtures():
+    """The recorded sample files (logs, bitstreams, reports) live in tests/fixtures.zip; unpack them into
+    tests/fixtures/ once per archive version (a stamp file holds the archive's hash)."""
+    archive, out = HERE / "fixtures.zip", HERE / "fixtures"
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    stamp = out / ".unpacked"
+    if stamp.is_file() and stamp.read_text() == digest:
+        return
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(out)
+    stamp.write_text(digest)
+
+
+unpack_fixtures()
+
+
+def _unpack_fixtures():
+    """The recorded logs and outputs the tests read live in tests/fixtures.zip (one file instead of ~100); they are
+    unpacked into tests/fixtures/ (git-ignored) when the archive is newer than the last unpack."""
+    import zipfile
+    archive, stamp = HERE / "fixtures.zip", HERE / "fixtures" / ".unpacked"
+    if not archive.is_file():
+        return
+    if stamp.is_file() and stamp.read_text() == str(archive.stat().st_size) + ":" + str(int(archive.stat().st_mtime)):
+        return
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(HERE / "fixtures")
+    stamp.write_text(str(archive.stat().st_size) + ":" + str(int(archive.stat().st_mtime)))
+
+
+_unpack_fixtures()
 HAVE_BMSEMI = importlib.util.find_spec("BMsemi_Model") is not None
 HAVE_PRIVATE_IR = (HERE / "fixtures" / "ir" / "mobilenetv2.json").is_file()
 
-NEEDS_BMSEMI = [            # early pipeline stages: they run BMsemi's own X2/PE simulator and model code
-    "test_agent.py", "test_benchmark.py", "test_debug_agent.py", "test_fault_injection.py", "test_guard.py",
-    "test_inputs.py", "test_matmul.py", "test_model_workloads.py", "test_platform_ops.py", "test_test_planner.py",
-    "test_tools.py", "test_workloads.py", "test_ir_partition.py", "test_mapping_agent.py",
-]
-NEEDS_PRIVATE_IR = [        # assert numbers of the team's real model graphs (tests/fixtures/ir/, not published);
-    "test_int8_net.py", "test_deploy_chip.py", "test_run_bundle.py",       # tests/test_public_graphs.py covers the same
-]                                                                          # code on public stand-in graphs everywhere
+NEEDS_BMSEMI = ["test_bmsemi.py"]          # early pipeline stages: they run BMsemi's own X2/PE simulator and model code
+NEEDS_PRIVATE_IR = ["test_private_graphs.py"]   # numbers of the team's real model graphs (tests/fixtures/ir/, not published);
+                                                # tests/test_x2.py covers the same code on public stand-in graphs everywhere
 
 collect_ignore = ([] if HAVE_BMSEMI else NEEDS_BMSEMI) + ([] if HAVE_PRIVATE_IR else NEEDS_PRIVATE_IR)
 

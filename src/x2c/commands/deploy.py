@@ -1,44 +1,37 @@
-"""
-Deploy an AI model onto the BM Labs chip (sky130-reram-fpga: X2 crossbars + FABulous eFPGA) and verify the deployment.
-
-    x2c deploy --workload mobilenetv2                 # VS Code terminal: plan + 4-bit X2 path + bundle
-    x2c deploy --workload deepgate                    #   (real INT8 weights and requantization from BMsemi_Model)
-    x2c deploy --workload mnist
-    x2c deploy --workload mobilenetv2 --sim          # Ubuntu terminal: also every layer on the 1-bit two-block engine
-    x2c deploy --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --synthetic   # without BMsemi_Model
-    x2c deploy --tflite model.tflite                  # ANY fully INT8 .tflite (YOLO26n...): commands/deploy_tflite.py
-
-What it does (the agents' roles in brackets):
-  1. IR of the model (BMsemi compiler graph / chain workload, or --ir JSON)
-  2. [A1] partition (matrix ops -> X2, the rest -> eFPGA/host) + the X2 tile schedule over both blocks
-  3. INT8 network: module kinds inferred, BN folded, ReLU6 -> clamp, residual adds, pool (compiler/int8_net.py)
-  4. run on the X2 path, every tensor compared with an independent golden model:
-       4-bit cells (the project's setting) in Python, ASSUMED cell rule sum(pwm*level);  --sim: 1-bit on the two-block
-       engine in Icarus (the chip repo's X2 model), cycles measured
-  5. [A4] chip status: the engine bitstream (x2_engine2_4bit: 35/36 pins, both X2, audited) and what is still missing
-  6. bundle deploy/<workload>/: plan.json, host_program.json, x2_program.npz (cell levels per tile), expected.npz,
-     report.json, and the engine bitstream when it has been built (Ubuntu: x2c build --example x2_engine2_4bit)
-The engine bitstream is the same for every model; a model is deployed by programming the X2 cells and running the host program.
-Evidence: Python X2 model (4-bit) + RTL simulation with the BM behavioral X2 (1-bit); NOT the configured fabric, NOT silicon.
-"""
-from x2c import paths
+"""Commands: deploy, deploy_tflite, package, replay, run, fix (one function per command: main_<name>)."""
 import argparse
 import copy
+import hashlib
 import json
+import numpy as np
+import os
+import re
 import shutil
-from collections import Counter
+import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
+from x2c import paths
+import x2c.agents.repair as fa
+import x2c.compiler.program as cp
+from x2c.compiler import chip_x2
+from x2c.compiler import int8_net as N
+import x2c.compiler.x2 as x2_fast
+import x2c.compiler.x2 as xp
+from x2c.compiler.ir import IRGraph
+from x2c.compiler.partition import load_hardware
+import x2c.verification.tflite as E
+import x2c.verification.tflite as T
 
-import numpy as np
+
+# ====================================================================================================
+# x2c deploy
+# ====================================================================================================
+_DOC_deploy = "Deploy an AI model onto the BM Labs chip (sky130-reram-fpga: X2 crossbars + FABulous eFPGA) and verify the deployment.\n\n    x2c deploy --workload mobilenetv2                 # VS Code terminal: plan + 4-bit X2 path + bundle\n    x2c deploy --workload deepgate                    #   (real INT8 weights and requantization from BMsemi_Model)\n    x2c deploy --workload mnist\n    x2c deploy --workload mobilenetv2 --sim          # Ubuntu terminal: also every layer on the 1-bit two-block engine\n    x2c deploy --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --synthetic   # without BMsemi_Model\n    x2c deploy --tflite model.tflite                  # ANY fully INT8 .tflite (YOLO26n...): commands/deploy.py\n\nWhat it does (the agents' roles in brackets):\n  1. IR of the model (BMsemi compiler graph / chain workload, or --ir JSON)\n  2. [A1] partition (matrix ops -> X2, the rest -> eFPGA/host) + the X2 tile schedule over both blocks\n  3. INT8 network: module kinds inferred, BN folded, ReLU6 -> clamp, residual adds, pool (compiler/int8_net.py)\n  4. run on the X2 path, every tensor compared with an independent golden model:\n       4-bit cells (the project's setting) in Python, ASSUMED cell rule sum(pwm*level);  --sim: 1-bit on the two-block\n       engine in Icarus (the chip repo's X2 model), cycles measured\n  5. [A4] chip status: the engine bitstream (x2_engine2_4bit: 35/36 pins, both X2, audited) and what is still missing\n  6. bundle deploy/<workload>/: plan.json, host_program.json, x2_program.npz (cell levels per tile), expected.npz,\n     report.json, and the engine bitstream when it has been built (Ubuntu: x2c build --example x2_engine2_4bit)\nThe engine bitstream is the same for every model; a model is deployed by programming the X2 cells and running the host program.\nEvidence: Python X2 model (4-bit) + RTL simulation with the BM behavioral X2 (1-bit); NOT the configured fabric, NOT silicon."
 
 ROOT = paths.ROOT
 
-from x2c.compiler import int8_net as N  # noqa: E402
-from x2c.compiler import x2_pack as xp  # noqa: E402
-from x2c.compiler.ir import IRGraph  # noqa: E402
-from x2c.compiler.partition import load_hardware  # noqa: E402
 
 WORKLOADS = ("mobilenetv2", "deepgate", "mnist")
 BUNDLE_FORMAT = 2                   # 2: the bundle records the arguments that made it (deploy_args), for repairs
@@ -51,9 +44,9 @@ EVIDENCE_RTL = "RTL simulation of the two-block engine with the chip repo's beha
 def load_ir(workload, path=None):
     if path:
         return IRGraph.from_dict(json.loads(Path(path).read_text()))
-    from x2c.compiler.ir_builder import build_ir_from_chain_workload, build_ir_from_compiler_graph
-    from x2c.inputs.bmsemi_source import ReadOnlyRepo
-    from x2c.inputs.normalize import compiler_v2_workload, deepgate_workload, mnist_workload
+    from x2c.compiler.ir import build_ir_from_chain_workload, build_ir_from_compiler_graph
+    from x2c.inputs.sources import ReadOnlyRepo
+    from x2c.inputs.schemas import compiler_v2_workload, deepgate_workload, mnist_workload
     r = ReadOnlyRepo()
     if workload == "mobilenetv2":
         return build_ir_from_compiler_graph(r, compiler_v2_workload(r))
@@ -64,7 +57,7 @@ def load_ir(workload, path=None):
 class _NoLLM:
     """No model: A1 falls back to its validated baseline and code's own schedule (stated in the report)."""
     def start(self, *a, **k):
-        from x2c.agents.llm_client import Action
+        from x2c.agents.llm import Action
         return Action("final", text="no llm")
 
 
@@ -73,13 +66,13 @@ def plan(g, hw, llm_name, log):
     if llm_name == "none":
         llm = _NoLLM()
     elif llm_name == "mock":
-        from x2c.agents.llm_client import MockMappingLLM
+        from x2c.agents.llm import MockMappingLLM
         llm = MockMappingLLM()
     elif llm_name == "openrouter":                         # OpenAI's Agents SDK with the end-of-turn check
-        from x2c.agents.harness import OpenRouter
+        from x2c.agents.llm import OpenRouter
         llm = OpenRouter()
     else:
-        from x2c.agents.llm_client import GroqLLM
+        from x2c.agents.llm import GroqLLM
         llm = GroqLLM()
     return run_mapping_agent(llm, g, hw, log_path=str(log))
 
@@ -203,11 +196,11 @@ def x2_4bit(hw4, programs):
 
 
 def x2_1bit_rtl(hw1, out, cycles, max_tiles, fallback):
-    import x2c.commands.sim_engine2 as e2
-    import x2c.commands.sim_engine1 as ec
-    import x2c.commands.sim_layers as le
-    from x2c.chip.chip_repo import ChipRepo
-    from x2c.chip.x2_golden import X2Config
+    import x2c.commands.sim as e2
+    import x2c.commands.sim as ec
+    import x2c.commands.sim as le
+    from x2c.chip.flow import ChipRepo
+    from x2c.chip.x2 import X2Config
     repo = ChipRepo()
     out.mkdir(parents=True, exist_ok=True)
 
@@ -217,7 +210,7 @@ def x2_1bit_rtl(hw1, out, cycles, max_tiles, fallback):
             cycles[L.name] = {"skipped": f"{pkg.tiles} one-bit tiles > --max-tiles {max_tiles}", "tiles": pkg.tiles}
             return fallback(L, P)
         text, entries, costs, nacc = le.run_sim(pkg, P, X2Config(tdc_time_out=pkg.required_tdc_time_out), "alternate", out, L.name, repo)
-        got, done = e2.parse(text, nacc)
+        got, done = e2.parse__engine2(text, nacc)
         order = ec.read_order(pkg, P)
         accs = [got.get(o) for o in order]
         if done is None or None in accs:
@@ -269,14 +262,14 @@ def write_bundle(folder, net, x, gold, programs, a1, chip, rows, extra):
 
 def run_a3(net, gold, t, rows, matmul, llm_name="mock", model=None):
     """A3 on the first step that is not exact; never breaks the deploy (a diagnosis is a hint)."""
-    from x2c.verification import deploy_debug
+    import x2c.verification.debug as deploy_debug
     try:
         llm = None
         if llm_name == "openrouter":
-            from x2c.agents.harness import OpenRouter
+            from x2c.agents.llm import OpenRouter
             llm = OpenRouter(model=model)
         elif llm_name == "groq":
-            from x2c.agents.llm_client import GroqLLM
+            from x2c.agents.llm import GroqLLM
             llm = GroqLLM(model=model)
         return deploy_debug.diagnose(net, gold, t, rows, matmul, llm)
     except Exception as e:  # noqa: BLE001
@@ -285,12 +278,11 @@ def run_a3(net, gold, t, rows, matmul, llm_name="mock", model=None):
                 "observed_failure_categories": [], "report": "-"}
 
 
-def main(argv=None):
+def main_deploy(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if any(x == "--tflite" or x.startswith("--tflite=") for x in argv):      # any INT8 .tflite: its own deploy path
-        from x2c.commands import deploy_tflite
-        return deploy_tflite.main(argv)
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        return main_tflite(argv)
+    ap = argparse.ArgumentParser(description=_DOC_deploy, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--workload", choices=WORKLOADS, required=True)
     ap.add_argument("--ir", help="IR JSON instead of reading BMsemi_Model")
     ap.add_argument("--synthetic", action="store_true", help="DeepGate/MNIST stand-in data (no BMsemi_Model)")
@@ -345,7 +337,7 @@ def main(argv=None):
     except Exception as e:  # noqa: BLE001
         chip = {"error": f"{type(e).__name__}: {e}"}
     try:
-        from x2c.chip import fabric_costs as fcost
+        import x2c.chip.fabric as fcost
         need, host_only = fcost.blocks_for(net)
         fabric = {"engine_only": fcost.estimate(["x2_engine"]), "host_steps_on_fabric": fcost.estimate(need),
                   "host_only_steps": host_only,
@@ -355,13 +347,12 @@ def main(argv=None):
     a1["fabric_estimate"] = fabric
     bit = write_bundle(out, net, x, gold, programs, a1, chip, rows4, info)
     try:
-        import x2c.commands.replay as run_bundle
-        rep = run_bundle.replay(out)
+        rep = replay(out)
         checks["bundle_replays_exactly"] = rep["exact"]
-        replay = {k: rep[k] for k in ("exact", "steps", "first_mismatch", "uses")}
+        replay_info = {k: rep[k] for k in ("exact", "steps", "first_mismatch", "uses")}
     except Exception as e:  # noqa: BLE001
         checks["bundle_replays_exactly"] = False
-        replay = {"error": f"{type(e).__name__}: {e}"}
+        replay_info = {"error": f"{type(e).__name__}: {e}"}
     sched = a1.get("schedule") or {}
     evidence = " + ".join([EVIDENCE_4BIT] + ([EVIDENCE_RTL] if sim else [])) + "; NOT the configured fabric, NOT silicon"
     report = {"workload": a.workload, "model": net.name, "ok": all(checks.values()), "checks": checks,
@@ -374,7 +365,7 @@ def main(argv=None):
               "engine_bitstream": {"design": ENGINE, "file_in_bundle": bit,
                                    "build": None if bit else "Ubuntu: x2c build --example x2_engine2_4bit, then deploy again",
                                    "status": (chip.get("designs") or {}).get(ENGINE)},
-              "x2_facts_missing": chip.get("x2_facts_missing"), "fabric": fabric, "weights": info.get("weights"), "bundle_replay": replay, "simulation_1bit": sim, "notes": net.notes,
+              "x2_facts_missing": chip.get("x2_facts_missing"), "fabric": fabric, "weights": info.get("weights"), "bundle_replay": replay_info, "simulation_1bit": sim, "notes": net.notes,
               "input": info.get("input"), "module_kinds_inferred": info.get("module_kinds_inferred"), "a3": a3,
               "seconds": round(time.time() - t0, 1), "evidence_level": evidence}
     (out / "report.json").write_text(json.dumps(report, indent=1, default=str))
@@ -407,5 +398,884 @@ def main(argv=None):
     return 0 if report["ok"] else 1
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+# ====================================================================================================
+# x2c deploy_tflite
+# ====================================================================================================
+_DOC_tflite = "x2c deploy --tflite FILE: deploy ANY fully INT8 .tflite model onto the chip (X2 crossbars + host), verified.\n\n    uv run --with ai-edge-litert x2c deploy --tflite BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite\n    uv run --with ai-edge-litert x2c deploy --tflite model.tflite --name mynet --random 3\n\nWhat it does:\n  1. reads the file (read in place: the bundle stores its path and SHA-256, never a copy) and checks that every op is\n     one the compiler handles: CONV_2D / DEPTHWISE_CONV_2D go to the X2, the other ops to the host\n     (verification/tflite.py, written as TFLite's reference kernels); anything else is listed and stops the deploy\n  2. [A1] partition + X2 schedule of the graph (latency at the chip clock)\n  3. packs every conv into X2 tiles (1-bit cells: what the chip's commands can program) -> cells.npz\n  4. verifies on a test input (--random SEED, --input .npy, default seed 0) against TFLite's interpreter (reference\n     kernels): every conv WHOLE on the fast engine model (compiler/x2_fast) inside the chained model, the float ops\n     (SOFTMAX) anchored to TFLite's values -> every tensor must be equal; each conv's fast model == the exact chip\n     bytes at sampled positions; the fully-our-own chain is reported\n  5. writes deploy/<name>/: manifest.json, cells.npz, expected.npz (input, output), report.json\nThen:  x2c run deploy/<name> --random 5   (a new input; the bytes are made per input, layer by layer)\nEvidence: TFLite reference kernels + Python X2 models (fast model == chip bytes on samples); NOT the fabric, NOT silicon."
+
+
+
+KIND = "tflite_int8"
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def unsupported(g):
+    return dict(Counter(op.type for op in g.ops if op.type not in T.CONV_OPS and op.type not in E.OPS))
+
+
+def conv_attrs(g, op):
+    W = g.tensors[op.inputs[1]].shape
+    C = g.tensors[op.inputs[0]].shape[3]
+    if op.type == "CONV_2D":
+        return {"K": W[0], "C": C, "R": W[1], "S": W[2], "groups": C // W[3]}
+    return {"K": W[3], "C": C, "R": W[1], "S": W[2], "groups": C}
+
+
+def conv_weights(g, op):
+    """(K, C/groups, R, S) int64, the IR's layout (as tflite_int8.conv_layer)."""
+    W = g.data(op.inputs[1]).astype(np.int64)
+    return W.transpose(0, 3, 1, 2) if op.type == "CONV_2D" else W[0].transpose(2, 0, 1)[:, None]
+
+
+def pack_all(g, cell_bits=1):
+    hw = copy.deepcopy(load_hardware())
+    hw["x2"]["cell_bits"] = cell_bits
+    pkgs = {}
+    for op in g.ops:
+        if op.type in T.CONV_OPS:
+            pkgs[op.index] = xp.pack_layer(f"op{op.index}", conv_attrs(g, op), conv_weights(g, op), hw)
+    return pkgs, hw
+
+
+def size_per_image(g, pkgs):
+    """X2 work per input: MVMs, compute beats, the host bytes the chip program needs (1-bit), cells programmed."""
+    mvms = beats = prog = 0
+    for op in g.ops:
+        if op.index not in pkgs:
+            continue
+        pkg = pkgs[op.index]
+        Ho, Wo = g.tensors[op.outputs[0]].shape[1:3]
+        n_sl = -(-8 // pkg.input_split_bits)
+        for ti, tile in enumerate(pkg.placement):
+            rows = sum(e[5] for e in tile)
+            mvms += Ho * Wo * n_sl
+            beats += Ho * Wo * n_sl * rows
+        prog += sum(int(np.count_nonzero(c)) for c in pkg.cells)
+    return {"mvms": mvms, "compute_beats": beats, "program_commands_upper": prog,
+            "host_bytes": 4 * (beats + prog + 3 * mvms)}
+
+
+def save_cells(path, pkgs):
+    arrays = {}
+    for i, pkg in pkgs.items():
+        for ti, c in enumerate(pkg.cells):
+            arrays[f"op{i}__tile{ti}"] = np.asarray(c, dtype=np.uint8)
+        arrays[f"op{i}__placement"] = np.asarray(json.dumps(pkg.placement))
+    np.savez_compressed(path, **arrays)
+
+
+def load_cells(path, g, hw, meta):
+    arrays = np.load(path)
+    pkgs = {}
+    for i, m in meta.items():
+        placement = [[tuple(e) for e in tile] for tile in json.loads(str(arrays[f"op{i}__placement"]))]
+        cells = [np.asarray(arrays[f"op{i}__tile{t}"], dtype=np.int64) for t in range(len(placement))]
+        pkgs[int(i)] = xp.LayerPackage(f"op{i}", m["attrs"], hw, m["input_split_bits"], placement, cells, None,
+                                       m["required_tdc_time_out"], 0)
+    return pkgs
+
+
+def x2_conv(pkgs, measured_w_sum=None):
+    """A conv executor for tflite_exec.run: the accumulators from the fast engine model over the programmed cells.
+    The offset correction uses sum(w) MEASURED on the same cells (an all-ones input), not read from the weights."""
+    cache = {} if measured_w_sum is None else measured_w_sum
+
+    def conv(g, op, ins):
+        L = T.conv_layer(g, op, ins[0][0], compute=False)   # patches, bias, requantization (host side, from the file)
+        pkg = pkgs[op.index]
+        y_u = x2_fast.layer_sums(pkg, L["u"])
+        if op.index not in cache:
+            gg, taps, _ = chip_x2.layer_shape(pkg.attrs)
+            cache[op.index] = x2_fast.layer_sums(pkg, np.ones((1, gg, taps), dtype=np.int64))[0]
+        corr = -(128 + L["zp_in"]) * cache[op.index] + L["bias"]
+        return [T.requantize(L, y_u + corr)[None].astype(np.int8)]
+    return conv
+
+
+def verify(g, path, x, pkgs, hw, samples=2, seed=0, say=print):
+    it = T.run_model(T.interpreter(path), x)
+    o = g.outputs[0]
+    conv = x2_conv(pkgs)
+    t0 = time.time()
+    out, rows, _ = E.run(g, x, it, anchor=E.FLOAT_OPS, conv=conv)
+    chained = not any(r["mismatches"] for r in rows)
+    say(f"  chained on the X2 model (all {len(pkgs)} convs whole, float ops anchored): "
+        f"{sum(not r['mismatches'] for r in rows)}/{len(rows)} ops exact ({time.time() - t0:.0f} s)")
+    rng = np.random.default_rng(seed)
+    bytes_ok, it_ops = 0, {op.index: op for op in g.ops}
+    for i, pkg in pkgs.items():
+        if hw["x2"]["cell_bits"] != 1:
+            break
+        L = T.conv_layer(g, it_ops[i], it.get_tensor(it_ops[i].inputs[0])[0], compute=False)
+        pos = np.sort(rng.choice(L["u"].shape[0], size=min(samples, L["u"].shape[0]), replace=False))
+        bytes_ok += x2_fast.check_against_bytes(pkg, L["u"], pos)
+    say(f"  fast engine model == the exact chip bytes: {bytes_ok}/{len(pkgs)} conv layers ({samples} positions each)")
+    fout, frows, _ = E.run(g, x, it, conv=conv)
+    diff = int((fout[o] != it.get_tensor(o)).sum())
+    say(f"  fully our own (our float ops too): {diff}/{fout[o].size} output values differ")
+    return {"chained_exact": chained, "ops": len(rows), "bytes_match_layers": bytes_ok, "layers": len(pkgs),
+            "free_output_values_different": diff, "output_values": int(fout[o].size),
+            "ok": chained and (hw["x2"]["cell_bits"] != 1 or bytes_ok == len(pkgs))}, it.get_tensor(o)
+
+
+def main_tflite(argv=None):
+    import x2c.inputs.sources as tflite_model
+    ap = argparse.ArgumentParser(description=_DOC_tflite, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--tflite", required=True)
+    ap.add_argument("--name", help="bundle name (default: the file name)")
+    g_in = ap.add_mutually_exclusive_group()
+    g_in.add_argument("--random", type=int, default=0, metavar="SEED", help="test input: random INT8 (default seed 0)")
+    g_in.add_argument("--input", help="test input: .npy with the model's input shape (INT8)")
+    ap.add_argument("--samples", type=int, default=2, help="positions per conv checked with the exact chip bytes")
+    ap.add_argument("--llm", choices=["none", "mock", "groq", "openrouter"], default="none")
+    ap.add_argument("--out", default=None)
+    a = ap.parse_args(argv)
+    t0 = time.time()
+    path = Path(a.tflite)
+    if not path.is_file():
+        sys.exit(f"no such file: {path}")
+    name = a.name or re.sub(r"[^A-Za-z0-9_.-]", "_", path.stem)
+    out = Path(a.out or f"deploy/{name}")
+    out.mkdir(parents=True, exist_ok=True)
+    g = tflite_model.load(path)
+    bad = unsupported(g)
+    print(f"DEPLOY {path.name}: {len(g.ops)} ops")
+    if bad:
+        print(f"  NOT SUPPORTED: {bad} (the compiler handles {len(E.OPS) + len(T.CONV_OPS)} op types)")
+        return 1
+    convs = [op for op in g.ops if op.type in T.CONV_OPS]
+    split = {"x2": dict(Counter(op.type for op in convs)), "host": dict(Counter(op.type for op in g.ops if op not in convs))}
+    print(f"  X2: {len(convs)} conv ops | host: {len(g.ops) - len(convs)} ops ({len(split['host'])} types)")
+    from x2c.compiler.ir import build_ir_from_tflite
+    a1 = plan(build_ir_from_tflite(g, name), load_hardware(), a.llm, out / "a1_log.jsonl")
+    sched = (a1.get("schedule") or {}).get("metrics") or {}
+    pkgs, hw = pack_all(g, 1)
+    save_cells(out / "cells.npz", pkgs)
+    size = size_per_image(g, pkgs)
+    print(f"  packed: {sum(p.tiles for p in pkgs.values())} X2 tiles (1-bit cells); per input: {size['mvms']:,} MVMs, "
+          f"{size['compute_beats']:,} beats, about {size['host_bytes'] / 1e9:.2f} GB of host bytes")
+    lat = sched.get("latency_us")
+    print(f"  A1 schedule (4-bit plan, both X2 blocks): {lat / 1e6:.1f} s per input at {sched.get('clock_mhz')} MHz"
+          if lat else "  A1 schedule: none")
+    it = T.interpreter(path)
+    x = np.load(a.input).astype(np.int8) if a.input else T.model_input(it, seed=a.random)
+    res, y_tfl = verify(g, path, x, pkgs, hw, a.samples, a.random, say=lambda s: print(s, flush=True))
+    meta = {str(i): {"attrs": p.attrs, "input_split_bits": p.input_split_bits,
+                     "required_tdc_time_out": p.required_tdc_time_out, "tiles": p.tiles} for i, p in pkgs.items()}
+    inp, outp = g.tensors[g.inputs[0]], g.tensors[g.outputs[0]]
+    manifest = {"kind": KIND, "name": name, "bundle_format": BUNDLE_FORMAT,
+                "deploy_args": ["deploy", *(sys.argv[1:] if argv is None else argv)],
+                "model": {"path": str(path), "sha256": sha256(path), "ops": len(g.ops)},
+                "input": {"shape": list(inp.shape), "dtype": inp.dtype, "scale": inp.scale, "zero_point": inp.zero_point},
+                "output": {"shape": list(outp.shape), "dtype": outp.dtype, "scale": outp.scale, "zero_point": outp.zero_point},
+                "split": split, "engine": {"design": "x2_engine2", "cell_bits": 1},
+                "hw": {"x2": {k: hw["x2"][k] for k in ("rows", "cols", "cell_bits", "input_bits")}, "weights": hw["weights"]},
+                "convs": meta, "per_input": size,
+                "a1": {"final_source": a1.get("final_source"), "latency_us": sched.get("latency_us"),
+                       "clock_mhz": sched.get("clock_mhz")}}
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
+    np.savez_compressed(out / "expected.npz", input=x, output=y_tfl)
+    report = {"ok": res["ok"], "checks": res, "seconds": round(time.time() - t0, 1),
+              "evidence_level": "TFLite reference kernels + Python X2 models (fast model == chip bytes on samples); "
+                                "NOT the configured fabric, NOT silicon"}
+    (out / "report.json").write_text(json.dumps(report, indent=1, default=str))
+    print(f"  bundle: {out.as_posix()}/  (manifest.json, cells.npz, expected.npz, report.json)   {report['seconds']} s")
+    print(f"DEPLOYMENT {'VERIFIED' if res['ok'] else 'FAILED'}   [{report['evidence_level']}]")
+    return 0 if res["ok"] else 1
+
+
+
+
+# ---------------------------------------------------------------- x2c run for a .tflite bundle
+def run_bundle(folder, x, check_bytes=1, seed=0, say=print):
+    """Run a deploy/<name> bundle on input x: per conv, the X2 (fast engine model over the bundle's cells, bytes made
+    per input for sampled positions and checked); the host ops from the model file. Compared with TFLite if installed."""
+    import x2c.inputs.sources as tflite_model
+    folder = Path(folder)
+    man = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    path = Path(man["model"]["path"])
+    if not path.is_file():
+        raise FileNotFoundError(f"the model file {path} is needed for the host ops (its constants): not found")
+    if sha256(path) != man["model"]["sha256"]:
+        raise ValueError(f"{path} changed since the deploy (SHA-256 differs): deploy it again")
+    g = tflite_model.load(path)
+    hw = man["hw"]
+    pkgs = load_cells(folder / "cells.npz", g, hw, man["convs"])
+    conv = x2_conv(pkgs)
+    t0 = time.time()
+    rng = np.random.default_rng(seed)
+    sampled = {"layers": 0, "exact": 0}
+
+    def on_op(op, outs):
+        if op.index in pkgs and check_bytes and hw["x2"]["cell_bits"] == 1:
+            L = T.conv_layer(g, op, tensors[op.inputs[0]][0], compute=False)
+            pos = np.sort(rng.choice(L["u"].shape[0], size=min(check_bytes, L["u"].shape[0]), replace=False))
+            sampled["layers"] += 1
+            sampled["exact"] += x2_fast.check_against_bytes(pkgs[op.index], L["u"], pos)
+    tensors = {}
+
+    def track(op, outs):
+        for y, o in zip(outs, op.outputs):
+            tensors[o] = np.asarray(y)
+        on_op(op, outs)
+    tensors[g.inputs[0]] = np.asarray(x)
+    out, _, _ = E.run(g, x, None, on_op=track, conv=conv)
+    y = out[g.outputs[0]]
+    res = {"seconds": round(time.time() - t0, 1), "bytes_checked_layers": sampled, "output": y}
+    say(f"  ran {len(g.ops)} ops: {len(pkgs)} convs on the X2 model, {len(g.ops) - len(pkgs)} on the host "
+        f"({res['seconds']} s); chip bytes made for {check_bytes} position(s) per conv: "
+        f"{sampled['exact']}/{sampled['layers']} layers equal the X2 model")
+    try:
+        it = T.run_model(T.interpreter(path), x)
+    except RuntimeError:
+        res["tflite"] = None
+        say("  TFLite not installed: no comparison (uv run --with ai-edge-litert ...)")
+        return res
+    ref = it.get_tensor(g.outputs[0])
+    _, arows, _ = E.run(g, x, it, anchor=E.FLOAT_OPS, conv=conv)
+    res["tflite"] = {"output_values_different": int((y != ref).sum()), "output_values": int(y.size),
+                     "anchored_chain_exact": not any(r["mismatches"] for r in arows)}
+    say(f"  vs TFLite: {res['tflite']['output_values_different']}/{y.size} output values differ; chained with float ops "
+        f"anchored: {'EXACT' if res['tflite']['anchored_chain_exact'] else 'NOT exact'}")
+    return res
+
+
+# ====================================================================================================
+# x2c package
+# ====================================================================================================
+_DOC_package = "x2c package: the deployment package of a model, the exact bytes a host sends to the chip's X2 engine.\n\n    x2c package --workload mnist                     # any terminal: bytes + Python check of the bytes\n    x2c package --workload deepgate --synthetic\n    x2c package --workload mnist --sim               # Ubuntu terminal: also replay the bytes on the engine RTL (Icarus)\n    x2c package --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --positions 4\n\nWrites deploy/<workload>/chip_program/:\n  manifest.json        the op format, how the host drives each pin, the engine design and its X2 settings, and per layer:\n                       file, size, tiles and their X2 block, command counts, estimated cycles, check results\n  <n>_<layer>.bin      the layer's program: 32-bit little-endian ops (compiler/program.py), END last\n  check.npz            per layer: the input patches used, every READ's expected int32, where each read goes in the output\n  cells.npz            per layer and tile: the 1-bit cells and the placement. They do not depend on the input: with\n                       host_program.json they are all `x2c run` needs to make the bytes for ANY input\nPer layer, for the deploy's test input (the golden model's tensors): the bytes are run on a Python model of the engine\nand two X2 blocks; every READ must equal the packer's model, and the host's rebuild must equal NumPy exactly. With --sim\nthe same bytes run on hardware/designs/x2_engine2.v + the chip repo's behavioral X2 (layers up to --max-sim-ops ops).\n1-bit cells: the only cells the chip's commands can program (see compiler/program.py).\nHost steps (epilogue, adds, pool) are not in the bytes: they are host_program.json of the deploy bundle (x2c deploy).\nEvidence: Python model of the bytes + RTL replay with the BM behavioral X2; NOT the configured fabric, NOT silicon."
+
+
+
+ENGINE_V = ROOT / "hardware" / "designs" / "x2_engine2.v"
+SOURCES = [ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", ENGINE_V, ROOT / "hardware" / "sim" / "x2_engine2_replay_tb.v"]
+EVIDENCE = ("Python model of the bytes (engine rules + X2 golden){}; NOT the configured fabric, NOT silicon")
+X2_PARAMS = ("TARGET_SET1", "TARGET_SET2", "TARGET_RESET1", "TARGET_RESET2", "NO_OF_CLK_CYCLES", "COUNTER_VALUE",
+             "TDC_TIME_OUT", "TDC_DEAD_TIME")
+
+
+def engine_x2_config(path=ENGINE_V):
+    """The X2 settings the engine bitstream holds: the parameter defaults of x2_engine2.v."""
+    from x2c.chip.x2 import X2Config
+    text = path.read_text(encoding="utf-8")
+    vals = {}
+    for name in X2_PARAMS:
+        m = re.search(rf"\b{name}\s*=\s*(\d+)'([hd])([0-9A-Fa-f]+)", text)
+        if not m:
+            raise ValueError(f"{path.name}: no default for {name}")
+        vals[name.lower()] = int(m.group(3), 16 if m.group(2) == "h" else 10)
+    return X2Config(**vals)
+
+
+def layer_inputs(net, x, gold):
+    """[(layer, patches)] of every X2 layer for this input, in order (the run itself is checked against the golden)."""
+    seen = []
+
+    def mm(L, P):
+        seen.append((L, np.asarray(P, dtype=np.int64)))
+        return xp.reference(L.W, P, L.attrs)
+    _, rows = N.run(net, x, mm, gold)
+    if not all(r["exact"] for r in rows):
+        raise SystemExit("the exact NumPy path does not reproduce the golden model: fix the model first (x2c deploy)")
+    return seen
+
+
+class Replay:
+    """The engine RTL + the chip repo's behavioral X2, compiled once, replaying one program file per run."""
+
+    def __init__(self, out, cfg):
+        from x2c.chip.flow import INPUT_FILES, ChipRepo
+        for tool in ("iverilog", "vvp"):
+            if not shutil.which(tool):
+                raise SystemExit(f"--sim: {tool} not on PATH (Ubuntu terminal, chip toolchain)")
+        self.out = out
+        self.vvp = out / "replay.vvp"
+        params = [f"-Px2_engine2_replay_tb.{n}={v}" for n, v in zip(X2_PARAMS, cfg.as_list())]
+        r = subprocess.run(["iverilog", "-g2012", "-o", str(self.vvp), *params,
+                            str(ChipRepo().path(INPUT_FILES["x2_behavioral"])), *map(str, SOURCES)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit("iverilog failed:\n" + r.stderr[-2000:])
+
+    def run(self, tag, ops):
+        hexf, log = self.out / f"{tag}.hex", self.out / f"{tag}.log"
+        hexf.write_text(cp.to_hex(ops))
+        log.unlink(missing_ok=True)
+        subprocess.run(["vvp", "-n", str(self.vvp), f"+OPS={hexf}", f"+LOG={log}"], capture_output=True, text=True,
+                       timeout=7200)
+        text = log.read_text() if log.is_file() else ""
+        vals = [int(l.split()[2]) for l in text.splitlines() if l.startswith("R ")]
+        done = next((l.split()[1:] for l in text.splitlines() if l.startswith("DONE ")), None)
+        bad = next((l for l in text.splitlines() if l.startswith("BADOP")), None)
+        return vals, (int(done[2]) if done else None), bad
+
+
+def _say(s):
+    print(s, flush=True)
+
+
+def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, say=_say):
+    hw1 = copy.deepcopy(load_hardware())
+    hw1["x2"]["cell_bits"] = 1
+    cfg = engine_x2_config()
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("*.bin"):
+        old.unlink()
+    replay = Replay(out / "sim", cfg) if sim and (out / "sim").mkdir(exist_ok=True) is None else None
+    arrays, cells, layers = {}, {}, []
+    for i, (L, P) in enumerate(layer_inputs(net, x, gold)):
+        X = P if positions is None else P[:positions]
+        attrs = {k: L.attrs[k] for k in ("K", "C", "R", "S", "groups")}
+        row = {"name": L.name, "positions": int(X.shape[0]), "positions_in_layer": int(P.shape[0])}
+        layers.append(row)
+        try:
+            pkg = xp.pack_layer(L.name, attrs, L.W, hw1)
+        except ValueError as e:
+            row.update(ok=False, error=str(e))
+            say(f"  {L.name:24s} NOT PACKED: {e}")
+            continue
+        if pkg.required_tdc_time_out > cfg.tdc_time_out:
+            row.update(ok=False, error=f"needs TDC_TIME_OUT >= {pkg.required_tdc_time_out}, the engine has {cfg.tdc_time_out}")
+            say(f"  {L.name:24s} {row['error']}")
+            continue
+        prog = cp.layer_program(pkg, X)
+        fname = f"{i:02d}_{re.sub(r'[^A-Za-z0-9_.-]', '_', L.name)}.bin"
+        (out / fname).write_bytes(cp.to_bytes(prog.ops))
+        got = cp.execute(cp.from_bytes((out / fname).read_bytes()), hw1, cfg)            # the bytes as written
+        exp = cp.expected(pkg, X, prog)
+        y_ok = bool(np.array_equal(cp.rebuild(pkg, X, prog, got), xp.reference(L.W, X, L.attrs)))
+        for ti, c in enumerate(pkg.cells):
+            cells[f"{L.name}__tile{ti}__cells"] = np.asarray(c, dtype=np.uint8)
+        cells[f"{L.name}__placement"] = np.asarray(json.dumps(pkg.placement))
+        row.update(file=fname, tiles=pkg.tiles, tile_blocks=prog.tile_blocks, counts=prog.counts, attrs=attrs,
+                   input_split_bits=pkg.input_split_bits, required_tdc_time_out=pkg.required_tdc_time_out,
+                   python={"reads_match_model": got == exp, "rebuild_equals_numpy": y_ok})
+        rmap = cp.read_map(pkg, prog)
+        arrays[f"{L.name}__patches"] = X.astype(np.uint8)
+        arrays[f"{L.name}__expected_reads"] = np.asarray(exp, dtype=np.int64)
+        arrays[f"{L.name}__read_to_output"] = np.asarray([m if m else [-1, -1] for m in rmap], dtype=np.int64)
+        rtl = None
+        if replay is not None:
+            if len(prog.ops) > max_sim_ops:
+                rtl = {"skipped": f"{len(prog.ops)} ops > --max-sim-ops {max_sim_ops}"}
+            else:
+                vals, cyc, bad = replay.run(f"{i:02d}", prog.ops)
+                rtl = {"reads_match": vals == exp, "reads": len(vals), "cycles": cyc,
+                       "estimated_cycles": prog.counts["estimated_cycles"], **({"bad_op": bad} if bad else {})}
+        row["rtl"] = rtl
+        row["ok"] = row["python"]["reads_match_model"] and y_ok and (rtl is None or "skipped" in rtl or rtl["reads_match"])
+        r = rtl or {}
+        say(f"  {L.name:24s} {pkg.tiles:4d} tiles {prog.counts['bytes']:9d} bytes  python {'exact' if got == exp and y_ok else 'WRONG'}"
+            + (f"  rtl {'exact' if r.get('reads_match') else 'WRONG'} {r.get('cycles')} cycles (est. {r.get('estimated_cycles')})"
+               if "reads_match" in r else f"  rtl {r['skipped']}" if r else ""))
+    np.savez_compressed(out / "check.npz", **arrays)
+    np.savez_compressed(out / "cells.npz", **cells)
+    bit = ROOT / "chip_build" / cp.ENGINE_DESIGN / f"{cp.ENGINE_DESIGN}.bit"
+    manifest = {
+        "model": net.name, "input": "the deploy's test input (expected.npz of x2c deploy)",
+        "positions": "all" if positions is None else f"the first {positions} output positions of each layer",
+        "engine": {"design": cp.ENGINE_DESIGN, "verilog": "hardware/designs/x2_engine2.v", "cell_bits": 1, "read_reg": 0,
+                   "bitstream": str(bit.relative_to(ROOT)) if bit.is_file() else None,
+                   "build": None if bit.is_file() else "Ubuntu: x2c build --example x2_engine2",
+                   "x2_config": {n.lower(): v for n, v in zip(X2_PARAMS, cfg.as_list())}},
+        "hw": {"x2": {k: hw1["x2"][k] for k in ("rows", "cols", "cell_bits", "input_bits")}, "weights": hw1["weights"]},
+        "op_format": {"word": "32-bit little-endian", "bits_31_28": cp.OP_NAMES,
+                      "CMD": "bit 27 block, bit 26 input slice, bits 21..0 X2 command word",
+                      "CLEAR": "bit 27 bank", "READ": "bit 27 bank, bits 26..24 accumulator",
+                      "x2_command_word": "bits 1..0 mode, 6..2 row, 11..7 column, 19..12 pwm, 20 last, 21 all columns"},
+        "host_protocol": cp.HOST_PROTOCOL,
+        "host_steps": "not in the bytes: host_program.json of the deploy bundle (epilogue, adds, pool)",
+        "layers": layers, "ok": bool(layers) and all(l["ok"] for l in layers),
+        "evidence_level": EVIDENCE.format(" + RTL replay with the BM behavioral X2" if sim else "")}
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
+    return manifest
+
+
+def main_package(argv=None):
+    ap = argparse.ArgumentParser(description=_DOC_package, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--workload", choices=WORKLOADS, required=True)
+    ap.add_argument("--ir", help="IR JSON instead of reading BMsemi_Model")
+    ap.add_argument("--synthetic", action="store_true", help="DeepGate/MNIST stand-in data (no BMsemi_Model)")
+    ap.add_argument("--weights", help="mobilenetv2: .npz of real INT8 weights (as x2c deploy)")
+    ap.add_argument("--positions", type=int, help="only the first N output positions of each layer (default: all)")
+    ap.add_argument("--sim", action="store_true", help="also replay the bytes on the engine RTL (Ubuntu, Icarus)")
+    ap.add_argument("--max-sim-ops", type=int, default=300_000)
+    ap.add_argument("--out", default=None)
+    a = ap.parse_args(argv)
+    t0 = time.time()
+    out = Path(a.out or f"deploy/{a.workload}/chip_program")
+    g = load_ir(a.workload, a.ir)
+    net, x, info = build(a.workload, g, a.synthetic, a.weights)
+    if a.workload == "mobilenetv2":
+        N.calibrate(net, x)
+    gold = N.golden(net, x)
+    print(f"CHIP PROGRAM {a.workload} ({net.name}): engine {cp.ENGINE_DESIGN}, 1-bit cells")
+    m = package(net, x, gold, out, a.positions, a.sim, a.max_sim_ops)
+    m["package_args"] = ["package", *(sys.argv[1:] if argv is None else argv)]           # for repairs (agents/bundle_repair)
+    (out / "manifest.json").write_text(json.dumps(m, indent=1, default=str))
+    total = sum(l.get("counts", {}).get("bytes", 0) for l in m["layers"])
+    rtl = [l for l in m["layers"] if (l.get("rtl") or {}).get("reads_match") is not None]
+    print(f"  {len(m['layers'])} X2 layers, {total} bytes; RTL replay: "
+          + (f"{sum(1 for l in rtl if l['rtl']['reads_match'])}/{len(rtl)} layers exact" if a.sim else "not run (--sim)"))
+    print(f"  engine bitstream: {m['engine']['bitstream'] or 'not built yet (' + m['engine']['build'] + ')'}")
+    print(f"  package: {out.as_posix()}/  (manifest.json, one .bin per layer, check.npz)   {round(time.time() - t0, 1)} s")
+    print(f"CHIP PROGRAM {'VERIFIED' if m['ok'] else 'FAILED'}   [{m['evidence_level']}]")
+    return 0 if m["ok"] else 1
+
+
+# ====================================================================================================
+# x2c replay
+# ====================================================================================================
+_DOC_replay = "x2c replay: replay a deployment bundle from its FILES ALONE and check it reproduces every expected tensor.\n\n    x2c replay deploy/mobilenetv2          # either terminal   (also: x2c replay deploy/mnist)\n\nWhat it reads (nothing else about the model):\n  host_program.json   the ordered steps: X2 layers (attrs, input offset, zero point, epilogue as data), adds, pool ...\n  x2_program.npz      per layer and tile: the 32x32 cell levels and the placement = what gets programmed into the X2\n  expected.npz        the input and every tensor the deployment must produce\nWhat it does per X2 layer: im2col with the stored offset/padding -> the X2 model executes the PROGRAMMED CELLS tile by\ntile -> recombine -> offset correction, whose weight sums are read back from the cells (an all-ones input), not from\nthe model -> the stored epilogue (bias/shift/clamp, or the requantization formula) -> compared with expected.npz.\nIt does not use the IR, BMsemi_Model, the weights or the golden model (except for a DeepGate bundle whose requantization\nmatched no integer formula: then the repo's fwd is imported and the report says so).\nEvidence: Python X2 model (4-bit, ASSUMED cell rule), not the chip."
+
+
+
+
+def _package(step, arrays):
+    meta, name = step["x2"], step["name"]
+    hw = {"x2": {k: meta[k] for k in ("cell_bits", "rows", "cols", "input_bits")},
+          "weights": {"magnitude_bits": meta["magnitude_bits"]}}
+    placement = [[tuple(e) for e in tile] for tile in json.loads(str(arrays[f"{name}__placement"]))]
+    cells = [np.asarray(arrays[f"{name}__tile{i}__levels"], dtype=np.int64) for i in range(len(placement))]
+    return xp.LayerPackage(name, dict(step["attrs"]), hw, meta["input_split_bits"], placement, cells, None,
+                           meta["tdc_time_out"], 0)
+
+
+def _requant(spec, notes):
+    f = N.requant_from_spec(spec)
+    if f is not None:
+        return f
+    if spec.get("kind") == "bmsemi_deepgate_fwd":
+        try:
+            from BMsemi_Model.bm_models.models import deepgate as dg  # only when no integer formula matched
+        except ImportError as e:
+            raise RuntimeError("this bundle's requantization needs BMsemi_Model's deepgate fwd (no integer formula "
+                               "matched it at deploy time), and BMsemi_Model is not importable here") from e
+        fwd = dg._load()[0]
+        n = "requantization: BMsemi_Model's deepgate fwd (no integer formula matched it)"
+        if n not in notes:
+            notes.append(n)
+        return lambda acc: np.asarray(fwd(np.asarray(acc, dtype=np.int64), np.eye(len(spec["bias"]), dtype=np.int8), np.asarray(spec["bias"]),
+                                          np.asarray(spec["mult"]), np.asarray(spec["shift"]), spec["out_zp"], np.int8), dtype=np.int64)
+    raise ValueError(f"the bundle's requantization is not replayable: {spec}")
+
+
+def _layer(step, notes):
+    ep = step["epilogue"]
+    a = step["attrs"]
+    L = N.Layer(step["name"], a, None, np.zeros(a["K"], dtype=np.int64), step["reads"], int(step["x2_input_offset"]),
+                model_zp=int(step["model_zero_point"]), out=step["writes"])
+    if "requant" in ep:
+        L.requant = _requant(ep["requant"], notes)
+    else:
+        L.bias, L.shift, (L.lo, L.hi) = np.asarray(ep["bias"], dtype=np.int64), int(ep["shift"]), ep["clamp"]
+    return L
+
+
+def replay(folder, x=None):
+    """x: another input instead of the bundle's test input (then nothing is compared: see `tensors`)."""
+    folder = Path(folder)
+    prog = json.loads((folder / "host_program.json").read_text(encoding="utf-8"))
+    arrays = np.load(folder / "x2_program.npz")
+    expected = np.load(folder / "expected.npz")
+    old = [s["name"] for s in prog["steps"] if s["step"] == "x2_layer" and (not isinstance(s.get("x2"), dict)
+                                                                          or not isinstance(s.get("epilogue"), dict))]
+    if old:
+        raise ValueError(f"bundle written by an older x2c deploy (no replay data for {old[0]}); deploy it again: "
+                         f"x2c deploy --workload <model>")
+    t = {"input": np.asarray(expected["input"] if x is None else x, dtype=np.int64)}
+    rows, notes, stats = [], [], {"program_commands": 0, "compute_beats": 0}
+    for step in prog["steps"]:
+        if step["step"] == "x2_layer":
+            L = _layer(step, notes)
+            pkg = _package(step, arrays)
+            P, hwd = N.im2col(N._src(t, L), L)
+            y_u, st = xp.run_layer(pkg, P)
+            g, taps, _ = chip_x2.layer_shape(L.attrs)
+            w_sum, _ = xp.run_layer(pkg, np.ones((1, g, taps), dtype=np.int64))     # sum of weights per output, from the cells
+            acc = (y_u - (L.in_zp + L.model_zp) * w_sum[0]).T
+            acc = acc.reshape(-1) if hwd is None else acc.reshape(-1, *hwd)
+            t[L.out] = N.epilogue(acc, L)
+            stats["program_commands"] += st["program_commands"]
+            stats["compute_beats"] += st["compute_beats"]
+            name, kind = L.out, "x2_layer"
+        else:
+            t[step["writes"]] = N._host_step((step["step"], step["writes"], *step["reads"]), t)
+            name, kind = step["writes"], step["step"]
+        exact = x is None and name in expected.files and np.array_equal(t[name], expected[name])
+        rows.append({"step": name, "kind": kind, "exact": bool(exact)})
+    bad = next((r["step"] for r in rows if not r["exact"]), None)
+    return {"bundle": folder.as_posix(), "model": prog.get("model"), "exact": bad is None, "steps": len(rows),
+            "first_mismatch": bad, "rows": rows, "x2_stats": stats, "notes": notes,
+            "uses": "bundle files only (host_program.json, x2_program.npz, expected.npz) + the 4-bit Python X2 model",
+            "output": prog.get("output"), "tensors": t}
+
+
+def main_replay(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv[0] in ("-h", "--help"):
+        print(_DOC_replay)
+        return 0 if argv else 2
+    rc = 0
+    for f in argv:
+        try:
+            r = replay(f)
+        except (OSError, KeyError, ValueError, TypeError, RuntimeError) as e:
+            print(f"CANNOT REPLAY {f}: {type(e).__name__}: {e}")
+            rc = 1
+            continue
+        r.pop("tensors")
+        (Path(f) / "replay_report.json").write_text(json.dumps(r, indent=1), encoding="utf-8")
+        print(f"REPLAY {r['bundle']} ({r['model']}): {sum(x['exact'] for x in r['rows'])}/{r['steps']} steps exact, "
+              f"{r['x2_stats']['program_commands']} cell writes, {r['x2_stats']['compute_beats']} compute beats")
+        for n in r["notes"]:
+            print(f"  note: {n}")
+        print(f"  {'BUNDLE REPLAYS EXACTLY' if r['exact'] else 'MISMATCH at ' + str(r['first_mismatch'])}   [{r['uses']}]")
+        rc |= 0 if r["exact"] else 1
+    return rc
+
+
+# ====================================================================================================
+# x2c run
+# ====================================================================================================
+_DOC_run = "x2c run: run a deployed model on ANY input. The host's side: per X2 layer it makes the bytes for THIS input at run\ntime, sends them to the engine, reads the results back and finishes the layer; host steps run on the host.\n\n    x2c run deploy/mnist                          # the bundle's test input, Python model of the engine\n    x2c run deploy/mobilenetv2 --random 5         # a new random input (in the test input's value range)\n    x2c run deploy/mnist --input image.npy        # your own input (same shape as the test input)\n    x2c run deploy/mnist --engine rtl             # Ubuntu terminal: the engine RTL + the chip repo's X2 (Icarus)\n\nNeeds (files only, nothing about the model itself):\n  <bundle>/host_program.json            the steps: X2 layers (offsets, epilogue as data), adds, pool  (x2c deploy)\n  <bundle>/chip_program/cells.npz       the 1-bit cells and placement of every tile                    (x2c package)\n  <bundle>/chip_program/manifest.json   the engine design, its X2 settings and the chip's X2 size       (x2c package)\nPer X2 layer: im2col (host) -> the bytes for this input (compiler/chip_program.layer_program) -> the engine\n(--engine python: the bytes on a Python model of the engine and two X2 blocks; rtl: on x2_engine2.v in Icarus) ->\nthe READ values -> the layer sums (row folds added) -> offset correction, whose weight sums are MEASURED on the\nengine with an all-ones input (the host never sees the weights) -> the stored epilogue.\nChecked: the bundle's test input against expected.npz; any other input against a second, independent route, the\n4-bit Python replay of the bundle (x2c replay: other cells, other packing, other executor).\nWrites <bundle>/run/: output.npy, run_report.json.\nEvidence: the engine backend named in the report; NOT the configured fabric, NOT silicon."
+
+
+
+
+class PythonEngine:
+    name = "python"
+    evidence = "Python model of the engine (x2_engine2.v rules) + two X2 golden blocks"
+
+    def __init__(self, hw, cfg, **_):
+        self.hw, self.cfg = hw, cfg
+
+    def run(self, tag, ops):
+        return cp.execute(ops, self.hw, self.cfg)
+
+
+class RTLEngine:
+    name = "rtl"
+    evidence = "engine RTL (hardware/designs/x2_engine2.v) + the chip repo's behavioral X2, in Icarus"
+
+    def __init__(self, hw, cfg, out=None, **_):
+        (out / "sim").mkdir(parents=True, exist_ok=True)
+        self.sim = Replay(out / "sim", cfg)
+
+    def run(self, tag, ops):
+        vals, cycles, bad = self.sim.run(tag, ops)
+        if bad or cycles is None:
+            raise RuntimeError(f"{tag}: the engine simulation did not finish ({bad or 'no DONE line'})")
+        return vals
+
+
+ENGINES = {"python": PythonEngine, "rtl": RTLEngine}
+
+
+def load_layers(folder):
+    """{layer name: LayerPackage with the 1-bit cells} from chip_program/ + the manifest."""
+    cpd = Path(folder) / "chip_program"
+    if not (cpd / "cells.npz").is_file():
+        raise FileNotFoundError(f"{cpd / 'cells.npz'} not found: run x2c package for this model first")
+    man = json.loads((cpd / "manifest.json").read_text(encoding="utf-8"))
+    arrays = np.load(cpd / "cells.npz")
+    hw = man["hw"]
+    out = {}
+    for row in man["layers"]:
+        if not row.get("ok"):
+            raise ValueError(f"layer {row['name']} has no checked chip program: {row.get('error', 'see manifest')}")
+        name = row["name"]
+        placement = [[tuple(e) for e in tile] for tile in json.loads(str(arrays[f"{name}__placement"]))]
+        cells = [np.asarray(arrays[f"{name}__tile{i}__cells"], dtype=np.int64) for i in range(len(placement))]
+        out[name] = xp.LayerPackage(name, dict(row["attrs"]), hw, row["input_split_bits"], placement, cells, None,
+                                    row["required_tdc_time_out"], 0)
+    return out, man
+
+
+def run(folder, x, engine="python", out=None, say=lambda s: None):
+    from x2c.chip.x2 import X2Config
+    folder = Path(folder)
+    out = Path(out or folder / "run")
+    out.mkdir(parents=True, exist_ok=True)
+    prog = json.loads((folder / "host_program.json").read_text(encoding="utf-8"))
+    pkgs, man = load_layers(folder)
+    eng = ENGINES[engine](man["hw"], X2Config(**man["engine"]["x2_config"]), out=out)
+    t, notes, rows = {"input": np.asarray(x, dtype=np.int64)}, [], []
+    totals = {"bytes": 0, "reads": 0}
+    for step in prog["steps"]:
+        t0 = time.time()
+        if step["step"] != "x2_layer":
+            t[step["writes"]] = N._host_step((step["step"], step["writes"], *step["reads"]), t)
+            rows.append({"step": step["writes"], "kind": step["step"], "where": "host"})
+            continue
+        L = _layer(step, notes)
+        pkg = pkgs[L.name]
+        P, hwd = N.im2col(N._src(t, L), L)
+        if P.min() < 0 or P.max() > 255:
+            raise ValueError(f"{L.name}: X2 inputs outside uint8 ({P.min()}..{P.max()}): this input is out of range")
+        lp = cp.layer_program(pkg, P)                                               # the bytes for THIS input
+        y_u = cp.rebuild(pkg, P, lp, eng.run(L.name, cp.from_bytes(cp.to_bytes(lp.ops))))
+        g, taps, _ = chip_x2.layer_shape(L.attrs)
+        ones = np.ones((1, g, taps), dtype=np.int64)
+        lw = cp.layer_program(pkg, ones)
+        w_sum = cp.rebuild(pkg, ones, lw, eng.run(L.name + "__weight_sums", lw.ops))[0]   # measured, not read from a file
+        acc = (y_u - (L.in_zp + L.model_zp) * w_sum).T
+        acc = acc.reshape(-1) if hwd is None else acc.reshape(-1, *hwd)
+        t[L.out] = N.epilogue(acc, L)
+        totals["bytes"] += 4 * (len(lp.ops) + len(lw.ops))
+        totals["reads"] += lp.counts["reads"] + lw.counts["reads"]
+        rows.append({"step": L.out, "kind": "x2_layer", "where": f"engine ({eng.name})", "positions": int(P.shape[0]),
+                     "bytes": 4 * len(lp.ops), "seconds": round(time.time() - t0, 2)})
+        say(f"  {L.name:24s} {P.shape[0]:6d} positions  {4 * len(lp.ops):9d} bytes  {rows[-1]['seconds']} s")
+    return {"tensors": t, "rows": rows, "notes": notes, "totals": totals, "output": prog["output"],
+            "engine": eng.name, "evidence": eng.evidence}
+
+
+def check(folder, x, r, is_test_input):
+    """The test input: every tensor against expected.npz. Another input: every tensor against the 4-bit replay."""
+    if is_test_input:
+        ref = dict(np.load(Path(folder) / "expected.npz"))
+        against = "expected.npz (the golden model)"
+    else:
+        ref = replay(folder, x)["tensors"]
+        against = "the 4-bit Python replay of the bundle (x2c replay: other cells, packing and executor)"
+    for row in r["rows"]:
+        row["exact"] = row["step"] in ref and bool(np.array_equal(r["tensors"][row["step"]], ref[row["step"]]))
+    return against
+
+
+def main_run(argv=None):
+    """x2c run with self-repair (--repair N, default 2; 0 = off): a failed run is diagnosed from its evidence and a
+    mechanical cause fixed (agents/repair.py), then the run is repeated."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("bundle", nargs="?")
+    ap.add_argument("--repair", type=int, default=2)
+    known, rest = ap.parse_known_args(argv)
+    if known.bundle is None or "-h" in rest or "--help" in rest:
+        return _main(argv)
+    import x2c.agents.repair as bundle_repair
+    folder = Path(known.bundle)
+    report = folder / "run" / "run_report.json"
+
+    def once():
+        report.unlink(missing_ok=True)
+        rc = _main([known.bundle, *rest])
+        try:
+            rep = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            rep = None
+        return rc, rep
+    rc, record = bundle_repair.repair_run(folder, once, known.repair)
+    if record["attempts"]:
+        print(f"  self-repair: {record['status']} after {len(record['attempts'])} attempt(s)")
+        if report.is_file():
+            rep = json.loads(report.read_text(encoding="utf-8"))
+            rep["repair"] = record
+            report.write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")
+    return rc
+
+
+def _main(argv=None):
+    ap = argparse.ArgumentParser(description=_DOC_run, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("bundle", help="a deploy bundle, e.g. deploy/mnist (with chip_program/ from x2c package)")
+    ap.add_argument("--repair", type=int, default=2, metavar="N",
+                    help="self-repair: up to N mechanical repairs of a failed run (agents/repair.py); 0 = off")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--input", help=".npy input, the same shape as the test input")
+    g.add_argument("--random", type=int, metavar="SEED", help="a random input in the test input's value range")
+    g.add_argument("--image", help="a picture (PNG/JPG, or BMsemi's *_R_channel_*.txt): needs  uv run --with pillow")
+    ap.add_argument("--engine", choices=sorted(ENGINES), default="python")
+    ap.add_argument("--wav", action="store_true", help="also write the output as run/output.wav (an audio model)")
+    ap.add_argument("--sample-rate", type=int, default=16000, metavar="HZ", help="for --wav (default 16000)")
+    ap.add_argument("--check-bytes", type=int, default=1, metavar="N",
+                    help=".tflite bundles: positions per conv whose exact chip bytes are made and checked (default 1)")
+    a = ap.parse_args(argv)
+    folder = Path(a.bundle)
+    man = folder / "manifest.json"
+    if man.is_file() and json.loads(man.read_text(encoding="utf-8")).get("kind") == "tflite_int8":
+        return run_tflite_bundle(folder, a)
+    test_x = np.load(folder / "expected.npz")["input"]
+    if a.input:
+        x = np.load(a.input)
+        if x.shape != test_x.shape:
+            raise SystemExit(f"--input has shape {x.shape}, the model takes {test_x.shape}")
+        source = a.input
+    elif a.random is not None:
+        x = np.random.default_rng(a.random).integers(int(test_x.min()), int(test_x.max()) + 1, size=test_x.shape)
+        source = f"random, seed {a.random}, values {int(test_x.min())}..{int(test_x.max())}"
+    elif a.image:
+        x, source = image_input(a.image, test_x), a.image
+    else:
+        x, source = test_x, "the bundle's test input"
+    is_test = bool(np.array_equal(x, test_x))
+    t0 = time.time()
+    print(f"RUN {folder.as_posix()} on {source}, engine: {a.engine}")
+    r = run(folder, x, a.engine, say=lambda s: print(s, flush=True))
+    against = check(folder, x, r, is_test)
+    ok = all(row["exact"] for row in r["rows"])
+    y = r["tensors"][r["output"]]
+    out = folder / "run"
+    np.save(out / "output.npy", y)
+    files = write_outputs(np.asarray(y), out) if a.image else []
+    if a.wav:
+        files.append(wav_output(np.asarray(y), out, a.sample_rate))
+    rep = {"bundle": folder.as_posix(), "input": source, "engine": r["engine"], "ok": ok, "checked_against": against,
+           "steps": r["rows"], "totals": r["totals"], "notes": r["notes"], "seconds": round(time.time() - t0, 1),
+           "output_shape": list(np.shape(y)), "evidence_level": r["evidence"] + "; NOT the configured fabric, NOT silicon"}
+    (out / "run_report.json").write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")
+    bad = next((row["step"] for row in r["rows"] if not row["exact"]), None)
+    print(f"  {sum(row['exact'] for row in r['rows'])}/{len(r['rows'])} steps exact against {against}")
+    print(f"  {r['totals']['bytes']} bytes sent, {r['totals']['reads']} reads; output {list(np.shape(y))} -> {(out / 'output.npy').as_posix()}")
+    for f in files:
+        print(f"  wrote {f.as_posix()}")
+    print(f"RUN {'EXACT' if ok else 'MISMATCH at ' + str(bad)}   [{rep['evidence_level']}]   {rep['seconds']} s")
+    return 0 if ok else 1
+
+
+def image_input(path, test_x):
+    """A picture -> the input of a classic bundle, by its shape: (1, 28, 28) binary (MNIST edge filter), or
+    (3, H, W) scaled into the test input's value range (a classifier)."""
+    from x2c import media
+    img = media.load_image(path)
+    if test_x.shape == (1, 28, 28):
+        return media.mnist_input(img)
+    if test_x.ndim == 3 and test_x.shape[0] == 3:
+        from PIL import Image
+        im = np.asarray(Image.fromarray(img).resize((test_x.shape[2], test_x.shape[1]), Image.BILINEAR), dtype=np.int64)
+        lo, hi = int(test_x.min()), int(test_x.max())
+        return (lo + im.transpose(2, 0, 1) * (hi - lo) // 255).astype(np.int64)
+    raise SystemExit(f"no picture adapter for the input shape {test_x.shape}")
+
+
+def write_outputs(y, out):
+    """The output as a file people can open: a 2-D map -> PNG, a vector -> the top-5 classes as JSON."""
+    from x2c import media
+    if y.ndim == 2:
+        return [media.save_gray(y, out / "edge_map.png")]
+    if y.ndim == 1:
+        top = [{"class": int(i), "score": int(y[i])} for i in np.argsort(-y, kind="stable")[:5]]
+        return [media.save_json(top, out / "top5.json")]
+    return []
+
+
+def wav_output(y, out, rate, q=None):
+    """--wav: the output as run/output.wav; q = the output tensor's quantization (scale, zero point lists) if known."""
+    from x2c import media
+    try:
+        return media.save_wav(y, out / "output.wav", rate, scale=q["scale"][0] if q else None,
+                              zero_point=q["zero_point"][0] if q else 0)
+    except ValueError as e:
+        raise SystemExit(f"--wav: the output is {e}") from e
+
+
+def run_tflite_bundle(folder, a):
+    """x2c run on a bundle of x2c deploy --tflite (any INT8 .tflite model)."""
+    test_x = np.load(folder / "expected.npz")["input"]
+    if a.input:
+        x = np.load(a.input).astype(np.int8)
+        if x.shape != test_x.shape:
+            raise SystemExit(f"--input has shape {x.shape}, the model takes {test_x.shape}")
+        source = a.input
+    elif a.random is not None:
+        x, source = np.random.default_rng(a.random).integers(-128, 128, size=test_x.shape).astype(np.int8), f"random INT8, seed {a.random}"
+    elif a.image:
+        from x2c import media
+        img = media.load_image(a.image)
+        if test_x.ndim != 4 or test_x.shape[3] != 3 or test_x.shape[1] != test_x.shape[2]:
+            raise SystemExit(f"no picture adapter for the input shape {test_x.shape} (a square RGB NHWC input is)")
+        boxed, letter = media.letterbox(img, test_x.shape[1])
+        x, source = media.yolo_input(boxed), f"{a.image} ({img.shape[1]} x {img.shape[0]}, letterboxed to {test_x.shape[1]})"
+    else:
+        x, source = test_x, "the bundle's test input"
+    print(f"RUN {folder.as_posix()} on {source} (fast engine model over the bundle's X2 cells)")
+    r = run_bundle(folder, x, a.check_bytes, say=lambda s: print(s, flush=True))
+    out = folder / "run"
+    out.mkdir(parents=True, exist_ok=True)
+    y = r.pop("output")
+    np.save(out / "output.npy", y)
+    man = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    if a.image and y.ndim == 3 and y.shape[2] == 6:                       # (1, N, 6): boxes, score, class
+        from x2c import media
+        q = man["output"]
+        dets = media.yolo_detections(y, q["scale"][0], q["zero_point"][0], letter, test_x.shape[1])
+        r["detections"] = dets
+        media.save_json(dets, out / "detections.json")
+        media.draw_detections(img, dets, out / "result.png")
+        print(f"  {len(dets)} detections (score >= 0.25): "
+              + ", ".join(f"{d['name']} {d['score']}" for d in dets[:8]) + (" ..." if len(dets) > 8 else ""))
+        print(f"  wrote {(out / 'result.png').as_posix()} and detections.json")
+    if a.wav:
+        print(f"  wrote {wav_output(y, out, a.sample_rate, man['output']).as_posix()} ({a.sample_rate} Hz)")
+    t = r.get("tflite")
+    ok = r["bytes_checked_layers"]["exact"] == r["bytes_checked_layers"]["layers"] and (t is None or t["anchored_chain_exact"])
+    rep = {"bundle": folder.as_posix(), "input": source, "ok": ok, **r,
+           "evidence_level": "fast engine model over the X2 cells (== chip bytes on samples) + TFLite reference "
+                             "kernels; NOT the configured fabric, NOT silicon"}
+    (out / "run_report.json").write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")
+    print(f"RUN {'EXACT' if ok else 'MISMATCH'}   [{rep['evidence_level']}]   -> {(out / 'output.npy').as_posix()}")
+    return 0 if ok else 1
+
+
+# ====================================================================================================
+# x2c fix
+# ====================================================================================================
+_DOC_fix = "The fix agent: when a deploy is not exact, change the X2-path code until it is, on a new branch you review and merge.\n\n    x2c fix --workload deepgate --llm openrouter         # real model: it writes the fix (PAID, capped per task)\n    x2c fix --workload deepgate --demo-bug sign          # free: put a known bug in a throw-away workspace and watch\n                                                         #       the stand-in find and undo it (never pushed)\n    x2c fix --workload deepgate --demo-bug sign --llm openrouter   # the same demo with the real model (PAID)\n\nSteps (agents/repair.py): a git worktree of HEAD on branch fix/<workload>-<time> in .x2c_fix/ -> the deploy runs\nthere -> A3 names the cause -> the agent reads the code and edits ONLY the X2 path (x2_pack.py, chip_x2.py,\nx2_adapter.py) -> code checks: only allowed files changed, the deploy is VERIFIED again, the X2-path tests pass ->\ncommit + push the branch (--no-push keeps it local) -> you open the pull request and merge it. Nothing reaches main\nby itself, and a fix that does not pass every check is thrown away.\nReport: reports/fix_report.json"
+
+KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+
+
+def main_fix(argv=None):
+    ap = argparse.ArgumentParser(description=_DOC_fix, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--workload", choices=["deepgate", "mnist", "mobilenetv2"], required=True)
+    ap.add_argument("--llm", choices=["mock", "groq", "openrouter"], default="mock",
+                    help="who writes the fix (mock = a stand-in that knows only the demo bugs: free)")
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--demo-bug", choices=sorted(fa.DEMO_BUGS), default=None,
+                    help="put this known bug into the workspace first (demo; never pushed)")
+    ap.add_argument("--no-push", action="store_true", help="commit the fix on its branch but do not push it")
+    ap.add_argument("--keep", action="store_true", help="keep the workspace folder (.x2c_fix/...) afterwards")
+    ap.add_argument("--max-checks", type=int, default=3, help="how often the agent may run the checks")
+    ap.add_argument("--ir", default=None, help="deploy with this IR file (no BMsemi_Model)")
+    ap.add_argument("--synthetic", action="store_true", help="deploy with stand-in data (no BMsemi_Model)")
+    a = ap.parse_args(argv)
+    if a.llm in KEYS and not os.environ.get(KEYS[a.llm]):
+        from x2c.agents.llm import key_missing
+        sys.exit(key_missing(KEYS[a.llm]))
+    if a.llm == "mock" and not a.demo_bug:
+        print("note: --llm mock knows only the demo bugs; for a real bug use --llm openrouter (paid)")
+    if a.llm == "openrouter":
+        from x2c.agents.llm import OpenRouter
+        llm = OpenRouter(model=a.model)
+    elif a.llm == "groq":
+        from x2c.agents.llm import GroqLLM
+        llm = GroqLLM(model=a.model)
+    else:
+        llm = fa.MockFixLLM()
+    extra = (["--ir", str(Path(a.ir).resolve())] if a.ir else []) + (["--synthetic"] if a.synthetic else [])
+    print(f"FIX AGENT  workload={a.workload}  llm={a.llm}" + (" (stand-in: NOT a real model)" if a.llm == "mock" else "")
+          + (f"  demo bug={a.demo_bug}" if a.demo_bug else ""))
+    rec = fa.fix(a.workload, llm, demo_bug=a.demo_bug, deploy_extra=extra, push=not a.no_push,
+                 max_checks=a.max_checks, keep=a.keep)
+    ag = rec.get("agent") or {}
+    if ag:
+        print(f"  agent: {ag.get('stopped')} after {ag.get('steps')} tool calls, {rec.get('checks_used')} check run(s)"
+              + (f" | model {ag['model']}" if ag.get("model") else "") + (f" | cost ${ag['cost_usd']:.3f}" if ag.get("cost_usd") else "")
+              + (f" | llm error: {ag['llm_error'][:120]}" if ag.get("llm_error") else ""))
+        if (ag.get("answer") or {}).get("summary"):
+            print(f"  agent says (checked by code above, wording unchecked): {ag['answer']['summary'][:300]}")
+    for e in rec.get("edits", []):
+        print(f"  edit {e['path']}:\n    - {e['old'].strip()[:160]}\n    + {e['new'].strip()[:160]}")
+    print(f"RESULT: {rec.get('status')}")
+    out = paths.ROOT / "reports"
+    out.mkdir(exist_ok=True)
+    (out / "fix_report.json").write_text(json.dumps(rec, indent=2, default=str), encoding="utf-8")
+    print("report: reports/fix_report.json")
+    return 0 if rec.get("status") in ("fixed_pushed", "fixed_local", "fixed_demo", "nothing_to_fix") else 1

@@ -1,14 +1,14 @@
-"""
-Verification agent (A4) loop. The LLM decides WHICH tool to call; deterministic tools do the work.
-Guard rails: step limit, validated tool calls, bounded tool output, full JSONL audit log,
-and a final block of facts recomputed from the report by code (not by the LLM).
-"""
+"""Merged modules: verification_agent, test_agent."""
 import json
 from pathlib import Path
-
-from x2c.agents.llm_client import SYSTEM_PROMPT
+from x2c.agents.llm import SYSTEM_PROMPT
 from x2c.verification import tools
 from x2c.verification.matmul_check import make_cases
+
+
+# ====================================================================================================
+# verification_agent: Verification agent (A4) loop. The LLM decides WHICH tool to call; deterministic tools do the work.
+# ====================================================================================================
 
 MAX_RESULT_CHARS = 6000
 LOG_PATH = "reports/agent_log.jsonl"
@@ -59,7 +59,7 @@ def end_check(state, full_size):
 def run_agent(llm, goal, max_steps=6, log_path=LOG_PATH):
     """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockLLM, GroqLLM, test doubles). The facts are recomputed from the reports by code."""
-    from x2c.agents import harness
+    import x2c.agents.llm as harness
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     log = harness.jsonl_logger(log_path)
     state = {"steps": [], "reports": {}, "tools": [], "chip_used": False}
@@ -103,3 +103,64 @@ def run_agent(llm, goal, max_steps=6, log_path=LOG_PATH):
             "verified_model_workload_facts": tools.summarize_report(last_model) if last_model else None,
             "verified_chip_facts": _chip_facts() if chip_used else None,
             "warnings": warnings, "audit_log": log_path, **extra}
+
+
+# ====================================================================================================
+# test_agent: A4 test-generation agent. The LLM proposes test SPECS to close coverage gaps; code validates them, builds the matrices
+# ====================================================================================================
+
+PLANNER_TOOLS = ("coverage_gaps", "run_generated_tests")
+
+TEST_PROMPT = """You are the test-generation agent (A4) for a hardware verification flow.
+Goal: propose INDEPENDENT randomized and corner-case tests that exercise input classes the fixed suite misses.
+Rules:
+1. Call coverage_gaps first. It lists classes not yet covered and the spec format.
+2. Call run_generated_tests with specs aimed at the missing classes. Keep specs small and varied
+   (dims 1..12, int8 values -128..127). Use different seeds. You may call it again for remaining gaps.
+3. A spec has NO expected-value field. The Python oracle computes expected results; never try to supply them.
+4. Think like a hardware tester: overflow, extreme values, long accumulations, empty/sparse inputs, sign patterns.
+   Do not assume anything about the design under test; plan from coverage only.
+5. Finish with a short plain-text summary of what you covered and what remains."""
+
+
+def call_planner_tool(name, arguments):
+    if name not in PLANNER_TOOLS:
+        return {"error": f"tool '{name}' is not available to the test agent", "available": list(PLANNER_TOOLS)}
+    return tools.call_tool(name, arguments)
+
+
+def end_check__test_agent(tools_used):
+    """A4's end-of-turn check (the test planner): it looked at the coverage gaps first, at least one spec was accepted,
+    and no coverage class is left open (at most 2 send-backs). The oracle and the replay are code, as before."""
+    from x2c.verification import test_planner as tp
+    if "coverage_gaps" not in tools_used:
+        return "Call coverage_gaps first; it lists the classes the fixed suite misses and the spec format."
+    specs = tools.get_generated_specs()
+    if not specs:
+        return "No spec has been accepted yet. Call run_generated_tests with specs aimed at the missing classes."
+    missing = tp.coverage_gaps(specs)["missing"]
+    if missing:
+        return (f"These classes are still uncovered: {', '.join(map(str, missing[:10]))}. Call run_generated_tests again "
+                "with specs aimed at them.")
+    return None
+
+
+def plan_tests(llm, max_steps=5, log_path="reports/test_agent_log.jsonl"):
+    """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
+    send_tool_results (the stand-in MockPlannerLLM, GroqLLM, test doubles). The oracle and the replay are code."""
+    import x2c.agents.llm as harness
+    Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+    tools.reset_generated()
+    schemas = [s for s in tools.TOOL_SCHEMAS if s["name"] in PLANNER_TOOLS]
+    log = harness.jsonl_logger(log_path)
+    run = harness.run(llm, TEST_PROMPT, "Plan independent tests to close the coverage gaps.", max_steps=max_steps,
+                      max_model_calls=2 * max_steps + 4, log=log, catch_llm_errors=False,
+                      end_check=lambda reply, used: end_check__test_agent(used),
+                      tools=dict(schemas=schemas, call=call_planner_tool, force_final=False,
+                                  on_tool=lambda step, name, args, res: log("tool", step=step, tool=name, ok="error" not in res)))
+    final_text, stopped = run["text"], run["stopped"]
+    extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"], "cost_usd": run.get("cost_usd"), "llm_error": run["llm_error"]}
+    from x2c.verification import test_planner as tp
+    specs = tools.get_generated_specs()
+    return {"stopped": stopped, "summary": final_text, "specs": specs, "num_specs": len(specs),
+            "coverage_still_missing": tp.coverage_gaps(specs)["missing"], "audit_log": log_path, **extra}

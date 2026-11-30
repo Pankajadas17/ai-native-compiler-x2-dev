@@ -37,7 +37,7 @@ def load_image(path):
     import re
     path = Path(path)
     if path.suffix == ".txt" and re.search(r"_[RGB]_channel", path.name):
-        from x2c.verification.tflite_conv import read_image
+        from x2c.verification.tflite import read_image
         files = [path.with_name(re.sub(r"_[RGB]_channel", f"_{c}_channel", path.name)) for c in "RGB"]
         return np.asarray(read_image(*files), dtype=np.uint8)
     Image, _ = _pil()

@@ -25,7 +25,7 @@ from pathlib import Path
 
 from x2c import paths
 
-from x2c.chip.fabric_budget import efpga_view
+from x2c.chip.fabric import efpga_view
 from x2c.compiler import chip_x2
 from x2c.compiler.ir import MATRIX_OPS
 import importlib.util

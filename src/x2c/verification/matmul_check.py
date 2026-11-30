@@ -1,6 +1,6 @@
 """The first experiment (2x2 matmul on the BMsemi X2 simulator): golden result, comparison, test cases, report.
 
-Used by x2c bmsemi verify, the A4 verification agent and the BMsemi workloads.
+Used by the A4 verification agent and the BMsemi workloads.
 """
 import json
 import time
@@ -43,3 +43,29 @@ def write_report(results, path="reports/report.json"):
                "results": results}
     Path(path).write_text(json.dumps(summary, indent=2))
     return summary
+
+
+def run_one(name, A, B, x2_fn=None):
+    """One case: golden (NumPy) vs the X2 (default: BMsemi's simulator through x2c.bmsemi.x2_adapter); x2_fn is
+    injectable so tests can plug in a deliberately broken X2 (fault injection)."""
+    if x2_fn is None:
+        from x2c.bmsemi.x2_adapter import x2_matmul_report as x2_fn
+    exp = golden_matmul(A, B)
+    base = {"test": name, "shape": list(exp.shape), "expected": exp.tolist()}
+    try:
+        x2 = x2_fn(A, B)
+    except Exception as e:  # interface problems become structured failures, not crashes
+        return {**base, "actual": None, "passed": False, "reason": "exception",
+                "error": f"{type(e).__name__}: {e}", "max_abs_err": None}
+    return {**base, "actual": x2["output"].tolist(),
+            "total_cycles": x2["total_cycles"],
+            "energy_configured_subtotal_J": x2["energy_configured_subtotal_J"],
+            "energy_status": x2["energy_status"], "simulator_status": x2["final_status"],
+            "backend": x2["backend"], "physical_hardware": x2["physical_hardware"],
+            "source_commit": x2["source_commit"], **compare(exp, x2["output"])}
+
+
+def run_all(x2_fn=None, seed=0, n_random=20, report_path="reports/report.json"):
+    """The 25 fixed matmul cases (make_cases) through run_one, written to report_path."""
+    results = [run_one(n, A, B, x2_fn) for n, A, B in make_cases(seed=seed, n_random=n_random)]
+    return write_report(results, path=report_path)
