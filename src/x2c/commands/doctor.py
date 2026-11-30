@@ -24,7 +24,7 @@ def main_env(argv=None):
     if not (paths.BMSEMI / "bm_models" / "core" / "pe.py").exists():
         print("PROBLEM: BMsemi_Model folder not found inside the project folder. Clone it (see README)."); sys.exit(1)
     import numpy as np
-    from x2c.bmsemi.x2_adapter import x2_matmul_report
+    from x2c.verification.x2_checks import x2_matmul_report__x2_adapter as x2_matmul_report
     import BMsemi_Model.bm_models.core.pe as pe
     print("Simulator file:", pe.__file__)
     r = x2_matmul_report(np.array([[1, 2], [3, 4]]), np.array([[5, 6], [7, 8]]))

@@ -29,7 +29,7 @@ from x2c.chip.fabric import efpga_view
 from x2c.compiler import chip_x2
 from x2c.compiler.ir import MATRIX_OPS
 
-from x2c.bmsemi.platform_ops import map_layer          # BMsemi's own mapper: an independent cross-check
+from x2c.inputs.bmsemi_models import map_layer  # BMsemi's own mapper: an independent cross-check
 MAPPER_SOURCE = "BMsemi_Model core.map_layer (independent of this code)"
 
 HW_PATH = paths.ROOT / "specifications" / "hardware_config.json"

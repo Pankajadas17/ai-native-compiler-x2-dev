@@ -213,7 +213,7 @@ Runs on Linux (or WSL), because stages 2–6 need the chip tools.
 |---|---|---|---|
 | 1 | `environment` | tool versions, chip repo (fingerprint taken), BMsemi_Model, X2 model in use | everything the later stages need is present |
 | 2 | `operators` | `x2c chain --op all --target chip --runner native` | relu8, add8_sat and requant all PASS: Yosys vs NumPy, chip flow, bitstream, V0 audit, netlist simulation, timing ≥ 14 MHz. On a failure, A3's rule diagnosis appears in the row |
-| 3 | `formal` | `x2c formal` | 25/25: operators proved for all inputs, chip netlists equivalent, lint clean, engine bounded check, broken copies caught |
+| 3 | `formal` | `x2c formal` | 23/23: operators proved for all inputs, chip netlists equivalent, lint clean, engine bounded check, broken copies caught |
 | 4 | `engine` | reuses `chip_build/x2_engine2_4bit` if its source is unchanged (the `FORMAL` block is ignored), else `x2c build --example x2_engine2_4bit` | flow ok, V0 audit complete, fmax ≥ 14 MHz |
 | 5 | `x2-model` | `x2c sim x2 --sim` | Python X2 golden == the X2 developer's Verilog model |
 | 6 | `engine-sim` | `x2c sim engine2 --sim` | two-block engine exact on all layer kinds; cost-model error reported |
@@ -637,5 +637,5 @@ uv run pytest -q tests/test_cli.py   # every x2c command explains itself (--help
 
 The lint rules are in `pyproject.toml` (`[tool.ruff.lint]`); the code passes them with no exceptions except pytest
 fixtures imported by name. A command may need BMsemi_Model, the chip tools or an API key to run, never to show its
-help: modules that use BMsemi import it when a function is first called (`bmsemi/x2_adapter.py`,
-`bmsemi/platform_ops.py`), still with no silent fallback.
+help: modules that use BMsemi import it when a function is first called (`verification/x2_checks.py`,
+`inputs/bmsemi_models.py`), still with no silent fallback.

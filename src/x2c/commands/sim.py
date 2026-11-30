@@ -1,4 +1,4 @@
-"""Commands: sim_x2, sim_pack, sim_recombine, sim_bridge, sim_engine1, sim_engine2, sim_layers (one function per command: main_<name>)."""
+"""Commands: sim_x2, sim_pack, sim_recombine, sim_engine2, sim_layers (one function per command: main_<name>); the engine model helpers."""
 import argparse
 import copy
 import json
@@ -343,15 +343,11 @@ def main_recombine(argv=None):
 
 
 # ====================================================================================================
-# x2c sim_bridge
+# sim_bridge: the packing check's layers as X2 scenarios (the stand-alone host-bridge design is retired)
 # ====================================================================================================
-_DOC_bridge = "Host bridge check: the X2 controller (host bridge) on the eFPGA.\n\nA host drives hardware/designs/x2_bridge.v through its 30 pins only; the bridge feeds the chip's X2 primitive,\nsimulated by hardware/sim/RERAM_CIM_32x32_sim.v = the BM Labs X2 behavioral model wired exactly as src/fabric_wrapper.sv does.\nThe command streams are the packing check's layers (1-bit cells: the only cells the chip's X2 commands can program).\n\nUbuntu terminal:   x2c sim bridge --sim\nAny terminal:      x2c sim bridge          (re-checks logs already in chip_build/x2_bridge/)\nPer layer it checks: (1) every result equals the X2 golden model, (2) the results are identical to the packing check's\ndirect-to-X2 run, (3) the rebuilt layer output equals NumPy. Writes only to chip_build/x2_bridge_sim/."
 
 
 
-OUT__bridge = ROOT / "chip_build" / "x2_bridge_sim"
-SOURCES = [ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "hardware" / "designs" / "x2_bridge.v",
-           ROOT / "hardware" / "sim" / "x2_bridge_tb.v"]
 DIRECT = ROOT / "tests" / "fixtures" / "x2_pack"
 PARAMS = ("TARGET_SET1", "TARGET_SET2", "TARGET_RESET1", "TARGET_RESET2", "NO_OF_CLK_CYCLES", "COUNTER_VALUE",
           "TDC_TIME_OUT", "TDC_DEAD_TIME")
@@ -366,81 +362,12 @@ def layer_cases(hw1):
         yield k, pkg, X, xp.reference(W, X, a), sc, plan
 
 
-def check_log(k, pkg, X, ref, sc, plan, log_text, cols):
-    rep = compare(sc, log_text)
-    results, _, done = parse_log(log_text)
-    same_as_direct = None
-    direct = DIRECT / f"pack_{k}.sim.txt"
-    if direct.is_file():
-        same_as_direct = [l for l in log_text.splitlines() if l.startswith("R ")] == \
-                         [l for l in direct.read_text().splitlines() if l.startswith("R ")]
-    try:
-        y = rebuild_from_results(pkg, X, plan, results, cols)
-        numpy_ok = bool(np.array_equal(y, ref))
-    except ValueError:
-        numpy_ok = False
-    ok = rep["pass"] and numpy_ok and same_as_direct is not False
-    return {"layer": k, "pass": ok, "golden_match": rep["pass"], "same_as_direct": same_as_direct, "numpy_exact": numpy_ok,
-            "beats": len(sc.beats), "results": len(results), "mismatches": rep["mismatches"][:3], "problems": rep["bench_problems"][:3]}
-
-
-def main_bridge(argv=None):
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--sim", action="store_true")
-    ap.add_argument("--out", default=str(OUT__bridge))
-    a = ap.parse_args(argv)
-    hw1 = copy.deepcopy(load_hardware()); hw1["x2"]["cell_bits"] = 1
-    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    repo = before = None
-    if a.sim:
-        for tool in ("iverilog", "vvp"):
-            if not shutil.which(tool):
-                raise SystemExit(f"{tool} not on PATH (Ubuntu terminal, after the export line)")
-        repo = ChipRepo()
-        before = repo.tree_fingerprint()
-    rows, ok = [], True
-    print(f"{'layer':5s} {'beats':>6s} {'results':>7s}  {'= X2 golden':11s} {'= direct X2 run':15s} {'output = NumPy':14s}")
-    for k, pkg, X, ref, sc, plan in layer_cases(hw1):
-        log = out / f"bridge_{k}.log"
-        if a.sim:
-            vec = out / f"bridge_{k}.vec"
-            write_vectors(vec, sc)
-            vvp = out / f"bridge_{k}.vvp"
-            params = [f"-Px2_bridge_tb.{n}={v}" for n, v in zip(PARAMS, sc.cfg.as_list())]
-            r = subprocess.run(["iverilog", "-g2012", "-o", str(vvp), *params, str(repo.path(INPUT_FILES["x2_behavioral"])),
-                                *map(str, SOURCES)], capture_output=True, text=True)
-            if r.returncode:
-                raise SystemExit("iverilog failed:\n" + r.stderr[-2000:])
-            subprocess.run(["vvp", "-n", str(vvp), f"+VECTORS={vec}", f"+LOG={log}"], capture_output=True, text=True)
-        if not log.is_file():
-            rows.append({"layer": k, "pass": False, "problems": ["no log: run with --sim in the Ubuntu terminal"]})
-            ok = False
-            print(f"{k:5s} no log (run --sim in Ubuntu)")
-            continue
-        row = check_log(k, pkg, X, ref, sc, plan, log.read_text(), hw1["x2"]["cols"])
-        rows.append(row)
-        ok &= row["pass"]
-        yn = lambda v: "-" if v is None else ("yes" if v else "NO")
-        print(f"{k:5s} {row['beats']:6d} {row['results']:7d}  {yn(row['golden_match']):11s} {yn(row['same_as_direct']):15s} {yn(row['numpy_exact']):14s}")
-    if a.sim:
-        untouched = before == repo.tree_fingerprint()
-        print(f"chip repo read-only: {untouched}")
-        ok &= untouched
-    (out / "report.json").write_text(json.dumps({"all_pass": ok, "rows": rows}, indent=2) + "\n")
-    print(f"X2 BRIDGE CHECK: {'PASS' if ok else 'FAIL'}")
-    return 0 if ok else 1
-
-
 # ====================================================================================================
-# x2c sim_engine1
+# sim_engine1: the engine's Python model: layout, read order, recombination (the one-block RTL is retired)
 # ====================================================================================================
-_DOC_engine1 = "One-block engine check: the X2 engine (bridge + on-fabric recombination) end to end.\n\nA host drives hardware/designs/x2_engine.v through its pins only: it streams the packed command stream\n(the packing), sets the input slice of each COMPUTE pass, reads the finished partial outputs from the on-fabric\naccumulators, and adds row folds. The X2 block is the BM Labs behavioral model wired like the chip\n(hardware/sim/RERAM_CIM_32x32_sim.v). 1-bit cells only: the chip's commands cannot program 4-bit cells.\n\nUbuntu terminal:   x2c sim engine1 --sim\nAny terminal:      x2c sim engine1           (re-checks logs already in chip_build/x2_engine_sim/)\nPer layer: (1) every accumulator read equals the Python model of the engine, (2) the layer output rebuilt by the host\nequals NumPy. Writes only to chip_build/x2_engine_sim/."
 
 
 
-OUT__engine1 = ROOT / "chip_build" / "x2_engine_sim"
-SOURCES__engine1 = [ROOT / "hardware" / "sim" / "RERAM_CIM_32x32_sim.v", ROOT / "hardware" / "designs" / "x2_engine.v",
-           ROOT / "hardware" / "sim" / "x2_engine_tb.v"]
 
 
 def engine_layout(pkg):
@@ -537,55 +464,6 @@ def check(pkg, X, ref, text, order, nacc):
 def engine_model_by_order(pkg, X, counts, order):
     per = [engine_model(pkg, counts[p]) for p in range(X.shape[0])]
     return [per[p][ti] for p, ti in order]
-
-
-def main_engine1(argv=None):
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--sim", action="store_true")
-    ap.add_argument("--positions", type=int, default=2)
-    ap.add_argument("--seed", type=int, default=2026)
-    ap.add_argument("--out", default=str(OUT__engine1))
-    a = ap.parse_args(argv)
-    hw1 = copy.deepcopy(load_hardware()); hw1["x2"]["cell_bits"] = 1
-    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    repo = before = None
-    if a.sim:
-        for tool in ("iverilog", "vvp"):
-            if not shutil.which(tool):
-                raise SystemExit(f"{tool} not on PATH (Ubuntu terminal, after the export line)")
-        repo = ChipRepo(); before = repo.tree_fingerprint()
-    ok, rows = True, []
-    print(f"{'layer':5s} {'tiles':>5s} {'reads':>6s} {'cycles':>8s}  {'= engine model':14s} {'output = NumPy':14s}")
-    for k, pkg, X, ref, cfg in cases__engine1(hw1, a.positions, a.seed):
-        text_script, order, nacc = script(pkg, X, cfg)
-        log = out / f"engine_{k}.log"
-        if a.sim:
-            scr = out / f"engine_{k}.script"
-            scr.write_text(text_script)
-            vvp = out / f"engine_{k}.vvp"
-            params = [f"-Px2_engine_tb.{n}={v}" for n, v in zip(PARAMS, cfg.as_list())] + ["-Px2_engine_tb.CELL_BITS=1"]
-            r = subprocess.run(["iverilog", "-g2012", "-o", str(vvp), *params, str(repo.path(INPUT_FILES["x2_behavioral"])),
-                                *map(str, SOURCES__engine1)], capture_output=True, text=True)
-            if r.returncode:
-                raise SystemExit("iverilog failed:\n" + r.stderr[-2000:])
-            subprocess.run(["vvp", "-n", str(vvp), f"+SCRIPT={scr}", f"+LOG={log}"], capture_output=True, text=True)
-        if not log.is_file():
-            ok = False
-            rows.append({"layer": k, "pass": False, "problem": "no log: run with --sim in the Ubuntu terminal"})
-            print(f"{k:5s} no log (run --sim in Ubuntu)")
-            continue
-        row = {"layer": k, **check(pkg, X, ref, log.read_text(), order, nacc)}
-        rows.append(row)
-        ok &= row["pass"]
-        yn = lambda v: "yes" if v else "NO"
-        print(f"{k:5s} {pkg.tiles:5d} {row['reads']:6d} {str(row['cycles']):>8s}  {yn(row['model_match']):14s} {yn(row['numpy_exact']):14s}")
-    if a.sim:
-        untouched = before == repo.tree_fingerprint()
-        print(f"chip repo read-only: {untouched}")
-        ok &= untouched
-    (out / "report.json").write_text(json.dumps({"all_pass": ok, "rows": rows}, indent=2) + "\n")
-    print(f"X2 ENGINE CHECK: {'PASS' if ok else 'FAIL'}")
-    return 0 if ok else 1
 
 
 # ====================================================================================================
@@ -729,7 +607,7 @@ OUT__layers = ROOT / "chip_build" / "x2_layer_e2e"
 def layers_from_ir():
     from x2c.compiler.ir import build_ir_from_compiler_graph
     from x2c.inputs.sources import ReadOnlyRepo
-    from x2c.inputs.schemas import compiler_v2_workload
+    from x2c.inputs.bmsemi_models import compiler_v2_workload
     r = ReadOnlyRepo()
     g = build_ir_from_compiler_graph(r, compiler_v2_workload(r))
     return {n.name: {k: n.attrs[k] for k in ("K", "C", "R", "S", "groups")} for n in g.nodes if n.op in MATRIX_OPS}

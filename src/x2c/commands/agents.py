@@ -26,17 +26,17 @@ from x2c.compiler.ir import build_ir_from_chain_workload
 from x2c.compiler.ir import build_ir_from_compiler_graph
 from x2c.compiler.partition import load_hardware
 from x2c.inputs.sources import ReadOnlyRepo
-from x2c.inputs.schemas import all_workloads
-from x2c.inputs.schemas import tflite_workloads
-from x2c.inputs.schemas import YOLO_SPEC
-from x2c.inputs.schemas import YOLO_TFLITE
+from x2c.inputs.bmsemi_models import all_workloads
+from x2c.inputs.bmsemi_models import tflite_workloads
+from x2c.inputs.bmsemi_models import YOLO_SPEC
+from x2c.inputs.bmsemi_models import YOLO_TFLITE
 import x2c.verification.debug as cd
 import x2c.verification.debug as debug_tools
-from x2c.verification import faults
+import x2c.verification.x2_checks as faults
 import x2c.verification.mutation as pm
-from x2c.verification import tools
-from x2c.verification import workloads
-from x2c.verification.matmul_check import run_all
+import x2c.verification.agent_tools as tools
+import x2c.verification.x2_checks as workloads
+from x2c.verification.x2_checks import run_all
 from x2c.verification.rtl import BENCH_OPS
 from x2c.verification.rtl import OPS
 
@@ -297,7 +297,7 @@ def main_agent_a4(argv=None):
         sys.exit(key_missing(_KEYS[a.llm]))
 
     if a.inject_fault:
-        from x2c.verification import faults
+        import x2c.verification.x2_checks as faults
         tools.set_x2_backend(getattr(faults, a.inject_fault))
         print(f"[demo] deliberately broken X2 injected: {a.inject_fault}")
     llm = {"mock": lambda: MockLLM(), "openrouter": lambda: OpenRouter(model=a.model),          # openrouter: OpenAI's Agents SDK + end-of-turn check

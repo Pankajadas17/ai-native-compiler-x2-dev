@@ -1142,7 +1142,7 @@ def sample_positions(oy, ox, n, seed=0):
 def x2_acc(img, layer, positions, x2_fn=None):
     """The sampled outputs on the X2: signed inputs (pixel - 128), then + 128 * column sums."""
     if x2_fn is None:
-        from x2c.bmsemi.x2_adapter import x2_matmul_report as x2_fn
+        from x2c.verification.x2_checks import x2_matmul_report__x2_adapter as x2_fn
     w = layer["w"]
     K = w.shape[0]
     Wm = w.reshape(K, -1).T                                    # (R*S*C, K): one column per output channel

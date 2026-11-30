@@ -46,11 +46,11 @@ MANDATORY = {
                  "deploy/deepgate/report.json"],
     "agents": ["reports/agents/summary.json"],
 }
-MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo/report.json", "deploy/yolo/run/result.png",
+MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo26n/report.json", "deploy/yolo26n/run/result.png",
                                              "deploy/mnist/run/edge_map.png", "reports/fix_report.json",
                                              "deploy/tcam/report.json", "deploy/tcam/results.json",
-                                             "deploy/mobilenet_v2/report.json", "deploy/mobilenet_v2/run/top5.json"]
-NOT_IN_PROJECT = {"fp4llm": "FP4LLM (Qwen): in BMsemi_Model, not deployed by x2c"}
+                                             "deploy/keras_mobilenet_v2/report.json", "deploy/keras_mobilenet_v2/run/top5.json"]
+NOT_IN_PROJECT = {"fp4llm": "FP4LLM (Qwen), the team's language-model research track"}
 
 
 def _json(p):
@@ -127,6 +127,28 @@ def models_summary():
         si = (r.get("a1") or {}).get("silicon_estimate") or {}
         if si:
             m["latency_us"], m["latency_us_silicon_estimate"] = (r.get("a1") or {}).get("latency_us"), si.get("latency_us")
+        man = _json(f"deploy/{name}/manifest.json") or {}
+        if r.get("searches") is not None:
+            m["kind"], m["x2_ops"], m["reference"] = "TCAM search", "2 blocks", "the team's TCAM search"
+            m["run_ok"] = r.get("ok")                                         # the searches are its run
+        elif man:
+            m["kind"] = "converted to INT8 .tflite" if (d / "convert_report.json").is_file() else "INT8 .tflite"
+            m["x2_ops"] = sum((man.get("split") or {}).get("x2", {}).values())
+            m["host_by_tflite"] = sum(((man.get("split") or {}).get("host_by_tflite_kernel") or {}).values())
+            m["reference"] = "TFLite" + (" (every tensor)" if (r.get("checks") or {}).get("chained_exact") else "")
+            m["latency_us"] = (man.get("a1") or {}).get("latency_us")
+        else:
+            m["kind"], m["x2_ops"] = "team model", r.get("x2_layers")
+            m["reference"] = "the team's own code"
+        cr = _json(f"deploy/{name}/convert_report.json")
+        if cr:
+            m["convert_error_percent"] = (cr.get("check_vs_original") or {}).get("max_error_percent_of_range")
+        m["outputs"] = sorted(p.name for p in (d / "run").iterdir() if p.suffix in (".png", ".json", ".wav")
+                              and p.name != "run_report.json") if (d / "run").is_dir() else []
+        if (d / "results.txt").is_file():
+            m["outputs"] = ["results.json", "results.txt"]
+        if not m["outputs"] and (d / "run" / "output.npy").is_file():
+            m["outputs"] = ["output.npy"]
         m["pictures"] = sorted(p.name for p in (d / "run").glob("*.png")) if (d / "run").is_dir() else []
         out[name] = m
     return out
@@ -205,87 +227,165 @@ def _bmsemi():
     return {"commit": used or None, "pinned": pinned, "is_pinned": used == pinned} if used else {"commit": None, "pinned": pinned}
 
 
+OK, BAD, NA = "✅", "❌", "—"
+
+
+def _mark(v):
+    return OK if v is True else BAD if v is False else NA
+
+
+def _us(v):
+    if not v:
+        return NA
+    return f"{v / 1e6:.2f} s" if v >= 1e6 else f"{v / 1e3:.1f} ms" if v >= 1e3 else f"{v:.0f} µs"
+
+
+def verdict(s):
+    """(passed, [what failed]) for the whole run."""
+    bad = [f"missing output `{m}`" for m in s["missing_mandatory"]]
+    p, t, f = s.get("pipeline"), s.get("tests"), s.get("formal")
+    if p and p.get("verdict") == "FAIL":
+        bad += [f"pipeline stage **{x['stage']}**: {x['summary']}" for x in p["stages"] if x["status"] == "FAIL"] or ["pipeline failed"]
+    if t and t["failures"] + t["errors"]:
+        bad += [f"test `{x}`" for x in t["failed_tests"]] or [f"{t['failures'] + t['errors']} tests failed"]
+    for n, m in (s.get("models") or {}).items():
+        if m.get("deployed_ok") is False or m.get("run_ok") is False:
+            bad.append(f"model **{n}**: {'deploy' if m.get('deployed_ok') is False else 'run on a new input'} not exact")
+    if f and f.get("failed"):
+        bad.append("formal/lint: " + ", ".join(f["failed"]))
+    fx = (s.get("agents") or {}).get("fix_agent")
+    if fx and fx.get("status") not in ("fixed_demo", "fixed", None):
+        bad.append(f"fix agent: {fx.get('status')}")
+    return not bad, bad
+
+
 def markdown(s):
     for k in ("pipeline", "tests", "models", "efpga", "formal", "agents"):
         if isinstance(s.get(k), dict) and set(s[k]) == {"error"}:
             s = {**s, k: None, "errors": s.get("errors", []) + [f"{k}: {s[k]['error']}"]}
     s["efpga"] = s.get("efpga") or {"designs": {}, "operator_chain": None}
-    yes = lambda v: "PASS" if v is True else "FAIL" if v is False else "-"
-    L = [f"# Run results: `{s['run']}`", "", f"Commit `{s['commit']}`, collected {s['generated']}. "
-         f"Only outputs this run wrote are listed. Evidence: simulation and the chip flow, NOT silicon.", ""]
+    passed, bad = verdict(s)
+    env = os.environ
+    run_url = (f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+               if env.get("GITHUB_RUN_ID") else None)
+    num = env.get("GITHUB_RUN_NUMBER")
     b = s.get("bmsemi") or {}
-    if b.get("commit"):
-        L += [f"BMsemi_Model (the team's models) at commit `{b['commit'][:12]}`: "
-              + ("the pinned commit." if b.get("is_pinned") else f"NOT the pinned one (`{b['pinned'][:12]}`): the team's newest weights."), ""]
-    if s["missing_mandatory"]:
-        L += ["**Missing outputs this run should have made:**", ""] + [f"- `{m}`" for m in s["missing_mandatory"]] + [""]
-    else:
-        L += [f"All {len(MANDATORY.get(s['run'], []))} mandatory outputs for `{s['run']}` are present.", ""]
-    if s["pipeline"]:
-        p = s["pipeline"]
-        L += [f"## Pipeline: {p['verdict']} ({p['stages_passed']} stages, {p['seconds']} s)", "", "| stage | result | found |", "|---|---|---|"]
-        L += [f"| {x['stage']} | {x['status']} | {x['summary'].replace('|', '/')} |" for x in p["stages"]] + [""]
-    if s["tests"]:
-        t = s["tests"]
-        L += [f"## Tests: {t['passed']} passed, {t['failures'] + t['errors']} failed, {t['skipped']} skipped ({t['seconds']} s)", ""]
-        L += [f"- failed: `{x}`" for x in t["failed_tests"]] + ([""] if t["failed_tests"] else [])
-    if s["models"]:
-        L += ["## Models", "", "| model | deployed | replay | chip program | run | details |", "|---|---|---|---|---|---|"]
-        for n, m in s["models"].items():
-            det = []
-            if "detections" in m:
-                det.append(f"{m['detections']} detections")
-            if "tflite_values_different" in m:
-                det.append(f"vs TFLite: {m['tflite_values_different']} values differ")
-            if m.get("chip_program_layers"):
-                det.append(f"{m['chip_program_layers']} X2 layers in bytes")
+    team = (f"`{b['commit'][:7]}` ({'pinned' if b.get('is_pinned') else 'latest, NOT the pinned ' + b['pinned'][:7]})"
+            if b.get("commit") else "not used")
+    L = [f"# {OK if passed else BAD} x2c · `{s['run']}` run{' #' + num if num else ''} · {'PASSED' if passed else 'FAILED'}", "",
+         f"**Code** `{s['commit']}` · **Team models (BMsemi_Model)** {team} · **When** {s['generated']}", "",
+         "> Evidence: exact simulation (Python models, RTL with the chip's X2 model) and the real FABulous chip flow. "
+         "Not the configured fabric on silicon.", ""]
+    if bad:
+        L += ["## " + BAD + " What failed", ""] + [f"- {x}" for x in bad] + [""]
+
+    # ---- at a glance
+    rows = []
+    req = len(MANDATORY.get(s["run"], []))
+    if req:
+        rows.append(("Required outputs", _mark(not s["missing_mandatory"]), f"{req - len(s['missing_mandatory'])}/{req} present"))
+    p = s.get("pipeline")
+    if p:
+        rows.append(("Pipeline", _mark(p["verdict"] != "FAIL"), f"{p['stages_passed']} stages in {p['seconds'] / 60:.1f} min"))
+    t = s.get("tests")
+    if t:
+        rows.append(("Tests", _mark(not (t["failures"] + t["errors"])),
+                     f"{t['passed']} passed · {t['failures'] + t['errors']} failed · {t['skipped']} skipped ({t['seconds'] / 60:.1f} min)"))
+    ms = s.get("models") or {}
+    if ms:
+        good = sum(1 for m in ms.values() if m.get("deployed_ok") and m.get("run_ok") is not False)
+        rows.append(("Models on the chip path", _mark(good == len(ms)), f"{good}/{len(ms)} verified: {', '.join(ms)}"))
+    eng = (s["efpga"]["designs"] or {}).get("x2_engine2_4bit")
+    if eng:
+        rows.append(("Deployment engine (eFPGA)", _mark(eng.get("status") == "ok"),
+                     f"{eng.get('logic_cells')}/2160 logic cells · {eng.get('pins')}/36 pins · {eng.get('fmax_mhz')} MHz · "
+                     f"bitstream audit {eng.get('v0_audit')}"))
+    f = s.get("formal")
+    if f:
+        rows.append(("Formal proofs + lint", _mark(not f["failed"]), f"{f['passed']}/{f['total']}"))
+    ag = s.get("agents") or {}
+    if ag.get("fix_agent"):
+        fx = ag["fix_agent"]
+        rows.append(("Fix agent (A3 + repair)", _mark(fx["status"] in ("fixed_demo", "fixed")), f"planted bug → A3 named `{fx['a3_cause']}` → {fx['status']}"))
+    ev = ag.get("eval_agents")
+    if isinstance(ev, dict) and ev.get("rows"):
+        sc = [r.get("score") or [0, 0] for r in ev["rows"]]
+        rows.append(("Agents A1–A4", _mark(all(a == b for a, b in sc)), f"{sum(a for a, _ in sc)}/{sum(b for _, b in sc)} "
+                     f"(model `{ev.get('model')}`{', free stand-in' if ev.get('llm') == 'mock' else ''})"))
+    if rows:
+        L += ["## At a glance", "", "| | | |", "|---|:-:|---|"] + [f"| **{a}** | {m} | {d} |" for a, m, d in rows] + [""]
+
+    # ---- models
+    if ms:
+        L += ["## Models", "", "| Model | Verified | Ran on a new input | Kind | On the X2 | Checked against | Latency on the chip* | Outputs |",
+              "|---|:-:|:-:|---|---|---|---|---|"]
+        for n, m in ms.items():
+            note = []
+            if m.get("tflite_values_different"):
+                note.append(f"{m['tflite_values_different']} values differ")
+            if m.get("detections") is not None:
+                note.append(f"{m['detections']} detections")
             if "searches" in m:
-                det.append(f"{m['searches']} searches, {m['hits']} hits, same as the team's search"
-                           + (", Verilog X2 equal" if m.get("verilog_x2") else ""))
-            if m.get("latency_us_silicon_estimate"):
-                det.append(f"{m['latency_us']} us (silicon estimate {m['latency_us_silicon_estimate']} us)")
-            if m.get("weak_cells_percent") is not None:
-                det.append(f"{m['weak_cells_percent']} % cells on weak levels 14/15")
-            if m.get("pictures"):
-                det.append("pictures: " + ", ".join(m["pictures"]))
-            L.append(f"| {n} | {yes(m.get('deployed_ok'))} | {yes(m.get('replay_exact'))} | {yes(m.get('chip_program_ok'))} | "
-                     f"{yes(m.get('run_ok'))} | {'; '.join(det)} |")
-        L += [""] + [f"- {v}" for v in s["not_in_project"].values()] + [""]
+                note.append(f"{m['searches']} searches, {m['hits']} hits" + (", Verilog X2 equal" if m.get("verilog_x2") else ""))
+            run = _mark(m.get("run_ok")) + (f" {'; '.join(note)}" if note else "")
+            lat = _us(m.get("latency_us")) + (f" · {_us(m['latency_us_silicon_estimate'])} est." if m.get("latency_us_silicon_estimate") else "")
+            x2 = (f"{m['x2_ops']} matrix op{'s' if m['x2_ops'] != 1 else ''}" if isinstance(m.get("x2_ops"), int)
+                  else (m.get("x2_ops") or NA))
+            if m.get("host_by_tflite"):
+                x2 += f" ({m['host_by_tflite']} host ops by TFLite's kernel)"
+            kind = m.get("kind", NA) + (f" (±{m['convert_error_percent']} % vs original)" if m.get("convert_error_percent") is not None else "")
+            outs = ", ".join(f"`{o}`" for o in m.get("outputs") or []) or NA
+            L.append(f"| **{n}** | {_mark(m.get('deployed_ok'))} | {run} | {kind} | {x2} | {m.get('reference', NA)} | {lat} | {outs} |")
+        weak = [f"{n} {m['weak_cells_percent']} %" for n, m in ms.items() if m.get("weak_cells_percent")]
+        L += ["", "\\* A1's schedule at the chip clock; *est.* = programming × 2.665 verify pulses per 4-bit cell (team's INT4 study)."
+              + (f" Cells on the unreliable levels 14/15: {', '.join(weak)}." if weak else "")]
+        if s.get("not_in_project"):
+            L += ["Not deployed by x2c: " + "; ".join(s["not_in_project"].values()) + "."]
+        L += [""]
+
+    # ---- chip
     e = s["efpga"]
     if e["designs"] or e["operator_chain"]:
-        L += ["## FABulous eFPGA on the chip", "", "| design | status | logic cells | pins | Fmax (MHz) | V0 audit |", "|---|---|---|---|---|---|"]
-        L += [f"| {n} | {d.get('status')} | {d.get('logic_cells', '-')} | {d.get('pins', '-')} | {d.get('fmax_mhz', '-')} | {d.get('v0_audit', '-')} |"
-              for n, d in e["designs"].items()]
+        L += ["## Chip: FABulous eFPGA + two X2 blocks", "", "| Design | Status | Logic cells | Pins | Fmax | Bitstream audit |",
+              "|---|:-:|--:|--:|--:|--:|"]
+        L += [f"| {n} | {_mark(d.get('status') == 'ok')} | {d.get('logic_cells', NA)} | {d.get('pins', NA)} | "
+              f"{str(d.get('fmax_mhz')) + ' MHz' if d.get('fmax_mhz') else NA} | {d.get('v0_audit', NA)} |" for n, d in e["designs"].items()]
         if e["operator_chain"]:
-            L += ["", "A2's operators through the chip flow: " + ", ".join(f"{k} {v}" for k, v in e["operator_chain"].items())]
+            L += ["", "A2's operators built and simulated on the chip: " + " · ".join(f"`{k}` {_mark(v == 'PASS')}" for k, v in e["operator_chain"].items())]
         L += [""]
-    if s["formal"]:
-        f = s["formal"]
-        L += [f"## Formal proofs and lint: {f['passed']}/{f['total']}" + (f" (failed: {', '.join(f['failed'])})" if f["failed"] else ""), ""]
-    if s["agents"]:
-        L += ["## Agents", ""]
-        fx = s["agents"].get("fix_agent")
-        if fx:
-            L.append(f"- fix agent on DeepGate, planted bug `{fx['demo_bug']}`: A3 named `{fx['a3_cause']}`, result **{fx['status']}** ({fx['final_check']})")
-        ev = s["agents"].get("eval_agents")
-        if isinstance(ev, dict) and ev.get("rows"):
-            L += ["", f"Agent evaluation (model: `{ev.get('model')}`"
-                  + (", a free stand-in: it checks the agents' code and checks, not a real model's skill" if ev.get("llm") == "mock" else "")
-                  + ")", "", "| agent | task | score | result | cost (US$) |", "|---|---|---|---|---|"]
-            for r in ev["rows"]:
-                sc = r.get("score") or [None, None]
-                L.append(f"| {r.get('agent')} | {r.get('task')} | {sc[0]}/{sc[1]} | {r.get('result')} | {r.get('cost_usd')} |")
-            L.append("")
-        for k in s["agents"]:
-            if k not in ("fix_agent", "eval_agents"):
-                L.append(f"- `{k}`: see `agents/` in the download")
+
+    # ---- tests, agents, pipeline stages (details)
+    if t and t["failed_tests"]:
+        L += ["## Failed tests", ""] + [f"- `{x}`" for x in t["failed_tests"]] + [""]
+    if isinstance(ev, dict) and ev.get("rows"):
+        L += ["## Agents", "", f"Model: `{ev.get('model')}`" + (" — a free stand-in: these scores check the agents' code and "
+              "checks, not a real model's skill." if ev.get("llm") == "mock" else ""), "",
+              "| Agent | Task | Score | Result | Cost |", "|---|---|:-:|---|--:|"]
+        for r in ev["rows"]:
+            sc = r.get("score") or [None, None]
+            cost = r.get("cost_usd")
+            L.append(f"| {r.get('agent')} | {r.get('task')} | {_mark(sc[0] == sc[1])} {sc[0]}/{sc[1]} | {r.get('result')} | "
+                     f"{'$%.2f' % cost if isinstance(cost, (int, float)) else NA} |")
         L += [""]
+    if p:
+        L += ["<details><summary><b>Pipeline stages</b> (" + p["stages_passed"] + ")</summary>", "",
+              "| Stage | | What it found |", "|---|:-:|---|"]
+        L += [f"| {x['stage']} | {_mark({'PASS': True, 'FAIL': False}.get(x['status']))} | {x['summary'].replace('|', '/')} |"
+              for x in p["stages"]]
+        L += ["", "</details>", ""]
     if s.get("errors"):
         L += ["## Could not be summarised", ""] + [f"- {x}" for x in s["errors"]] + [""]
-    L += ["## Files in the download", "", "| area | files | what |", "|---|---|---|"]
-    L += [f"| `{a}/` | {n} | {AREAS[a][0]} |" for a, n in s["files"].items()]
+
+    # ---- the download
+    name = f"results-{s['run']}-{num}" if num else f"results-{s['run']}"
+    where = f"[the Artifacts section of this run]({run_url}#artifacts)" if run_url else "this run's Artifacts"
+    L += ["## All files", "", f"Everything above, plus every report, log, picture and bitstream, is in the **`{name}`** download "
+          f"({where}): `summary.md`, `summary.json` and one folder per area.", "",
+          "<details><summary>What each folder holds</summary>", "", "| Folder | Files | Contents |", "|---|--:|---|"]
+    L += [f"| `{a}/` | {n} | {AREAS[a][0]} |" for a, n in s["files"].items() if n]
     if s["not_copied"]:
-        L += ["", "Listed but not copied (too large): " + "; ".join(s["not_copied"])]
+        L += ["", "Listed but not copied (over 25 MB): " + "; ".join(s["not_copied"])]
+    L += ["", "</details>"]
     return "\n".join(L) + "\n"
 
 
@@ -300,7 +400,7 @@ def main(argv=None):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     copied, skipped = collect(out)
-    s = {"run": a.run, "commit": _commit(), "bmsemi": _bmsemi(), "generated": time.strftime("%Y-%m-%d %H:%M %Z"),
+    s = {"run": a.run, "commit": _commit(), "bmsemi": _bmsemi(), "generated": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
          "missing_mandatory": [m for m in MANDATORY.get(a.run, []) if not (ROOT / m).is_file()],
          "pipeline": safe(pipeline_summary), "tests": safe(tests_summary), "models": safe(models_summary),
          "efpga": safe(efpga_summary), "formal": safe(formal_summary), "agents": safe(agents_summary), "not_in_project": NOT_IN_PROJECT,

@@ -112,12 +112,12 @@ jobs:
         if: env.RUN == 'demo' && (success() || failure())
         run: |
           set -o pipefail
-          uv run --with ai-edge-litert==2.4.1 x2c deploy --tflite BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite --name yolo 2>&1 | tee demo_logs/02_yolo_deploy.txt
+          uv run --with ai-edge-litert==2.4.1 x2c deploy yolo26n 2>&1 | tee demo_logs/02_yolo_deploy.txt
       - name: "Demo: YOLO26n on a photo (the team's bus.jpg)"
         if: env.RUN == 'demo' && (success() || failure())
         run: |
           set -o pipefail
-          uv run --with ai-edge-litert==2.4.1 --with pillow x2c run deploy/yolo --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/03_yolo_run.txt
+          uv run --with ai-edge-litert==2.4.1 --with pillow x2c run deploy/yolo26n --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/03_yolo_run.txt
       - name: "Demo: MNIST on the team's sample digit"
         if: env.RUN == 'demo' && (success() || failure())
         run: |
@@ -132,7 +132,7 @@ jobs:
         run: |
           set -o pipefail
           F=$(uv run python -c "from tests.helpers import FIXTURES; print(FIXTURES)")
-          uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model "$F/tflite/mobilenet_v2.tflite" --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/06_any_model.txt
+          uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model "$F/tflite/keras_mobilenet_v2.tflite" --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/06_any_model.txt
       - name: "Demo: fix agent on a planted bug (free)"
         if: env.RUN == 'demo' && (success() || failure())
         run: |

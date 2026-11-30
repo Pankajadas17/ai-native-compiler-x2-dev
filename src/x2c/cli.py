@@ -47,8 +47,6 @@ GROUPS = {
         "sim x2": ("commands.sim:main_x2", LINUX, "Python X2 golden == the X2 developer's Verilog model"),
         "sim pack": ("commands.sim:main_pack", LINUX, "weight packing and command stream"),
         "sim recombine": ("commands.sim:main_recombine", LINUX, "recombiner Verilog"),
-        "sim bridge": ("commands.sim:main_bridge", LINUX, "fabric <-> X2 bridge"),
-        "sim engine1": ("commands.sim:main_engine1", LINUX, "engine with one X2 block"),
         "sim engine2": ("commands.sim:main_engine2", LINUX, "engine with two X2 blocks (the deployment engine)"),
         "sim layers": ("commands.sim:main_layers", LINUX, "every real MobileNetV2 layer shape"),
     },
@@ -119,7 +117,7 @@ def _exit_code(code):
 
 
 def status():
-    from x2c.verification.chip_tools import chip_status
+    from x2c.verification.agent_tools import chip_status__chip_tools as chip_status
     print(json.dumps(chip_status(), indent=1, default=str))
     return 0
 

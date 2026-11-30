@@ -24,7 +24,7 @@ the chip repo's behavioral model and the engine runs as RTL in simulation, not y
 | YOLO26n (fully INT8, 640 x 640) | all 102 convs exact on the X2 path; all 440 ops exact chained; new images: 0 of 1800 output values differ from TFLite | `x2c eval yolo-int8`, `x2c deploy --tflite`, `x2c run` |
 | Deployment | MobileNetV2 17/17 layers exact on the engine RTL; MNIST, DeepGate exact | `x2c deploy --sim` |
 | Engine | 1790/2160 logic cells, 35/36 pins, both X2, 15.3 MHz; two blocks cut latency 43-54 %; cycle model within 0.04 % | `x2c build`, `x2c sim engine2 --sim` |
-| Formal | 25/25 proofs and checks | `x2c formal` |
+| Formal | 23/23 proofs and checks | `x2c formal` |
 | Pipeline | 11/11 stages | `x2c pipeline` |
 | Test strength | planted bugs: RTL checkers 107/107 caught, compiler Python 1395/1395 caught (harmless ones explained) | `x2c eval mutation`, `x2c eval code-mutants` |
 
@@ -115,7 +115,7 @@ would extend it to the big convs.
 
 ## Formal proofs
 
-25/25 (`x2c formal`): the operators and the epilogue's requant equal independent specifications for **all** inputs (Yosys SAT), the
+23/23 (`x2c formal`): the operators and the epilogue's requant equal independent specifications for **all** inputs (Yosys SAT), the
 chip-synthesized netlists equal their RTL, Verilator lint is clean, the engine handshake passes a bounded check, and
 deliberately broken copies are caught. The proof found a real bug in the chip's stock signed-multiply map (below).
 

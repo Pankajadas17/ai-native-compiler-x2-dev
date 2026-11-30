@@ -2,8 +2,8 @@
 import json
 from pathlib import Path
 from x2c.agents.llm import SYSTEM_PROMPT
-from x2c.verification import tools
-from x2c.verification.matmul_check import make_cases
+import x2c.verification.agent_tools as tools
+from x2c.verification.x2_checks import make_cases
 
 
 # ====================================================================================================
@@ -28,7 +28,7 @@ def _compact(result):
 
 def _chip_facts():
     """Chip facts recomputed by code from the reports at the end (never the LLM's wording)."""
-    from x2c.verification.chip_tools import chip_status
+    from x2c.verification.agent_tools import chip_status__chip_tools as chip_status
     try:
         return chip_status()
     except Exception as e:  # noqa: BLE001  -- a broken report must not break the agent's result
@@ -132,13 +132,13 @@ def call_planner_tool(name, arguments):
 def end_check__test_agent(tools_used):
     """A4's end-of-turn check (the test planner): it looked at the coverage gaps first, at least one spec was accepted,
     and no coverage class is left open (at most 2 send-backs). The oracle and the replay are code, as before."""
-    from x2c.verification import test_planner as tp
+    import x2c.verification.agent_tools as tp
     if "coverage_gaps" not in tools_used:
         return "Call coverage_gaps first; it lists the classes the fixed suite misses and the spec format."
     specs = tools.get_generated_specs()
     if not specs:
         return "No spec has been accepted yet. Call run_generated_tests with specs aimed at the missing classes."
-    missing = tp.coverage_gaps(specs)["missing"]
+    missing = tp.coverage_gaps__test_planner(specs)["missing"]
     if missing:
         return (f"These classes are still uncovered: {', '.join(map(str, missing[:10]))}. Call run_generated_tests again "
                 "with specs aimed at them.")
@@ -160,7 +160,7 @@ def plan_tests(llm, max_steps=5, log_path="reports/test_agent_log.jsonl"):
                                   on_tool=lambda step, name, args, res: log("tool", step=step, tool=name, ok="error" not in res)))
     final_text, stopped = run["text"], run["stopped"]
     extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"], "cost_usd": run.get("cost_usd"), "llm_error": run["llm_error"]}
-    from x2c.verification import test_planner as tp
+    import x2c.verification.agent_tools as tp
     specs = tools.get_generated_specs()
     return {"stopped": stopped, "summary": final_text, "specs": specs, "num_specs": len(specs),
-            "coverage_still_missing": tp.coverage_gaps(specs)["missing"], "audit_log": log_path, **extra}
+            "coverage_still_missing": tp.coverage_gaps__test_planner(specs)["missing"], "audit_log": log_path, **extra}

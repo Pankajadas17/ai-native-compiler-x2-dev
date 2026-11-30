@@ -712,8 +712,6 @@ ENGINE_MUTANT = ("(s2_writes && s2_idx == s1_idx) ? nxt_full : acc[s1_idx]", "ac
 LINT_DESIGNS = {             # top -> files (ours); the X2 primitive declaration comes from the chip repo, read-only
     "relu8": ["hardware/operators/relu8.v"], "add8_sat": ["hardware/operators/add8_sat.v"], "requant_i32_i8": ["hardware/operators/requant_i32_i8.v"],
     "x2_recombiner": ["hardware/designs/x2_recombiner.v"],
-    "x2_bridge": ["hardware/designs/x2_bridge.v"],
-    "x2_engine_4bit": ["hardware/designs/x2_engine_4bit.v", "hardware/designs/x2_engine.v"],
     "x2_engine2_4bit": ["hardware/designs/x2_engine2_4bit.v", "hardware/designs/x2_engine2.v"],
     "x2_vendor_cfg": ["hardware/designs/x2_vendor_cfg.sv"],
     "x2_epilogue": ["hardware/operators/x2_epilogue.v"],

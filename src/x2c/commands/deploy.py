@@ -47,7 +47,7 @@ def load_ir(workload, path=None):
         return IRGraph.from_dict(json.loads(Path(path).read_text()))
     from x2c.compiler.ir import build_ir_from_chain_workload, build_ir_from_compiler_graph
     from x2c.inputs.sources import ReadOnlyRepo
-    from x2c.inputs.schemas import compiler_v2_workload, deepgate_workload, mnist_workload
+    from x2c.inputs.bmsemi_models import compiler_v2_workload, deepgate_workload, mnist_workload
     r = ReadOnlyRepo()
     if workload == "mobilenetv2":
         return build_ir_from_compiler_graph(r, compiler_v2_workload(r))
@@ -285,7 +285,7 @@ def main_deploy(argv=None):
                "note": "per simulated layer, tiles alternating over both X2 blocks; skipped layers (--max-tiles) use the 4-bit "
                        "Python path; host steps (im2col, adds, pool) not counted"}
     try:
-        from x2c.verification.chip_tools import chip_status
+        from x2c.verification.agent_tools import chip_status__chip_tools as chip_status
         chip = chip_status()
     except Exception as e:  # noqa: BLE001
         chip = {"error": f"{type(e).__name__}: {e}"}

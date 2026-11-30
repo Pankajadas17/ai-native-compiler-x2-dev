@@ -16,7 +16,7 @@ checked against an independent reference, and that check, not an agent, decides 
 | **The team's TCAM** | 32 keys on the two X2 blocks, every search equal to the team's own search code and to their ZCU106 run on bus.jpg |
 | **Deployment** | MobileNetV2: 17/17 layers exact on the engine RTL, 4.30 M cycles measured, A1's prediction within 0.004 % |
 | **Engine** | 1790/2160 logic cells, 35/36 pins, both X2 crossbars, 15.3 MHz, bitstream audited bit for bit; two X2 blocks cut latency 43-54 % |
-| **Formal** | 25/25; the proof found a signed-multiply bug in the chip's stock hard-multiplier map |
+| **Formal** | 23/23; the proof found a signed-multiply bug in the chip's stock hard-multiplier map |
 | **Test strength** | planted bugs: RTL checkers 107/107 caught, compiler Python 1395/1395 caught (harmless changes proven or explained) |
 
 The size of a real detector is a finding in itself: YOLO26n needs 38,034 X2 tiles and about 5.9 GB of host bytes per

@@ -52,7 +52,7 @@ from x2c.compiler.partition import propose_partition_baseline
 from x2c.compiler.partition import validate_partition
 import x2c.verification.debug as cd
 import x2c.verification.chain as cc
-from x2c.verification import chip_tools as ct
+import x2c.verification.agent_tools as ct
 import x2c.verification.chain as fc
 import x2c.verification.rtl as F
 from x2c.verification.bitstream_audit import audit_against_fasm
@@ -1500,7 +1500,7 @@ def test_bad_override_is_an_error(repo, monkeypatch, tmp_path):
 
 
 # ====================================================================================================
-# test_chip_tools.py: A4 on the BM Labs chip: verification/chip_tools.py and the three tools registered in verification/tools.py.
+# test_chip_tools.py: A4 on the BM Labs chip: verification/agent_tools.py and the three tools registered in verification/agent_tools.py.
 # ====================================================================================================
 sys.path.insert(0, str(ROOT))
 
@@ -1523,7 +1523,7 @@ def tree(tmp_path, fmax_line=None):
 
 
 def test_status_from_recorded_reports(tmp_path):
-    s = ct.chip_status(tree(tmp_path))
+    s = ct.chip_status__chip_tools(tree(tmp_path))
     assert s["project_clock_mhz"] == 14.0 and "NOT silicon" in s["evidence_level"]
     assert s["chain"]["all_pass"] and set(s["chain"]["verdicts"]) == {"relu8", "add8_sat", "requant_i32_i8"}
     d = s["designs"]["x2_engine2"]
@@ -1539,7 +1539,7 @@ def test_status_from_recorded_reports(tmp_path):
 
 
 def test_nothing_run_yet(tmp_path):
-    s = ct.chip_status(tmp_path)
+    s = ct.chip_status__chip_tools(tmp_path)
     assert s["chain"]["status"] == "not run" and "--target chip" in s["chain"]["how"]
     assert all(v["status"] == "not run" for v in s["designs"].values())
     assert s["two_block_engine"]["how"].startswith("x2c sim engine2")
@@ -1547,19 +1547,19 @@ def test_nothing_run_yet(tmp_path):
 
 def test_fmax_is_judged_against_the_project_clock(tmp_path):
     slow = "Info: Max frequency for clock 'clk': 13.90 MHz (PASS at 12.00 MHz)\n"         # nextpnr says PASS at its 12 MHz
-    d = ct.chip_status(tree(tmp_path, slow))["designs"]["x2_engine2"]
+    d = ct.chip_status__chip_tools(tree(tmp_path, slow))["designs"]["x2_engine2"]
     assert d["fmax_mhz"] == 13.9 and d["meets_project_clock"] is False
 
 
 def test_bad_layer_positions():
     with pytest.raises(ValueError):
-        ct.run_chip_layers(positions=0)
+        ct.run_chip_layers__chip_tools(positions=0)
 
 
 # ---------------------------------------------------------------- registered tools and the agent (project machine)
 def test_tools_are_registered_and_guarded():
     pytest.importorskip("BMsemi_Model")       # the adapter loads without it now; these tests use the simulator
-    from x2c.verification import tools
+    import x2c.verification.agent_tools as tools
     assert {"chip_status", "chip_schedule", "run_chip_layers"} <= set(tools.TOOLS)
     assert {s["name"] for s in tools.TOOL_SCHEMAS} == set(tools.TOOLS)
     assert "positions must be between 1 and 16" in tools.call_tool("run_chip_layers", {"positions": 99})["error"]
@@ -1585,12 +1585,12 @@ def test_agent_adds_chip_facts_recomputed_by_code(tmp_path):
 def test_real_schedule_and_layers():
     pytest.importorskip("x2c.inputs.sources")
     try:
-        s = ct.chip_schedule()
+        s = ct.chip_schedule__chip_tools()
     except Exception as e:  # noqa: BLE001
         pytest.skip(f"BMsemi_Model not available: {e}")
     assert s["x2_tiles"] == 64 and s["best"]["latency_cycles"] <= s["today"]["latency_cycles"]
     assert s["best"]["latency_us"] == round(s["best"]["latency_cycles"] / 14.0, 1)
-    r = ct.run_chip_layers(positions=1)
+    r = ct.run_chip_layers__chip_tools(positions=1)
     assert r["exit_code"] == 0 and r["layers"] == r["4bit_exact"] == 17
 
 

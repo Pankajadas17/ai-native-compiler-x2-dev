@@ -57,13 +57,13 @@ from x2c.verification.rtl import vectors_for
 
 
 # ====================================================================================================
-# test_x2_bridge.py: The X2 controller (host bridge) on the eFPGA.
+# test_x2_bridge.py: How the engine's RTL meets the chip's X2 primitive (the stand-alone host bridge is retired:
+# x2_engine2.v contains its protocol).
 # ====================================================================================================
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-FIX = FIXTURES / "x2_bridge"
 PRIM = "ip/extra-tiles/primitives/RERAM_CIM_32x32/yosys/primitives/RERAM_CIM_32x32.v"
 
 
@@ -91,12 +91,11 @@ def _connections(text, instance_marker):
     return set(re.findall(r"\.([A-Za-z_][A-Za-z0-9_]*)\s*\(", body))
 
 
-def test_bridge_connects_every_primitive_port(repo):
+def test_engine_connects_every_primitive_port_of_both_blocks(repo):
     prim = set(re.findall(r"(?:input|output)\s+wire\s+([A-Z_0-9]+)", repo.read_text(PRIM)))
     assert len(prim) == 58
-    bridge = (ROOT / "hardware" / "designs" / "x2_bridge.v").read_text()
-    conns = _connections(bridge, ") x2 (")
-    assert prim == conns
+    engine = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text()
+    assert _connections(engine, ") x2_0 (") == prim and _connections(engine, ") x2_1 (") == prim
 
 
 def test_sim_stand_in_wires_the_macro_like_the_chip(repo):
@@ -113,31 +112,8 @@ def test_primitive_exposes_two_of_three_error_bits(repo):
     assert "ERROR2" not in repo.read_text(PRIM) and "ERROR1" in repo.read_text(PRIM)
 
 
-@pytest.mark.parametrize("layer", ["conv", "dw", "pw", "fc"])
-def test_recorded_bridge_runs(hw1, layer):
-    case = next(c for c in bc.layer_cases(hw1) if c[0] == layer)
-    k, pkg, X, ref, sc, plan = case
-    row = bc.check_log(k, pkg, X, ref, sc, plan, (FIX / f"bridge_{k}.log").read_text(), hw1["x2"]["cols"])
-    assert row["golden_match"] and row["same_as_direct"] and row["numpy_exact"], row
-
-
-def test_a_corrupted_log_is_caught(hw1):
-    k, pkg, X, ref, sc, plan = next(bc.layer_cases(hw1))
-    lines = (FIX / f"bridge_{k}.log").read_text().splitlines()
-    i = next(n for n, l in enumerate(lines) if l.startswith("R 2 "))       # first COMPUTE result
-    f = lines[i].split(); f[3] = str(int(f[3]) + 1); lines[i] = " ".join(f)
-    row = bc.check_log(k, pkg, X, ref, sc, plan, "\n".join(lines) + "\n", hw1["x2"]["cols"])
-    assert not row["pass"] and not row["golden_match"] and not row["numpy_exact"]
-
-
-def test_live_simulation(tmp_path):
-    if not (shutil.which("iverilog") and shutil.which("vvp")):
-        pytest.skip("iverilog not on PATH (expected on Windows; run x2c sim bridge --sim in Ubuntu)")
-    assert bc.main_bridge(["--sim", "--out", str(tmp_path)]) == 0
-
-
 # ====================================================================================================
-# test_x2_engine.py: One-block X2 engine (bridge + on-fabric recombination).
+# test_x2_engine.py: The engine's recombination rule (on-fabric accumulators) against recorded runs; the RTL is x2_engine2.v.
 # ====================================================================================================
 sys.path.insert(0, str(ROOT))
 
@@ -195,16 +171,10 @@ def test_stand_in_delays_every_output():
 
 
 def test_engine_rtl_states_the_same_rule():
-    rtl = (ROOT / "hardware" / "designs" / "x2_engine.v").read_text()
+    rtl = (ROOT / "hardware" / "designs" / "x2_engine2.v").read_text()
     for frag in ("CPW   = 2 * ((8 + CELL_BITS - 1) / CELL_BITS)", "slot    = r_col % CPW", "r_neg   = (slot >= HALF)",
-                 "r_shift = (slot % HALF) * CELL_BITS + (slice ? SPLIT : 0)", "r_acc   = r_col / CPW"):
+                 "r_shift = (slot % HALF) * CELL_BITS + (r_slice ? SPLIT : 0)", "r_acc   = r_col / CPW"):
         assert frag in rtl, frag
-
-
-def test_live_simulation_x2_engine(tmp_path):
-    if not (shutil.which("iverilog") and shutil.which("vvp")):
-        pytest.skip("iverilog not on PATH (expected on Windows; run x2c sim engine1 --sim in Ubuntu)")
-    assert ec.main_engine1(["--sim", "--out", str(tmp_path)]) == 0
 
 
 # ====================================================================================================
@@ -1114,7 +1084,7 @@ def test_real_tiny_mobilenetv2(hw__x2_schedule, tmp_path):
     from x2c.agents.llm import MockMappingLLM
     from x2c.compiler.ir import build_ir_from_compiler_graph
     from x2c.inputs.sources import ReadOnlyRepo
-    from x2c.inputs.schemas import compiler_v2_workload
+    from x2c.inputs.bmsemi_models import compiler_v2_workload
     try:
         repo = ReadOnlyRepo()
     except Exception as e:  # noqa: BLE001

@@ -157,7 +157,7 @@ def st_engine(ctx):
         rc, sec = _run("engine", [PY, "-m", "x2c", "build", "--example", "x2_engine2_4bit"], ctx["log"])
         rep = _json("chip_build/x2_engine2_4bit/flow_report.json") or {}
         action = "rebuilt"
-    from x2c.verification.chip_tools import chip_status
+    from x2c.verification.agent_tools import chip_status__chip_tools as chip_status
     s = (chip_status().get("designs") or {}).get("x2_engine2_4bit", {})
     facts = {"action": action, **{k: s.get(k) for k in ("logic_cells", "pins", "x2_blocks", "v0_audit", "fmax_mhz", "meets_project_clock")},
              "bitstream_bytes": rep.get("bitstream_bytes")}
@@ -175,7 +175,7 @@ def st_x2_model(ctx):
 
 def st_engine_sim(ctx):
     rc, sec = _run("engine-sim", [PY, "-m", "x2c", "sim", "engine2", "--sim"], ctx["log"])
-    from x2c.verification.chip_tools import chip_status
+    from x2c.verification.agent_tools import chip_status__chip_tools as chip_status
     t = chip_status().get("two_block_engine") or {}
     if rc != 0:
         return False, t, f"simulation failed: {_tail(ctx['log'])}"
@@ -260,7 +260,7 @@ def st_run(ctx):
 
 
 def st_status(ctx):
-    from x2c.verification.chip_tools import chip_status
+    from x2c.verification.agent_tools import chip_status__chip_tools as chip_status
     s = chip_status()
     (OUT / "chip_status.json").write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
     if not ctx.get("repo"):

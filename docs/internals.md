@@ -11,8 +11,8 @@ The X2 golden model, weight packing, recombiner, bridge, the one- and two-block 
 - [X2 golden model: `x2c sim x2`](#x2-golden-model-x2c-sim-x2)
 - [Weight packing: `x2c sim pack`](#weight-packing-x2c-sim-pack)
 - [Recombiner: `x2c sim recombine`](#recombiner-x2c-sim-recombine)
-- [Host bridge: `x2c sim bridge`](#host-bridge-x2c-sim-bridge)
-- [One-block engine: `x2c sim engine1`](#one-block-engine-x2c-sim-engine1)
+- [Host bridge (retired)](#host-bridge-retired)
+- [One-block engine (retired)](#one-block-engine-retired)
 - [Two-block engine: `x2c sim engine2`](#two-block-engine-x2c-sim-engine2)
 - [The conv epilogue on the chip: `x2_engine2_epi`](#the-conv-epilogue-on-the-chip-x2_engine2_epi)
 - [Real layers end to end: `x2c sim layers`](#real-layers-end-to-end-x2c-sim-layers)
@@ -118,7 +118,10 @@ prints fully defined values as plain decimals (`= 2147483647.`), so 337 of 636 r
 | `pool` | 1 | not built | kind and size are not recorded in compiler_graph.json |
 | `shape_preserving` | 27 | not built | kinds are not recorded in compiler_graph.json (in MobileNetV2 usually BatchNorm / ReLU6, unconfirmed) |
 
-### Host bridge: `x2c sim bridge`
+### Host bridge (retired)
+
+History: this stand-alone design and its `x2c sim bridge` check were removed in G63; the two-block engine
+(`x2_engine2.v`) contains the same host protocol. The findings below still hold.
 
 #### Why a bridge
 The fabric's memory is 36 x RAM_32x4 = 4608 bits; one 4-bit-cell tile is 4096 bits of weights. The command stream
@@ -155,7 +158,10 @@ X2 settings (`TDC_TIME_OUT`, targets, ...) are parameters of the bridge, i.e. bi
 primitive user designs see declares only `ERROR0`, `ERROR1` (`RERAM_CIM_32x32.v` l.60-61): error bit 2 cannot be read
 from fabric logic.
 
-### One-block engine: `x2c sim engine1`
+### One-block engine (retired)
+
+History: `x2_engine.v`, its 4-bit wrapper and `x2c sim engine1` were removed in G63; the two-block engine below
+has the same column rule. Its recorded runs still check the engine's Python model (`tests/test_x2.py`).
 
 With the bridge alone, every X2 COMPUTE result goes back to the host, which does the shift/sign/add. The engine does
 that on the fabric. `hardware/designs/x2_engine.v` takes the packed command stream through the same 12-bit host
@@ -1078,7 +1084,7 @@ noticed, NOT that the code is proven correct.
 
 ### A4 on bugs nobody picked: `x2c eval a4-mutants`
 
-`x2c eval a4` scores A4 on 13 bugs we wrote (`src/x2c/verification/faults.py`). `x2c eval a4-mutants` (free with the default
+`x2c eval a4` scores A4 on 13 bugs we wrote (`src/x2c/verification/x2_checks.py`). `x2c eval a4-mutants` (free with the default
 `--llm mock`) instead mutates the **X2 simulator's own Python code** (default `BMsemi_Model.bm_models.core.pe`,
 function `simulate`; `src/x2c/verification/mutation.py`). Rules change one thing at a time inside a function
 (`+`/`-`, `<<`/`>>`, `&`/`|`, comparisons, `and`/`or`, integer constants +/-1, a negated `if`/`while`, a dropped
@@ -1148,7 +1154,7 @@ a bound. All the tools are already in the chip OSS CAD Suite: Yosys SAT, SymbiYo
 | spec | each A2 operator (`hardware/operators/*.v`) equals an **independently written** spec (different constructions: `x < 0` vs `x[7]`; truncating division with a floor fix vs `>>>`) for every input. A broken copy of each must give a counterexample | relu8, add8_sat, requant_i32_i8 proved in < 0.2 s; all 3 broken copies caught, with the failing input |
 | netlist | each operator synthesized by **the chip's own synthesis** (generated Makefile → the repo's `makefile.include`, techmaps, our signed multiplier map) equals its RTL for every input. Pad cells are removed and every LUT, carry and MACC uses the **repo's primitive models** | all 3 proved |
 | netlist (repo map) | the same, with the repo's original `MACC_8x8_20_map.v` | **counterexample: acc = -2147483648 gives +127 instead of -128**. This is the signed-multiply bug that the corrected map fixes, found by a proof rather than by chance (see [chip.md](internals.md#signed-multiplies-on-the-hard-multipliers)) |
-| lint | Verilator `-Wall` on the operators, recombiner, bridge, both engines and the vendor config. Fails on errors or serious classes (UNDRIVEN, MULTIDRIVEN, LATCH, BLKSEQ, CASEINCOMPLETE, …) | 8 designs clean. Remaining warnings are WIDTH* (32-bit `localparam` arithmetic assigned to narrow wires: intended) and one unused `x2_res_last` in the one-block engine |
+| lint | Verilator `-Wall` on the operators, recombiner, the two-block engine (1- and 4-bit), the epilogue engine and the vendor config. Fails on errors or serious classes (UNDRIVEN, MULTIDRIVEN, LATCH, BLKSEQ, CASEINCOMPLETE, …) | 8 designs clean. Remaining warnings are WIDTH* (32-bit `localparam` arithmetic assigned to narrow wires: intended) and one unused `x2_res_last` in the one-block engine |
 | engine | SymbiYosys BMC of `x2_engine2` (CELL_BITS 1 and 4) against `hardware/formal/RERAM_CIM_32x32_formal.v`, an X2 whose outputs are **free** apart from the handshake rules the BM model keeps | P1-P3 hold for 10 clocks after reset (33 s / 63 s). A copy **without the forwarding path fails P3** in 3 s |
 
 Engine properties (`hardware/formal/x2_engine2_props.vh`):
@@ -1257,9 +1263,9 @@ Not covered:
 - Timing-annotated simulation.
 - Silicon.
 
-### BMsemi benchmark stages (`x2c.bmsemi.benchmark`, used by the A3/A4 tools)
+### BMsemi benchmark stages (`verification/x2_checks.py`, used by the A3/A4 tools)
 
-`src/x2c/bmsemi/x2_adapter.py` STAGE_STATUS says, for each stage of the project, whether it exists. The benchmark run
+`src/x2c/verification/x2_checks.py` STAGE_STATUS says, for each stage of the project, whether it exists. The benchmark run
 itself executes S02–S04; the other stages run from their own commands. Each row has:
 - `where`: the files that implement it; `tests/test_bmsemi.py` checks they exist.
 - `missing`: what a partial stage still lacks; required for every stage that isn't `implemented`.

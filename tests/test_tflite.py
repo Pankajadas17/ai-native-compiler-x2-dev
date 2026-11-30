@@ -1456,7 +1456,7 @@ def test_the_requant_identity_is_proved_for_every_input(tmp_path):
 SMALL = ["mlp", "mnist_cnn", "audio_1d", "op_mix", "shape_ops", "seq_ops", "conv_variants"]
 
 
-@pytest.mark.parametrize("name", SMALL + ["mobilenet_v2"])
+@pytest.mark.parametrize("name", SMALL + ["keras_mobilenet_v2"])
 def test_every_op_of_the_test_models_equals_tflite(name):
     pytest.importorskip("ai_edge_litert")
     pytest.importorskip("tflite")

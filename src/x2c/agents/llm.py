@@ -468,7 +468,7 @@ class MockPlannerLLM:
         return Action("tool_calls", calls=[("coverage_gaps", {})])
 
     def send_tool_results(self, results, force_final=False):
-        from x2c.verification.test_planner import baseline_plan
+        from x2c.verification.agent_tools import baseline_plan
         if results[0][0] == "coverage_gaps":
             return Action("tool_calls", calls=[("run_generated_tests", {"specs": baseline_plan()})])
         return Action("final", text="[mock] generated the baseline plan covering the listed gaps")

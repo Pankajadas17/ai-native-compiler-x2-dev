@@ -582,7 +582,8 @@ def reproduce_failure(report_path: str, test_name: str):
     names = {r["test"] for r in _load(report_path)["results"]}
     if test_name not in names:
         return {"error": f"'{test_name}' is not in that report", "available": sorted(names)[:30]}
-    from x2c.verification import tools, workloads           # these run the X2 simulator: imported only when needed
+    import x2c.verification.agent_tools as tools
+    import x2c.verification.x2_checks as workloads           # these run the X2 simulator: imported only when needed
     if test_name in workloads.WORKLOADS:
         r = workloads.run_workload(test_name)
     else:

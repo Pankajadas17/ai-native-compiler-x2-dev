@@ -23,16 +23,16 @@ from x2c.agents.mapping_agent import _Session
 from x2c.agents.mapping_agent import run_mapping_agent
 from x2c.agents.verification_agent import plan_tests
 from x2c.agents.verification_agent import run_agent
-from x2c.bmsemi.x2_adapter import naive_core_mapper_tiles
-from x2c.bmsemi.x2_adapter import reproduce_compiler_tiles
-from x2c.bmsemi.x2_adapter import run_benchmark
-from x2c.bmsemi.x2_adapter import STAGE_STATUS
-from x2c.bmsemi.platform_ops import energy_estimate
-from x2c.bmsemi.platform_ops import map_layer
-from x2c.bmsemi.platform_ops import schedule_layer
-from x2c.bmsemi.x2_adapter import x2_matmul
-from x2c.bmsemi.x2_adapter import x2_matmul_report
-from x2c.bmsemi.x2_adapter import x2_vecmat
+from x2c.verification.x2_checks import naive_core_mapper_tiles
+from x2c.verification.x2_checks import reproduce_compiler_tiles
+from x2c.verification.x2_checks import run_benchmark
+from x2c.verification.x2_checks import STAGE_STATUS
+from x2c.inputs.bmsemi_models import energy_estimate
+from x2c.inputs.bmsemi_models import map_layer
+from x2c.inputs.bmsemi_models import schedule_layer
+from x2c.verification.x2_checks import x2_matmul
+from x2c.verification.x2_checks import x2_matmul_report__x2_adapter as x2_matmul_report
+from x2c.verification.x2_checks import x2_vecmat
 from x2c.compiler.ir import IRGraph
 from x2c.compiler.ir import TensorType
 from x2c.compiler.ir import build_ir_from_chain_workload
@@ -47,29 +47,29 @@ from x2c.compiler.partition import validate_partition
 from x2c.inputs.sources import ReadOnlyRepo
 from x2c.inputs.sources import RepoAccessError
 from x2c.inputs.sources import discover
-from x2c.inputs.schemas import GRAPH
-from x2c.inputs.schemas import LAYERS
-from x2c.inputs.schemas import validate_compiler_graph
-from x2c.inputs.schemas import all_workloads
-from x2c.inputs.schemas import compiler_v2_workload
-from x2c.inputs.schemas import deepgate_workload
-from x2c.inputs.schemas import mnist_workload
-from x2c.inputs.schemas import validate_workload
-from x2c.inputs.schemas import WorkloadSpec
+from x2c.inputs.bmsemi_models import GRAPH
+from x2c.verification.x2_checks import LAYERS
+from x2c.verification.x2_checks import validate_compiler_graph
+from x2c.inputs.bmsemi_models import all_workloads
+from x2c.inputs.bmsemi_models import compiler_v2_workload
+from x2c.inputs.bmsemi_models import deepgate_workload
+from x2c.inputs.bmsemi_models import mnist_workload
+from x2c.inputs.sources import validate_workload
+from x2c.inputs.sources import WorkloadSpec
 import x2c.verification.debug as debug_tools
-from x2c.verification import faults
-from x2c.verification import model_workloads as mw
+import x2c.verification.x2_checks as faults
+import x2c.verification.x2_checks as mw
 import x2c.verification.mutation as pm
-from x2c.verification import test_planner as tp
-from x2c.verification import tools
-from x2c.verification import workloads
+import x2c.verification.agent_tools as tp
+import x2c.verification.agent_tools as tools
+import x2c.verification.x2_checks as workloads
 from x2c.verification.debug import classify_failure
-from x2c.verification.layer_exec import grouped_conv_golden
-from x2c.verification.layer_exec import grouped_conv_on_x2
-from x2c.verification.layer_exec import input_hw
-from x2c.verification.matmul_check import compare
-from x2c.verification.matmul_check import golden_matmul
-from x2c.verification.matmul_check import run_all
+from x2c.verification.x2_checks import grouped_conv_golden__layer_exec as grouped_conv_golden
+from x2c.verification.x2_checks import grouped_conv_on_x2__layer_exec as grouped_conv_on_x2
+from x2c.verification.x2_checks import input_hw__layer_exec as input_hw
+from x2c.verification.x2_checks import compare
+from x2c.verification.x2_checks import golden_matmul
+from x2c.verification.x2_checks import run_all
 
 
 def _importable(name):
@@ -373,7 +373,7 @@ def test_wrong_mapping_is_detected_as_a_dropped_fold():
 
 
 def test_compiler_tile_mismatch_would_be_reported(monkeypatch, tmp_path):
-    import x2c.bmsemi.x2_adapter as b
+    import x2c.verification.x2_checks as b
     monkeypatch.setattr(b, "reproduce_compiler_tiles", lambda L, rows=64: 99)
     rep = b.run_benchmark(workload_ids=[CV2], report_path=str(tmp_path / "r.json"))
     bad = [r for r in rep["results"] if r["stage"] == "S04" and not r["passed"]]
@@ -418,7 +418,8 @@ def test_full_benchmark_all_three_workloads(tmp_path):
 
 # ---------------------------------------------------------------- digest must not depend on the OS line endings
 def _mini_repo(tmp_path, crlf, mutate=None):
-    from x2c.inputs.schemas import GRAPH, LAYERS
+    from x2c.inputs.bmsemi_models import GRAPH
+    from x2c.verification.x2_checks import LAYERS
     from x2c.inputs.sources import COMPILER_V2
     real = ReadOnlyRepo()
     for rel in ("catalog.json", GRAPH, LAYERS, f"{COMPILER_V2}/artifacts/maestro_schedule.json"):
@@ -974,7 +975,7 @@ def test_real_simulator_is_used():
     assert r["total_cycles"] > 100          # a NumPy stand-in would be tiny
 
 def test_orientation_non_square():
-    from x2c.bmsemi.x2_adapter import x2_matmul
+    from x2c.verification.x2_checks import x2_matmul
     A = np.arange(6).reshape(2, 3); B = np.arange(12).reshape(3, 4)
     assert np.allclose(x2_matmul(A, B)[0], A @ B)
 
@@ -1225,7 +1226,7 @@ def test_deepgate_fault_dropped_fold_points_at_first_layer():
 @_mark_model_workloads_0
 def test_deepgate_fault_sign_flipped_x2():
     def flipped(W, v):
-        from x2c.bmsemi.x2_adapter import x2_vecmat
+        from x2c.verification.x2_checks import x2_vecmat
         o, c = x2_vecmat(W, v); return -o, c
     r = mw.run_deepgate(0, vecmat=flipped)
     assert r["passed"] is False and r["first_failing_layer"] == 0
@@ -1322,10 +1323,10 @@ def test_materialize_is_deterministic_and_seed_sensitive():
 
 # ---------------- coverage is measured on the materialised matrices ----------------
 def test_fixed_suite_has_blind_spots_and_baseline_closes_them():
-    missing = set(tp.coverage_gaps()["missing"])
+    missing = set(tp.coverage_gaps__test_planner()["missing"])
     assert {"extreme_values", "int8_min", "long_k"} <= missing          # the fixed suite never goes there
     plan, rej = tp.validate_plan(tp.baseline_plan())
-    assert not rej and tp.coverage_gaps(plan)["missing"] == []
+    assert not rej and tp.coverage_gaps__test_planner(plan)["missing"] == []
 
 
 def test_classify_examples():
@@ -1613,7 +1614,7 @@ def test_a_different_but_legal_justification_text_is_still_accepted(ir, hw):
 
 # ---------------------------------------------------------------- benchmark integration
 def test_benchmark_reports_ir_and_partition_stages(tmp_path):
-    from x2c.bmsemi.x2_adapter import run_benchmark
+    from x2c.verification.x2_checks import run_benchmark
     rep = run_benchmark(workload_ids=["bm_compiler_v2_tiny_mobilenetv2"], report_path=str(tmp_path / "r.json"))
     by = {x["test"].split("/")[-1]: x for x in rep["results"]}
     assert by["ir"]["stage"] == "S03" and by["ir"]["passed"] and by["ir"]["details"]["nodes"] == 51
@@ -1624,8 +1625,8 @@ def test_benchmark_reports_ir_and_partition_stages(tmp_path):
 def test_a_corrupted_graph_fails_the_ir_and_graph_stages(tmp_path):
     import shutil
     from x2c.inputs.sources import COMPILER_V2
-    from x2c.inputs.schemas import LAYERS
-    from x2c.bmsemi.x2_adapter import run_benchmark
+    from x2c.verification.x2_checks import LAYERS
+    from x2c.verification.x2_checks import run_benchmark
     real = ReadOnlyRepo()
     for rel in ("catalog.json", GRAPH, LAYERS, f"{COMPILER_V2}/artifacts/maestro_schedule.json"):
         dst = tmp_path / rel; dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy(real.path(rel), dst)

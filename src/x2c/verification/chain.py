@@ -375,7 +375,7 @@ def chip_layout(op, pins=None):
         name = next(iter(s["inputs"]))
         return {"mode": "two_step", "pins": 1 + HALF + 1 + ow, "in_name": name, "in_width": in_bits, "half": HALF,
                 "out_name": on, "out_width": ow}
-    why = " (it runs inside the X2 engine, hardware/designs/x2_engine.v)" if op == "x2_acc_step" else ""
+    why = " (it runs inside the X2 engine, hardware/designs/x2_engine2.v)" if op == "x2_acc_step" else ""
     raise ValueError(f"{op} needs 1 clk + {in_bits} input + {ow} result pins = {1 + in_bits + ow}; the chip has {pins}{why}")
 
 

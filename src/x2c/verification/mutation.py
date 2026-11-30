@@ -193,7 +193,7 @@ def run(ops=None, prove=True, progress=None):
 
 
 # ====================================================================================================
-# pymutation: Mutation testing of the X2 simulator CODE for A4 (review: "we wrote the bugs"). The 13 bugs in src/x2c/verification/faults.py were
+# pymutation: Mutation testing of the X2 simulator CODE for A4 (review: "we wrote the bugs"). The 13 bugs in src/x2c/verification/x2_checks.py were
 # ====================================================================================================
 
 EVIDENCE_LEVEL__pymutation = "python_behavioral_simulation: mutants of the X2 simulator code (NOT RTL, NOT silicon)"
@@ -317,7 +317,7 @@ def load_module(source, like):
 @contextlib.contextmanager
 def use_simulate(fn):
     """Make the X2 adapter call `fn` instead of the real simulator, for the duration of the block."""
-    import x2c.bmsemi.x2_adapter as x2_adapter
+    import x2c.verification.x2_checks as x2_adapter
     real = x2_adapter.simulate
     x2_adapter.simulate = fn
     try:
@@ -347,7 +347,7 @@ def battery(seed=12345, n=160):
 
 
 def _one(A, B):
-    from x2c.bmsemi.x2_adapter import x2_matmul_report
+    from x2c.verification.x2_checks import x2_matmul_report__x2_adapter as x2_matmul_report
     try:
         return np.asarray(x2_matmul_report(A, B)["output"], dtype=float)
     except Exception as e:                              # a crash is a behaviour change too
@@ -408,9 +408,9 @@ def entry_with(mutant_source, module, entry=ENTRY):
 
 
 def _suites(specs, wd, tag):
-    from x2c.verification.matmul_check import run_all
-    from x2c.bmsemi.x2_adapter import x2_matmul_report
-    from x2c.verification import tools
+    from x2c.verification.x2_checks import run_all
+    from x2c.verification.x2_checks import x2_matmul_report__x2_adapter as x2_matmul_report
+    import x2c.verification.agent_tools as tools
     fixed = run_all(x2_fn=x2_matmul_report, report_path=str(Path(wd) / f"fixed_{tag}.json"))
     tools.reset_generated()
     gen = tools.run_generated_tests(specs, report_path=str(Path(wd) / f"gen_{tag}.json"), x2_fn=x2_matmul_report)
