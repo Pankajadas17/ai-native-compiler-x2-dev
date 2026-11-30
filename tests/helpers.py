@@ -1,9 +1,42 @@
 """Test helpers: a stand-in for OpenRouter (FakeModel) and small IR graphs for the X2 schedule tests."""
+import hashlib
 import json
+import shutil
+import tempfile
 import threading
 import time
+import zipfile
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from x2c.compiler.ir import IRGraph, IRNode, TensorType as T
+
+
+def _unpack_fixtures():
+    """The recorded sample files (IR, logs, bitstreams, reports) live in tests/fixtures.zip. They are unpacked once per
+    archive version into the system temp folder, so the repository folder holds only the zip."""
+    here = Path(__file__).resolve().parent
+    archive = here / "fixtures.zip"
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()[:12]
+    out = Path(tempfile.gettempdir()) / "x2c_fixtures" / digest
+    if not (out / ".unpacked").is_file():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=f"{digest}.", dir=out.parent))
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(tmp)
+        (tmp / ".unpacked").write_text(digest)
+        try:
+            tmp.rename(out)
+        except OSError:                      # another process got there first
+            shutil.rmtree(tmp, ignore_errors=True)
+    old = here / "fixtures"                  # earlier versions unpacked into tests/fixtures/: clear that copy once
+    if (old / ".unpacked").is_file():
+        for p in old.iterdir():
+            if p.name != "x2_pack":
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+    return out
+
+
+FIXTURES = _unpack_fixtures()
 
 
 # ====================================================================================================

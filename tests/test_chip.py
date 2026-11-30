@@ -1,4 +1,5 @@
 """Tests: chip (17 former files: test_chip_bitstream_audit.py, test_chip_chain.py, test_chip_debug.py, test_chip_flow.py, test_chip_partition.py, test_chip_profile.py, test_chip_program.py, test_chip_repo_x2.py, test_chip_tools.py, test_bitstream_audit.py, test_macc_signed_map.py, test_fabric_budget.py, test_fabric_costs.py, test_engine_ops.py, test_formal.py, test_chain_report_merge.py, test_repair.py)."""
+from tests.helpers import FIXTURES
 import copy
 import hashlib
 import json
@@ -72,7 +73,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-FIX = ROOT / "tests" / "fixtures" / "chip_bitstream"
+FIX = FIXTURES / "chip_bitstream"
 DESIGNS = ["repo_counter", "bitslice_acc_mux", "x2_vendor_cfg"]
 
 
@@ -202,7 +203,7 @@ def test_cross_check_rejects_a_mismatching_chip_profile(chip):
 sys.path.insert(0, str(ROOT))
 
 
-FIX__chip_chain = ROOT / "tests" / "fixtures" / "chip_chain"
+FIX__chip_chain = FIXTURES / "chip_chain"
 
 
 def have_yosys():
@@ -461,7 +462,7 @@ def test_preflight_finds_the_chip_repo_from_bm_chip_repo(tmp_path):
 # ====================================================================================================
 # test_chip_debug.py: A3 for the chain on the BM Labs chip (x2c chain --target chip, x2c agent a3 --target chip).
 # ====================================================================================================
-FIX__chip_debug = Path(__file__).resolve().parent / "fixtures" / "chip_debug"
+FIX__chip_debug = FIXTURES / "chip_debug"
 ORDER = ["rtl", "prep", "env", "flow", "sim", "check"]
 REAL = {"env_tools_missing": "chip_tools_missing", "flow_python_missing": "chip_python_module_missing",
         "sim_signed_multiplier": "chip_signed_multiplier", "sim_outputs_undefined": "chip_netlist_outputs_undefined"}
@@ -666,7 +667,7 @@ def test_the_chain_names_chip_causes(root):
 sys.path.insert(0, str(ROOT))
 
 
-FIX__chip_flow = ROOT / "tests" / "fixtures" / "chip_flow"
+FIX__chip_flow = FIXTURES / "chip_flow"
 PROFILE = ROOT / "specifications" / "chip_profile.json"
 
 
@@ -1504,7 +1505,7 @@ def test_bad_override_is_an_error(repo, monkeypatch, tmp_path):
 sys.path.insert(0, str(ROOT))
 
 
-FIX__chip_tools = ROOT / "tests" / "fixtures" / "chip_tools"
+FIX__chip_tools = FIXTURES / "chip_tools"
 
 
 def tree(tmp_path, fmax_line=None):
@@ -1596,7 +1597,7 @@ def test_real_schedule_and_layers():
 # ====================================================================================================
 # test_bitstream_audit.py
 # ====================================================================================================
-FIX__bitstream_audit = Path(__file__).parent / "fixtures" / "fabulous_demo"
+FIX__bitstream_audit = FIXTURES / "fabulous_demo"
 HDR, ROWS, FRAME = 20, 14, 4 + 14 * 4          # sync header bytes, rows per frame, bytes per frame (select word + data)
 
 
@@ -1764,7 +1765,7 @@ sys.path.insert(0, str(ROOT))
 
 
 MAP = ROOT / "src" / "x2c" / "chip" / "techmap" / "MACC_8x8_20_map_signed.v"
-FIX__macc_signed_map = ROOT / "tests" / "fixtures" / "chip_chain"
+FIX__macc_signed_map = FIXTURES / "chip_chain"
 TILE = "ip/fabulous-tiles/primitives/MACC_8x8_20/fabulous/MACC_8x8_20.v"
 CASES = [(aw, bw, sa, sb, yw) for aw in range(1, 9) for bw in range(1, 9) for sa in (0, 1) for sb in (0, 1)
          for yw in sorted({aw + bw, 20, max(1, aw + bw - 3)})]
@@ -2106,7 +2107,7 @@ def test_load_takes_each_block_from_its_build_else_the_stored_table(tmp_path):
 # ====================================================================================================
 # test_engine_ops.py: The combined design x2_engine2_ops (engine + requant + ReLU + add, 36 pins) as a Yosys gate netlist, simulated with
 # ====================================================================================================
-FILES = [ROOT / "hardware/designs/x2_engine2_ops.v", ROOT / "tests/fixtures/engine_ops/stub_engine.v",
+FILES = [ROOT / "hardware/designs/x2_engine2_ops.v", FIXTURES / "engine_ops/stub_engine.v",
          ROOT / "hardware/operators/requant_i32_i8.v", ROOT / "hardware/operators/relu8.v",
          ROOT / "hardware/operators/add8_sat.v"]
 

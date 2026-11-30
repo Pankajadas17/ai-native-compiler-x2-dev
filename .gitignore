@@ -35,10 +35,7 @@ inventory_report.txt
 *.fst
 # team documents stay outside the code repository
 *.docx
-# SymbiYosys work folders from manual runs in formal/
-formal/x2_engine2_*/
 
-# recorded test data, unpacked from tests/fixtures.zip by tests/conftest.py
+# earlier versions unpacked tests/fixtures.zip here (now unpacked into the system temp folder)
 /tests/fixtures/*
-!/tests/fixtures/ir/
 !/tests/fixtures/x2_pack/

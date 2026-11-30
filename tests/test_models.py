@@ -1,4 +1,5 @@
 """Tests: the three real models (MNIST, DeepGate, MobileNetV2) deployed, replayed and on the engine RTL (3 former files: test_int8_net.py, test_deploy_chip.py, test_run_bundle.py)."""
+from tests.helpers import FIXTURES
 import json
 import numpy as np
 import pytest
@@ -16,7 +17,7 @@ from x2c.compiler.partition import load_hardware
 # ====================================================================================================
 # test_int8_net.py: compiler/int8_net.py: module kinds from structure, INT8 lowering, the independent golden model, and the chip path
 # ====================================================================================================
-IR = Path(__file__).resolve().parent / "fixtures" / "ir"
+IR = FIXTURES / "ir"
 
 
 def graph(name):

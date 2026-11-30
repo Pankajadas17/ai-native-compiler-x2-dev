@@ -1,4 +1,5 @@
 """Tests: x2 (10 former files: test_x2_bridge.py, test_x2_engine.py, test_x2_engine2.py, test_x2_facts.py, test_x2_fast.py, test_x2_golden.py, test_x2_layer_e2e.py, test_x2_pack.py, test_x2_recombine.py, test_x2_schedule.py)."""
+from tests.helpers import FIXTURES
 import copy
 import json
 import numpy as np
@@ -62,7 +63,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-FIX = ROOT / "tests" / "fixtures" / "x2_bridge"
+FIX = FIXTURES / "x2_bridge"
 PRIM = "ip/extra-tiles/primitives/RERAM_CIM_32x32/yosys/primitives/RERAM_CIM_32x32.v"
 
 
@@ -141,7 +142,7 @@ def test_live_simulation(tmp_path):
 sys.path.insert(0, str(ROOT))
 
 
-FIX__x2_engine = ROOT / "tests" / "fixtures" / "x2_engine"
+FIX__x2_engine = FIXTURES / "x2_engine"
 
 
 @pytest.fixture(scope="module")
@@ -212,7 +213,7 @@ def test_live_simulation_x2_engine(tmp_path):
 sys.path.insert(0, str(ROOT))
 
 
-FIX__x2_engine2 = ROOT / "tests" / "fixtures" / "x2_engine2"
+FIX__x2_engine2 = FIXTURES / "x2_engine2"
 
 
 @pytest.fixture(scope="module")
@@ -465,7 +466,7 @@ def test_counts_are_clamped_at_the_x2_ceiling_like_the_packer(bits):
 sys.path.insert(0, str(ROOT))
 
 
-FIX__x2_golden = ROOT / "tests" / "fixtures" / "x2_check"
+FIX__x2_golden = FIXTURES / "x2_check"
 CFG = X2Config(target_set1=100, target_set2=200, target_reset1=10, target_reset2=30, tdc_time_out=62)
 
 
@@ -839,7 +840,7 @@ def test_live_simulation_x2_pack(tmp_path):
 sys.path.insert(0, str(ROOT))
 
 
-FIX__x2_recombine = ROOT / "tests" / "fixtures" / "x2_recombine"
+FIX__x2_recombine = FIXTURES / "x2_recombine"
 
 
 @pytest.fixture(scope="module")
@@ -915,7 +916,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-FIX__x2_schedule = ROOT / "tests" / "fixtures" / "x2_engine"
+FIX__x2_schedule = FIXTURES / "x2_engine"
 
 
 @pytest.fixture(scope="module")

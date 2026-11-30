@@ -56,7 +56,7 @@ behavioral model with `hardware/sim/x2_vector_tb.sv`, and compares every result 
 | zero_parameters | all parameters 0: ceiling 255, saturation |
 | random_mixed | 120 random operations with random parameters (53 saturated results) |
 
-`tests/test_x2.py` replays bundled simulator logs (`tests/fixtures/x2_check/`) so it runs
+`tests/test_x2.py` replays bundled simulator logs (`x2_check/` in `tests/fixtures.zip`) so it runs
 without Icarus, and plants 9 bugs in the golden model to show the logs catch each of them.
 `test_fixture_was_recorded_from_this_model_version` fails if the chip repo's model changes.
 
@@ -876,7 +876,7 @@ A chip run that does not pass gets the same diagnosis as a demo run:
 Each cause's `seen` field says which of these applies.
 
 The tests use four REAL chip-chain failures, recorded by breaking one thing at a time in a test environment
-(`tests/fixtures/chip_debug/`):
+(`chip_debug/` in `tests/fixtures.zip`):
 
 | case | what was broken | named as |
 |---|---|---|
@@ -1241,7 +1241,7 @@ Suite ships its own `python3` without `fasm`. So the stage scripts put the proje
 (`export PATH="$(dirname "$PY"):$CAD/bin:$PATH"`), and the preflight checks the Makefile's `python3`
 (`FOUND make python3` or `MISSING fasm or numpy in the Makefile's python3 (...)`), so `env` blocks before `flow` if it
 is wrong. A flow that still fails this way is named `python_module_missing` (a real make log is in
-`tests/fixtures/chip_flow/python_missing.bitstream.log`).
+`chip_flow/python_missing.bitstream.log` in `tests/fixtures.zip`).
 
 #### Evidence level
 Covered:

@@ -1,4 +1,5 @@
 """Tests: tflite (6 former files: test_tflite_conv.py, test_tflite_int8.py, test_tflite_exec.py, test_tflite_exec_ops.py, test_tflite_ir.py, test_epilogue.py)."""
+from tests.helpers import FIXTURES
 import numpy as np
 import os
 import pytest
@@ -1310,7 +1311,7 @@ def test_the_verilog_equals_the_model(tmp_path):
 
 
 # ---------------------------------------------------------------- the combined design: engine + epilogue, 36 pins
-STUB = ROOT / "tests/fixtures/engine_ops/stub_engine.v"            # accumulator n holds n * 123457 - 600000
+STUB = FIXTURES / "engine_ops/stub_engine.v"            # accumulator n holds n * 123457 - 600000
 
 
 def _stub_sum(n):

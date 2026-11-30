@@ -1,25 +1,7 @@
-"""Shared test setup: the recorded fixtures are unpacked from tests/fixtures.zip, and BMsemi's YOLO26n file is found."""
-import hashlib
-import zipfile
+"""Shared test setup: the recorded fixtures (tests/fixtures.zip) are ready, and BMsemi's YOLO26n file is found."""
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-
-
-def unpack_fixtures():
-    """The recorded sample files (logs, bitstreams, reports) live in tests/fixtures.zip; unpack them into
-    tests/fixtures/ once per archive version (a stamp file holds the archive's hash)."""
-    archive, out = HERE / "fixtures.zip", HERE / "fixtures"
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    stamp = out / ".unpacked"
-    if stamp.is_file() and stamp.read_text() == digest:
-        return
-    with zipfile.ZipFile(archive) as z:
-        z.extractall(out)
-    stamp.write_text(digest)
-
-
-unpack_fixtures()
+from tests.helpers import FIXTURES  # noqa: F401  (unpacks tests/fixtures.zip once, outside the repository)
 
 
 def yolo_full_int8_file():
