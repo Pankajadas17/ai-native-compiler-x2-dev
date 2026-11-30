@@ -240,7 +240,7 @@ def repair_run(folder, run_once, max_attempts=2, say=print):
 
 ALLOWED = ("src/x2c/compiler/x2.py", "src/x2c/compiler/chip_x2.py", "src/x2c/bmsemi/x2_adapter.py")
 READABLE = ("src/x2c/", "docs/", "specifications/")
-TESTS = ("tests/test_x2.py", "tests/test_private_graphs.py")     # the X2 path: packing, recombine, engine, INT8 nets, deploys
+TESTS = ("tests/test_x2.py", "tests/test_models.py")     # the X2 path: packing, recombine, engine, INT8 nets, deploys
 WORK = ".x2c_fix"
 DEMO_BUGS = {
     "sign": ("src/x2c/compiler/x2.py", "y[grp][k] += scale_in * s * scale_w * int(col_counts[c0 + j])",

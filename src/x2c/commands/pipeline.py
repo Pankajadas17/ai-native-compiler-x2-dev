@@ -101,16 +101,16 @@ def st_environment(ctx):
             f"this python ({sys.executable}) has no {', '.join(pkgs)}: activate the project's environment first "
             f"(source .venv/bin/activate) and run again")
     missing = [t for t, v in tools.items() if v is None]
-    ctx["public"] = not bm               # public clone: no private BMsemi_Model -> public stand-in graphs for the deploy stage
     pinned = _json("specifications/external_repos.json") or {}
     facts = {"tools": tools, "pinned_clones": {k: (v or {}).get("commit") for k, v in pinned.items() if isinstance(v, dict)}, "chip_repo_commit": repo.commit(), "x2_model": x2_model_label(), "bmsemi_model": bm,
              "python": platform.python_version()}
+    if not bm:
+        missing.append("BMsemi_Model (clone it into the project folder, see specifications/external_repos.json)")
     ok = not missing
-    facts["mode"] = "team (BMsemi_Model present)" if bm else "PUBLIC (no BMsemi_Model: public stand-in graphs, BMsemi-only checks skipped)"
     ctx["log"].write_text(json.dumps(facts, indent=1, default=str) + "\n", encoding="utf-8")
     return ok, facts, ("missing: " + ", ".join(missing)) if not ok else \
         (f"Yosys {tools['yosys'].split()[1]}, chip repo {str(repo.commit())[:10]}, X2 model {x2_model_label()}"
-         + ("" if bm else " | PUBLIC mode: BMsemi_Model not present"))
+         )
 
 
 def st_operators(ctx):
@@ -183,16 +183,12 @@ def st_engine_sim(ctx):
                                                        f"cost model error <= {t.get('max_model_error_percent')} %")
 
 
-PUBLIC_DEPLOY = {"mobilenetv2": ["--ir", "tests/fixtures/ir_public/invres_net.json"],          # public stand-ins
-                 "mnist": ["--ir", "tests/fixtures/ir_public/edge5x5.json", "--synthetic"],
-                 "deepgate": ["--ir", "tests/fixtures/ir_public/mlp_chain.json", "--synthetic"]}
-
 
 def st_deploy(ctx):
     facts, ok = {}, True
     for wl in WORKLOADS:
         log = ctx["log"].with_name(f"deploy_{wl}.log")
-        extra = PUBLIC_DEPLOY[wl] if ctx.get("public") else []
+        extra = []
         rc, sec = _run(f"deploy {wl}", [PY, "-m", "x2c", "deploy", "--workload", wl, "--sim", *extra], log)
         r = _json(f"deploy/{wl}/report.json") or {}
         sim = r.get("simulation_1bit") or {}
@@ -203,7 +199,7 @@ def st_deploy(ctx):
         ok &= rc == 0 and r.get("ok") is True
         if rc != 0:
             facts[wl]["error"] = ([l for l in log.read_text().splitlines() if l.strip()] or ["?"])[-1][:160]
-    tag = " [public stand-in graphs]" if ctx.get("public") else ""
+    tag = ""
     return ok, facts, tag.strip() + (" " if tag else "") + " | ".join(f"{wl} {'VERIFIED' if f['ok'] else 'FAILED'}" + (f" (RTL {f['rtl_layers']} layers)" if f['ok'] else
                                  f" ({f.get('error', 'see log')})") for wl, f in facts.items())
 
@@ -224,7 +220,7 @@ def st_package(ctx):
     facts, ok = {}, True
     for wl in WORKLOADS:
         log = ctx["log"].with_name(f"package_{wl}.log")
-        extra = PUBLIC_DEPLOY[wl] if ctx.get("public") else []
+        extra = []
         rc, sec = _run(f"package {wl}", [PY, "-m", "x2c", "package", "--workload", wl, *PACKAGE_ARGS[wl], *extra], log)
         m = _json(f"deploy/{wl}/chip_program/manifest.json") or {}
         layers = m.get("layers", [])
@@ -326,7 +322,7 @@ def st_model_deploy(ctx):
                    f"{'EXACT' if c.get('chained_exact') else 'NOT exact'}; chip bytes == X2 model on "
                    f"{c.get('bytes_match_layers')}/{c.get('layers')} layers; A1: {facts['a1_latency_s']} s per input")
     else:
-        extra = PUBLIC_DEPLOY[m] if ctx.get("public") else []
+        extra = []
         rc, sec = _run("deploy", [PY, "-m", "x2c", "deploy", "--workload", m, *extra], ctx["log"])
         r = _json(f"deploy/{m}/report.json") or {}
         facts = {"ok": r.get("ok"), "checks": r.get("checks"), "x2_layers": r.get("x2_layers"), "seconds": sec}
@@ -435,7 +431,7 @@ def write_report(rows, ctx, total):
     data = {"generated": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "verdict": verdict,
             "stages_passed": f"{sum(r['ok'] for r in ran)}/{len(ran)}", "seconds": total, "stages": rows, "not_proven": NOT_PROVEN}
     (OUT / "report.json").write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
-    mode = "PUBLIC mode (no private BMsemi_Model: public stand-in graphs)" if ctx.get("public") else "team mode (BMsemi_Model present)"
+    mode = "team mode (BMsemi_Model present)"
     data["mode"] = mode
     (OUT / "report.json").write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
     L = [f"# Pipeline report: {data['verdict']} ({data['stages_passed']} stages)", "",
@@ -533,10 +529,6 @@ def model_main(a):
     try:
         OUT.mkdir(parents=True, exist_ok=True)
         ctx = {"model": a.model, "name": name, "image": a.image}
-        try:
-            import BMsemi_Model  # noqa: F401
-        except ImportError:
-            ctx["public"] = True
         rows, t0 = [], time.time()
         print(f"PIPELINE --model {a.model}  {time.strftime('%Y-%m-%d %H:%M')}  ({len(STAGES)} stages)")
         for i, (key, title, who, fn) in enumerate(STAGES, 1):

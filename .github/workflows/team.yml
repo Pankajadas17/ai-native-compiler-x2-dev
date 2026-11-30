@@ -1,14 +1,12 @@
-# Team workflow for the PRIVATE repository (ai-native-compiler-x2-dev). It never runs in the public copy.
-# Actions tab -> team -> Run workflow, then choose what to run:
-#   tests     the whole test suite (with BMsemi_Model, the team's public repository)
-#   pipeline  x2c pipeline --rebuild with the OSS CAD Suite (about 20-30 minutes)
+# The project's GitHub workflow. Actions tab -> team -> Run workflow, then choose what to run:
+#   tests     the whole test suite
+#   pipeline  x2c pipeline --rebuild with the OSS CAD Suite (the 11 stages, real team models)
+#   demo      the pipeline, YOLO26n on the team's bus.jpg (result.png), MNIST on its sample digit (edge_map.png),
+#             the fix agent's free demo; results on the run's summary page and in the "results" download
 #   agents    x2c eval agents: llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money
 #             (capped per model task by BM_LLM_MAX_USD, default $1); model: an OpenRouter name, empty = the default
-# Secrets (Settings -> Secrets and variables -> Actions -> New repository secret):
-#   OPENROUTER_API_KEY  only for llm = openrouter
-#   BMSEMI_TOKEN        optional: BMsemi/BMsemi_Model is public and is fetched without it; set it only if that repo
-#                       ever becomes private (a read-only token)
-# The reports (reports/agents/, reports/pipeline/) are attached to the run as "reports".
+# BMsemi_Model (the team's public repository) is fetched read-only at the commit pinned in specifications/external_repos.json.
+# Secrets (Settings -> Secrets and variables -> Actions): OPENROUTER_API_KEY, only for llm = openrouter.
 name: team
 
 on:
@@ -17,7 +15,7 @@ on:
       run:
         description: "what to run"
         type: choice
-        options: [tests, pipeline, agents]
+        options: [tests, pipeline, demo, agents]
         default: tests
       llm:
         description: "agents only: mock (free) or openrouter (paid, uses the OPENROUTER_API_KEY secret)"
@@ -35,7 +33,6 @@ concurrency:
 
 jobs:
   run:
-    if: github.repository == 'Pankajadas17/ai-native-compiler-x2-dev'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -53,30 +50,50 @@ jobs:
           git clone https://github.com/mole99/sky130-reram-fpga sky130-reram-fpga
           git -C sky130-reram-fpga checkout "$COMMIT"
           git -C sky130-reram-fpga submodule update --init --recursive
-      - name: BMsemi_Model (the team's public repository, read-only, at the pinned commit)
-        env:
-          TOKEN: ${{ secrets.BMSEMI_TOKEN }}
+      - name: BMsemi_Model (the team's repository, read-only, at the pinned commit)
         run: |
+          REMOTE=$(python3 -c "import json; print(json.load(open('specifications/external_repos.json'))['BMsemi_Model']['remote'])")
           COMMIT=$(python3 -c "import json; print(json.load(open('specifications/external_repos.json'))['BMsemi_Model']['commit'])")
-          REMOTE=https://github.com/BMsemi/BMsemi_Model.git
-          if [ -n "$TOKEN" ]; then REMOTE="https://x-access-token:${TOKEN}@github.com/BMsemi/BMsemi_Model.git"; fi
           git init -q BMsemi_Model
           git -C BMsemi_Model fetch -q --depth 1 "$REMOTE" "$COMMIT"
           git -C BMsemi_Model checkout -q FETCH_HEAD
-      - name: OSS CAD Suite (pipeline only)
-        if: inputs.run == 'pipeline'
+      - name: OSS CAD Suite (pipeline and demo)
+        if: inputs.run == 'pipeline' || inputs.run == 'demo'
         uses: YosysHQ/setup-oss-cad-suite@v3
         with:
-          version: "2026-11-18"          # pinned, as in ci.yml: the engine's fmax depends on the nextpnr build
+          version: "2026-11-18"          # pinned: the engine's fmax depends on the nextpnr build (15.31 MHz with this one)
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Python environment (uv)
         run: uv sync --locked --all-extras
       - name: Tests
         if: inputs.run == 'tests'
-        run: uv run --with yowasp-yosys pytest -q
+        run: uv run --with pillow --with yowasp-yosys --with ai-edge-litert pytest -q
       - name: Pipeline
-        if: inputs.run == 'pipeline'
-        run: uv run x2c pipeline --rebuild
+        if: inputs.run == 'pipeline' || inputs.run == 'demo'
+        run: |
+          mkdir -p demo_logs
+          set -o pipefail; uv run x2c pipeline --rebuild 2>&1 | tee demo_logs/01_pipeline.txt
+      - name: "Demo: YOLO26n deployed from the team's .tflite"
+        if: inputs.run == 'demo' && (success() || failure())
+        run: |
+          set -o pipefail
+          uv run --with ai-edge-litert x2c deploy --tflite BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite --name yolo 2>&1 | tee demo_logs/02_yolo_deploy.txt
+      - name: "Demo: YOLO26n on a photo (the team's bus.jpg)"
+        if: inputs.run == 'demo' && (success() || failure())
+        run: |
+          set -o pipefail
+          uv run --with ai-edge-litert --with pillow x2c run deploy/yolo --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/03_yolo_run.txt
+      - name: "Demo: MNIST on the team's sample digit"
+        if: inputs.run == 'demo' && (success() || failure())
+        run: |
+          set -o pipefail
+          uv run --with pillow x2c run deploy/mnist --image BMsemi_Model/projects/2_building_blocks/Neuromorphic_compiler_V2/artifacts/sample_digit.png 2>&1 | tee demo_logs/04_mnist_run.txt
+      - name: "Demo: fix agent on a planted bug (free)"
+        if: inputs.run == 'demo' && (success() || failure())
+        run: |
+          set -o pipefail
+          uv run --with pillow x2c fix --workload deepgate --demo-bug sign 2>&1 | tee demo_logs/05_fix.txt
+          grep -q "RESULT: fixed_demo" demo_logs/05_fix.txt
       - name: Agents
         if: inputs.run == 'agents'
         env:
@@ -88,12 +105,27 @@ jobs:
           args=(--llm "$LLM")
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
           uv run --with yowasp-yosys x2c eval agents "${args[@]}"
-      - name: Reports
+      - name: Summary
+        if: always() && (inputs.run == 'pipeline' || inputs.run == 'demo')
+        run: |
+          {
+            echo "## Results"
+            echo '```'
+            grep -h -E "PIPELINE (PASS|FAIL)|DEPLOYMENT VERIFIED|detections \(score|RUN EXACT|RESULT:|^  A3:" demo_logs/*.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: reports
+          name: results
           path: |
-            reports/agents/
+            demo_logs/
             reports/pipeline/
+            reports/agents/
+            reports/fix_report.json
+            deploy/yolo/report.json
+            deploy/yolo/run/result.png
+            deploy/yolo/run/detections.json
+            deploy/mnist/run/*.png
           if-no-files-found: ignore

@@ -940,8 +940,7 @@ These are code bugs: the fix agent below proposes the code change on a branch, a
 
 **Known limit.** A3 runs when a step of the 4-bit X2 path is not exact. A bug that every layer's requantization
 rounds away passes those steps and is caught only by the bundle replay: the deploy then says DEPLOYMENT FAILED with no
-named cause. Example: the `offset` demo bug on the public DeepGate stand-in (`tests/fixtures/ir_public/mlp_chain.json`);
-on the team's DeepGate graph the same bug reaches a step and A3 names `constant_offset`.
+named cause. On the team's DeepGate graph the `offset` demo bug reaches a step and A3 names `constant_offset`.
 
 #### The fix agent: `x2c fix` (`agents/repair.py`)
 The last step of the feedback lane, for code bugs. It runs the deploy in a separate git worktree (`.x2c_fix/`, branch

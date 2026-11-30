@@ -79,8 +79,7 @@ def test_deploy_prints_a3_when_a_step_is_not_exact(tmp_path, monkeypatch, capsys
         good = real(hw4, programs)
         return lambda L, P: -np.asarray(good(L, P), dtype=np.int64)
     monkeypatch.setattr(D, "x2_4bit", broken)
-    ir = Path(__file__).resolve().parent / "fixtures" / "ir_public" / "mlp_chain.json"   # public stand-in: in every copy
-    rc = D.main_deploy(["--workload", "deepgate", "--ir", str(ir), "--synthetic", "--out", str(tmp_path / "bundle")])
+    rc = D.main_deploy(["--workload", "deepgate", "--out", str(tmp_path / "bundle")])
     out = capsys.readouterr().out
     assert rc == 1 and "ROOT CAUSE: output_sign_inverted" in out and "DEPLOYMENT FAILED" in out
 
@@ -103,7 +102,7 @@ def test_an_error_hidden_by_requantisation_is_traced_to_its_first_layer(setup, t
 # ====================================================================================================
 # test_run.py: x2c run: a deployed model on any input, the bytes made per input at run time, from the bundle's files alone.
 # ====================================================================================================
-MNIST = ["--workload", "mnist", "--ir", "tests/fixtures/ir_public/edge5x5.json", "--synthetic"]
+MNIST = ["--workload", "mnist"]
 
 
 @pytest.fixture(scope="module")
@@ -190,7 +189,7 @@ def bundle__bundle_repair(made, tmp_path):
 
 def test_the_bundle_records_how_it_was_made(made):
     deploy, package = B.recorded(made)
-    assert deploy[:2] == ["deploy", "--workload"] and "--synthetic" in deploy
+    assert deploy[:3] == ["deploy", "--workload", "mnist"]
     assert package[0] == "package" and "--workload" in package
     assert json.loads((made / "report.json").read_text())["bundle_format"] == D.BUNDLE_FORMAT
 
@@ -258,7 +257,7 @@ def test_package_arguments_are_derived_from_the_deploy_when_not_recorded(bundle_
     del m["package_args"]
     (bundle__bundle_repair / "chip_program" / "manifest.json").write_text(json.dumps(m))
     _, package = B.recorded(bundle__bundle_repair)
-    assert package == ["package", "--workload", "mnist", "--ir", "tests/fixtures/ir_public/edge5x5.json", "--synthetic"]
+    assert package == ["package", "--workload", "mnist"]
 
 
 def test_a_complete_bundle_without_error_or_report_is_unknown(bundle__bundle_repair):
@@ -306,8 +305,7 @@ def test_a_single_repair_is_enough_when_allowed_one(bundle__bundle_repair):
 # test_fix_agent.py: G24: the fix agent. Runs on a throw-away clone of this repository (never on the real one), with the DeepGate
 # ====================================================================================================
 ROOT = Path(__file__).resolve().parents[1]
-IR = ROOT / "tests" / "fixtures" / "ir_public" / "mlp_chain.json"      # DeepGate's public stand-in: in every copy
-EXTRA = ("--ir", str(IR), "--synthetic")
+EXTRA = ()                                                              # the real DeepGate (BMsemi_Model)
 FAST = ("tests/test_x2.py::recombine",)
 
 
@@ -318,7 +316,7 @@ def clone(tmp_path):
     dst = tmp_path / "repo"
     # --no-hardlinks: the project may sit on another drive than /tmp (WSL: /mnt/e), where git cannot hard-link
     subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(dst)], check=True)
-    # the code ON DISK, committed or not: a fresh public copy is tested before its files are committed
+    # the code ON DISK, committed or not
     files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                            capture_output=True, text=True, check=True).stdout.split("\0")
     for rel in filter(None, files):
@@ -328,6 +326,8 @@ def clone(tmp_path):
     for rel in subprocess.run(["git", "ls-files", "-z"], cwd=dst, capture_output=True, text=True, check=True).stdout.split("\0"):
         if rel and not (ROOT / rel).is_file():                          # deleted on disk: deleted here too
             (dst / rel).unlink(missing_ok=True)
+    if (ROOT / "BMsemi_Model").exists():                                 # the team's repository: linked, never copied
+        (dst / "BMsemi_Model").symlink_to((ROOT / "BMsemi_Model").resolve())
     for k, v in (("user.email", "test@example.com"), ("user.name", "test")):
         subprocess.run(["git", "config", k, v], cwd=dst, check=True)
     subprocess.run(["git", "add", "-A"], cwd=dst, check=True)
@@ -366,9 +366,7 @@ def test_the_demo_bug_is_found_fixed_and_checked_by_code(clone):
 
 
 def test_a_real_fix_is_committed_and_pushed_to_its_own_branch(clone):
-    """No demo commit this time: the bug is committed on main of the clone, as a real one would be. The sign bug: on
-    the public DeepGate stand-in the offset bug is rounded away inside every layer and only the replay sees it, where
-    A3 does not run (docs/agents.md, known limits)."""
+    """No demo commit this time: the bug is committed on main of the clone, as a real one would be (the sign bug)."""
     f, good, bad = fa.DEMO_BUGS["sign"]
     p = clone / f
     p.write_text(p.read_text().replace(good, bad))
@@ -464,11 +462,6 @@ def test_a_failed_environment_stops_the_run(monkeypatch, tmp_path):
     ev = json.loads((tmp_path / "report.json").read_text())
     assert ev["verdict"] == "FAIL" and ev["stages"][0]["status"] == "ran"
     assert all(s["status"].startswith("not run") for s in ev["stages"][1:11])
-
-
-def test_public_deploy_uses_only_public_graphs():
-    for wl, args in P__pipeline.PUBLIC_DEPLOY.items():
-        assert args[1].startswith("tests/fixtures/ir_public/") and (P__pipeline.ROOT / args[1]).is_file()
 
 
 def test_the_package_stage_reads_each_manifest(monkeypatch, tmp_path):

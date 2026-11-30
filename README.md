@@ -1,6 +1,5 @@
 # ai-native-compiler-x2
 
-[![ci](https://github.com/Pankajadas17/ai-native-compiler-x2/actions/workflows/ci.yml/badge.svg)](https://github.com/Pankajadas17/ai-native-compiler-x2/actions/workflows/ci.yml)
 
 AI agents and a verification framework that compile INT8 neural networks onto the **sky130 ReRAM FPGA**
 ([mole99/sky130-reram-fpga](https://github.com/mole99/sky130-reram-fpga), fabric `classic_fabric_reram`): two 32 x 32
@@ -55,7 +54,7 @@ Linux or WSL. [uv](https://docs.astral.sh/uv/), and for the chip commands the
 [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) (Yosys 0.70+, nextpnr, Icarus, SymbiYosys, Verilator); the results were measured with the 2026-11-18 release, which CI pins.
 
 ```console
-git clone https://github.com/Pankajadas17/ai-native-compiler-x2 && cd ai-native-compiler-x2
+git clone git@github.com:Pankajadas17/ai-native-compiler-x2-dev.git && cd ai-native-compiler-x2-dev
 git clone https://github.com/mole99/sky130-reram-fpga                      # the chip: only read, never modified
 git -C sky130-reram-fpga checkout e0790eb11a1e95914f2beb8f175396a0924144ed
 git -C sky130-reram-fpga submodule update --init --recursive
@@ -109,12 +108,6 @@ tests/            the test suite (1100+ tests, one file per area) and fixtures.z
 docs/             guide, internals, results; figures/ (made by tools/make_figures.py)
 tools/            maintainer scripts: pre-push check, public export, public stand-in graphs, figures
 ```
-
-## Public mode
-
-The development team also uses a private model repository with its own trained models. Without it, everything above
-still runs: deployment uses the public stand-in graphs in `tests/fixtures/ir_public/`, the tests that need the private
-repository are not collected, and the reports say "PUBLIC mode". The CI badge runs exactly this.
 
 ## Feedback
 

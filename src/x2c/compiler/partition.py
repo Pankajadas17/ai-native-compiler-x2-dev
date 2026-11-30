@@ -28,18 +28,9 @@ from x2c import paths
 from x2c.chip.fabric import efpga_view
 from x2c.compiler import chip_x2
 from x2c.compiler.ir import MATRIX_OPS
-import importlib.util
 
-if importlib.util.find_spec("BMsemi_Model") is not None:      # team checkout: the independent repo mapper, as before
-    from x2c.bmsemi.platform_ops import map_layer
-    MAPPER_SOURCE = "BMsemi_Model core.map_layer (independent of this code)"
-else:                                                          # public clone without the private BMsemi_Model
-    MAPPER_SOURCE = "tile formula ceil(K/cols)*ceil(C/groups*R*S/rows) (BMsemi_Model not present: repo-mapper cross-check skipped)"
-
-    def map_layer(p):
-        """Stand-in for BMsemi's core.map_layer when that private repo is absent (same arguments, pe_tiles only)."""
-        patch = int(p["C"]) * int(p["R"]) * int(p["S"])
-        return {"pe_tiles": math.ceil(int(p["K"]) / int(p["pe_cols"])) * math.ceil(patch / int(p["pe_rows"]))}
+from x2c.bmsemi.platform_ops import map_layer          # BMsemi's own mapper: an independent cross-check
+MAPPER_SOURCE = "BMsemi_Model core.map_layer (independent of this code)"
 
 HW_PATH = paths.ROOT / "specifications" / "hardware_config.json"
 

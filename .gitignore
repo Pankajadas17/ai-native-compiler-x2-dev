@@ -41,5 +41,4 @@ formal/x2_engine2_*/
 # recorded test data, unpacked from tests/fixtures.zip by tests/conftest.py
 /tests/fixtures/*
 !/tests/fixtures/ir/
-!/tests/fixtures/ir_public/
 !/tests/fixtures/x2_pack/

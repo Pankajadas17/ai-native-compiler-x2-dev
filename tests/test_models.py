@@ -1,4 +1,4 @@
-"""Tests: private_graphs (3 former files: test_int8_net.py, test_deploy_chip.py, test_run_bundle.py)."""
+"""Tests: the three real models (MNIST, DeepGate, MobileNetV2) deployed, replayed and on the engine RTL (3 former files: test_int8_net.py, test_deploy_chip.py, test_run_bundle.py)."""
 import json
 import numpy as np
 import pytest

@@ -79,7 +79,7 @@ def test_exit_codes(monkeypatch):
 
 
 # ====================================================================================================
-# test_cli_help.py: Every x2c command shows its help and stops (exit 0), also on a public clone without BMsemi_Model: a command
+# test_cli_help.py: Every x2c command shows its help and stops (exit 0): a command
 # ====================================================================================================
 COMMANDS = [n for g in cli.GROUPS.values() for n, (m, _, _) in g.items() if m != "@test"]
 # runpy warns when a module that other tests already imported is run again in the same process; a real `x2c`

@@ -28,7 +28,7 @@ Linux, or WSL on Windows. Commands marked *chip tools* need the [OSS CAD Suite](
 (Yosys 0.70 or newer, nextpnr, Icarus, SymbiYosys, Verilator; the documented timing comes from the 2026-11-18 release); everything else is Python only.
 
 ```console
-git clone https://github.com/Pankajadas17/ai-native-compiler-x2 && cd ai-native-compiler-x2
+git clone git@github.com:Pankajadas17/ai-native-compiler-x2-dev.git && cd ai-native-compiler-x2-dev
 git clone https://github.com/mole99/sky130-reram-fpga                      # the chip: only read, never modified
 git -C sky130-reram-fpga checkout e0790eb11a1e95914f2beb8f175396a0924144ed
 git -C sky130-reram-fpga submodule update --init --recursive
@@ -82,8 +82,6 @@ uv run x2c deploy --workload mobilenetv2 --sim         # chip tools: also every 
 uv run x2c package --workload mobilenetv2              # the exact bytes the host sends to the chip
 ```
 
-Without the private model repository use the public stand-ins: `--ir tests/fixtures/ir_public/invres_net.json` for
-MobileNetV2, `--synthetic` for MNIST and DeepGate ([public mode](guide.md#public-mode)).
 
 ### 4. Run it on an input
 
@@ -274,7 +272,7 @@ bytes equal to the X2 model on 102/102 layers, then the picture run equal to TFL
 - For DeepGate, the real BMsemi `fwd` matches `gemmlowp` (TFLite-style SaturatingRoundingDoublingHighMul +
   RoundingDivideByPOT) on every layer, so DeepGate bundles replay without BMsemi_Model.
 
-Tests (`tests/test_private_graphs.py`):
+Tests (`tests/test_models.py`):
 - all three models replay exactly;
 - **one cell programmed one level too low** is caught at its layer;
 - a changed expected tensor is caught;
@@ -491,11 +489,11 @@ The tests run every chip check with both cell sizes.
 
 ## Development
 
-Setting up, the repository layout, public mode, the maintainer tools, and measured fabric costs.
+Setting up, the repository layout, GitHub Actions, the maintainer tools, and measured fabric costs.
 
 - [Setup](#setup)
 - [Repository layout](#repository-layout)
-- [Public mode](#public-mode)
+- [GitHub Actions](#github-actions)
 - [Maintainer tools](#maintainer-tools)
 - [Using a newer X2 model](#using-a-newer-x2-model)
 - [Measured fabric costs](#measured-fabric-costs)
@@ -527,13 +525,13 @@ Python it runs with (the project's `.venv`, which has `fasm`) first. `CHIP_PY` o
 ```
 src/x2c/
   cli.py            the x2c command: every command, grouped
-  commands/         one module per command (x2c sim engine2 -> commands/sim.py)
+  commands/         one file per command group (x2c sim engine2 -> commands/sim.py: main_engine2)
   agents/           A1-A4 and the LLM client
   compiler/         IR, partition, X2 packing, schedule, INT8 network
   chip/             chip profile, flow, bitstream audit, X2 golden model and facts, signed multiplier map (techmap/)
   verification/     checkers, operator chain, formal, failure rules
   inputs/           workload sources, schemas and normalizers
-  bmsemi/           bridges to the team's private BMsemi_Model, and its benchmark
+  bmsemi/           bridges to the team's BMsemi_Model, and its benchmark
   media.py          pictures in (letterbox, model inputs) and out (boxes, edge maps, JSON)
   paths.py          where the project folder is
 hardware/
@@ -543,45 +541,27 @@ hardware/
   sim/              testbenches and simulation models
   test_designs/     small and deliberately broken designs for the flow tests
 specifications/     chip profile, hardware config, fabric costs, pinned repos
-tests/              the test suite and its fixtures (recorded runs, public stand-in graphs)
-docs/               guide.md (start here), results.md, the topic pages; figures/ (made by tools/make_figures.py)
+tests/              the test suite (one file per area) and fixtures.zip (recorded runs)
+docs/               guide.md (start here), internals.md, results.md; figures/ (made by tools/make_figures.py)
 tools/              maintainer scripts (below)
 ```
 
 Generated output goes to `chip_build/`, `deploy/` and `reports/`, which git ignores.
 
-### Public mode
-
-The team also uses a private model repository, BMsemi_Model, with its own trained models. Without it, everything still
-runs.
-
-- `src/x2c/compiler/partition.py` uses BMsemi's `map_layer` when BMsemi_Model is present. Without it, it uses a stand-in based
-  on the tile formula, and `MAPPER_SOURCE` records that the cross-check with the repo's mapper was skipped. A
-  BMsemi_Model that is present but broken still fails loudly.
-- `tests/conftest.py` collects every test file when BMsemi_Model is present. Without it, the files built on BMsemi's
-  simulator and the ones that check numbers of the private graphs are not collected, and the pytest header names them.
-- `tests/test_x2.py` runs the same deployment checks on public stand-in graphs in every checkout. The graphs
-  in `tests/fixtures/ir_public/` are hand-made by `tools/make_public_fixtures.py` and contain nothing from BMsemi_Model.
-- `x2c pipeline` passes stage 1 in **PUBLIC mode**, and its deploy stage uses the public graphs. The report says which
-  mode ran.
-
 ### GitHub Actions
 
-| workflow | repository | when | what |
-|---|---|---|---|
-| `.github/workflows/ci.yml` | public only | every push and pull request; the pipeline also on demand and weekly | the test suite in public mode (the README badge); `x2c pipeline --rebuild` |
-| `.github/workflows/demo.yml` | both | only when someone clicks **Actions → demo → Run workflow** | free, no key: the pipeline with the three real team models, YOLO26n deployed and run on the team's `bus.jpg` (`result.png`), MNIST on the team's sample digit (`edge_map.png`), the fix agent on a planted bug; results on the run's summary page and in the `demo-results` download (never the `.tflite`) |
-| `.github/workflows/team.yml` | private only | only when someone clicks **Actions → team → Run workflow** | your choice: `tests`, `pipeline`, or `agents` (`x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `model`) |
+One workflow, `.github/workflows/team.yml`, run by hand: **Actions → team → Run workflow**, then choose:
 
-Each workflow checks the repository name: `ci` runs only in the public repository, `team` only in the private one,
-`demo` in both. BMsemi_Model is the team's public repository: `demo` and `team` fetch it read-only at the commit pinned in
-`specifications/external_repos.json`, with no token. The team workflow attaches
-`reports/agents/` and `reports/pipeline/` to the run (Artifacts), and never runs two jobs at once.
+| choice | what it runs |
+|---|---|
+| `tests` | the whole test suite |
+| `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18): the 11 stages with the real team models |
+| `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`) and the fix agent's free demo; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
+| `agents` | `x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `model` |
 
-Secrets for the team workflow (private repository, Settings → Secrets and variables → Actions):
-- `OPENROUTER_API_KEY`: only for `agents` with `llm` = `openrouter`. Use a key with a small spending limit.
-- `BMSEMI_TOKEN`: optional. `BMsemi/BMsemi_Model` is public and is fetched without it; set a read-only token only if
-  that repository ever becomes private.
+BMsemi_Model is fetched read-only at the commit pinned in `specifications/external_repos.json`. Only one run at a time.
+The secret `OPENROUTER_API_KEY` (Settings → Secrets and variables → Actions) is needed only for `agents` with
+`openrouter`; use a key with a small spending limit.
 
 GitHub never shows a secret again and hides it in the logs, but anyone with **write** access to the repository can run
 the workflow and could change it to read a secret: give write access only to people you trust.
@@ -591,8 +571,6 @@ the workflow and could change it to read a secret: give write access only to peo
 | tool | what it does |
 |---|---|
 | `tools/prepush_check.py` | run before every push. It refuses API keys, `.env` files, the cloned repos, environments and generated folders. It warns about third-party imports that `pyproject.toml` does not list, large files and documents. `--pin` records the commits of the two cloned repos in `specifications/external_repos.json` |
-| `tools/export_public.py <folder>` | makes the public copy in another folder: every tracked file except the private ones, a content check (no private path, no team data, no key), then the test suite in the copy, where BMsemi_Model does not exist. Then it prints the push commands |
-| `tools/make_public_fixtures.py` | writes the public stand-in graphs (deterministic) |
 | `tools/make_figures.py` | redraws `docs/figures/*.png` for the results page from the measured numbers written in it, each with its source (`uv run --with matplotlib python tools/make_figures.py`) |
 
 ### Using a newer X2 model

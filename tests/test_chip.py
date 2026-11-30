@@ -437,7 +437,7 @@ def test_live_chain(tmp_path):
 
 
 def test_preflight_finds_the_chip_repo_from_bm_chip_repo(tmp_path):
-    """The chip repo may live outside the project folder ($BM_CHIP_REPO, as in the public export's test run)."""
+    """The chip repo may live outside the project folder ($BM_CHIP_REPO)."""
     import os
     import subprocess
     if sys.platform.startswith("win") or not shutil.which("bash"):

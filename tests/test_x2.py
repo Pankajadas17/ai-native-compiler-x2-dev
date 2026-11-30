@@ -1,4 +1,4 @@
-"""Tests: x2 (11 former files: test_x2_bridge.py, test_x2_engine.py, test_x2_engine2.py, test_x2_facts.py, test_x2_fast.py, test_x2_golden.py, test_x2_layer_e2e.py, test_x2_pack.py, test_x2_recombine.py, test_x2_schedule.py, test_public_graphs.py)."""
+"""Tests: x2 (10 former files: test_x2_bridge.py, test_x2_engine.py, test_x2_engine2.py, test_x2_facts.py, test_x2_fast.py, test_x2_golden.py, test_x2_layer_e2e.py, test_x2_pack.py, test_x2_recombine.py, test_x2_schedule.py)."""
 import copy
 import json
 import numpy as np
@@ -1125,53 +1125,3 @@ def test_real_tiny_mobilenetv2(hw__x2_schedule, tmp_path):
     assert s["metrics"]["tiles"] == out["final_plan"]["chip"]["totals"]["tiles"]
     assert s["metrics"]["latency_cycles"] <= s["today"]["metrics"]["latency_cycles"]
     assert s["code_best"]["metrics"]["latency_cycles"] == s["metrics"]["latency_cycles"]
-
-
-# ====================================================================================================
-# test_public_graphs.py: The deployment path on PUBLIC stand-in graphs (tests/fixtures/ir_public/, written by tools/make_public_fixtures.py).
-# ====================================================================================================
-PUB = ROOT / "tests" / "fixtures" / "ir_public"
-CASES = {"mobilenetv2": ("invres_net", []), "mnist": ("edge5x5", ["--synthetic"]), "deepgate": ("mlp_chain", ["--synthetic"])}
-
-
-def test_fixtures_are_reproducible_and_hold_no_private_data(tmp_path):
-    from tools import make_public_fixtures as M
-    for name, fn in M.GRAPHS.items():
-        committed = (PUB / f"{name}.json").read_text(encoding="utf-8")
-        assert json.loads(committed) == json.loads(json.dumps(fn()))          # regenerated == committed
-        low = committed.lower()
-        assert "bmsemi" not in low and "repo_commit" not in low and "projects/" not in low
-
-
-def test_module_kinds_on_the_stand_in():
-    g = IRGraph.from_dict(json.loads((PUB / "invres_net.json").read_text()))
-    from collections import Counter
-    assert Counter(N.infer_kinds(g).values()) == {"batchnorm": 7, "relu6": 5}
-
-
-@pytest.mark.parametrize("wl", list(CASES))
-def test_deploy_and_replay_on_public_graphs(tmp_path, wl):
-    graph, extra = CASES[wl]
-    out = tmp_path / wl
-    assert D.main_deploy(["--workload", wl, "--ir", str(PUB / f"{graph}.json"), "--out", str(out), *extra]) == 0
-    r = json.loads((out / "report.json").read_text())
-    assert r["ok"] and r["checks"]["x2_4bit_all_steps_exact"] and r["checks"]["bundle_replays_exactly"]
-    assert RB.replay(out)["exact"]
-
-
-def test_a_wrong_x2_result_is_caught_on_the_stand_in():
-    g = IRGraph.from_dict(json.loads((PUB / "invres_net.json").read_text()))
-    net = N.build_mobilenet(g)
-    x = np.random.default_rng(7).integers(0, 128, size=net.input_shape)
-    N.calibrate(net, x)
-    gold = N.golden(net, x)
-    import x2c.compiler.x2 as xp
-    bad = next(s.name for s in net.steps if isinstance(s, N.Layer) and s.name == "b1_dw")
-
-    def mm(L, P):
-        y = xp.reference(L.W, P, L.attrs)
-        if L.name == bad:
-            y = y.copy(); y[0, 0] += 1 << 12
-        return y
-    _, rows = N.run(net, x, mm, gold)
-    assert next(r for r in rows if not r["exact"])["step"] == bad
