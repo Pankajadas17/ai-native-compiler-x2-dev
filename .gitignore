@@ -40,3 +40,7 @@ inventory_report.txt
 
 # earlier versions unpacked tests/fixtures.zip here (now unpacked into the system temp folder)
 /tests/fixtures/
+
+# one-off update scripts
+/migrate_*.py
+/sync_*.py
