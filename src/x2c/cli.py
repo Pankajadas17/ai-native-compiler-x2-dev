@@ -51,8 +51,8 @@ GROUPS = {
         "sim layers": ("commands.sim:main_layers", LINUX, "every real MobileNetV2 layer shape"),
     },
     "Describe the chip": {
-        "chip profile": ("commands.chip:main_profile", ANY, "chip resources read from sky130-reram-fpga -> specifications/chip_profile.json"),
-        "chip config": ("commands.chip:main_config", ANY, "specifications/hardware_config.json for A1"),
+        "chip profile": ("commands.chip:main_profile", ANY, "chip resources read from sky130-reram-fpga -> config/chip_profile.json"),
+        "chip config": ("commands.chip:main_config", ANY, "config/hardware_config.json for A1"),
         "chip costs": ("chip.fabric:main_costs", ANY, "measured fabric cost per block (engine, relu, add, requant)"),
     },
     "Agents": {

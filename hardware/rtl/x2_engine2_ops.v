@@ -14,7 +14,7 @@
 //                when op_sel falls (one adder only: a second one did not route next to the engine).
 // Host read of one INT8 result: set acc_sel and byte_sel, raise op_sel, wait 7 clocks, read acc_byte, lower op_sel
 // (hold it 8 clocks if this result is the residual of the next read).
-// The operators are the verified ones in hardware/operators/ (requant: multiplier 19, shift 10, as in its golden).
+// The operators are the verified ones in hardware/rtl/ (requant: multiplier 19, shift 10, as in its golden).
 module x2_engine2_ops (
     input  wire clk, input wire rst,
     input  wire [11:0] cmd_data, input wire cmd_hi, input wire cmd_strobe, output wire [1:0] cmd_ready,

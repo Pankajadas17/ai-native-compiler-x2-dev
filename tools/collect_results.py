@@ -221,7 +221,7 @@ def _bmsemi():
     """Which BMsemi_Model commit this run used, and whether it is the pinned one."""
     try:
         used = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT / "BMsemi_Model", capture_output=True, text=True).stdout.strip()
-        pinned = json.loads((ROOT / "specifications" / "external_repos.json").read_text())["BMsemi_Model"]["commit"]
+        pinned = json.loads((ROOT / "config" / "external_repos.json").read_text())["BMsemi_Model"]["commit"]
     except (OSError, ValueError, KeyError):
         return None
     return {"commit": used or None, "pinned": pinned, "is_pinned": used == pinned} if used else {"commit": None, "pinned": pinned}

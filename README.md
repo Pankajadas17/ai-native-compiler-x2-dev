@@ -53,7 +53,7 @@ The hardware steps (bitstream, simulation, formal proofs) also need the
 2026-11-18.
 
 The team's models are read from [BMsemi_Model](https://github.com/BMsemi/BMsemi_Model) at the commit pinned in
-`specifications/external_repos.json`.
+`config/external_repos.json`.
 
 ## Deploy a Model
 
@@ -154,10 +154,10 @@ flow works with the stand-ins.
 ## Repository Structure
 
 ```
-src/x2c/          the x2c package: inputs/, compiler/, verification/, agents/, chip/, commands/
+src/x2c/          the x2c package: frontend/, compiler/, verification/, agents/, chip/, commands/
 hardware/rtl/     synthesizable Verilog: X2 engines, eFPGA operators, corrected multiplier techmap
 hardware/verify/  testbenches, simulation models, formal properties
-specifications/   chip profile, hardware configuration, fabric costs, pinned external repositories
+config/           chip profile, hardware configuration, fabric costs, pinned external repositories
 tests/            the test suite and recorded fixtures
 docs/             guide, internals, results
 tools/            CI summary and pre-push checks

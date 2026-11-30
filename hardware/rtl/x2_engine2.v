@@ -1,5 +1,5 @@
-// x2c: TWO-BLOCK X2 engine. The one-block engine (x2_engine.v) on both RERAM_CIM_32x32 blocks of the chip, so one
-// block can be programmed while the other computes (the schedules compiler/x2_schedule.py found faster).
+// x2c: TWO-BLOCK X2 engine. The engine on both RERAM_CIM_32x32 blocks of the chip, so one
+// block can be programmed while the other computes (the schedules in compiler/x2.py found faster).
 //
 // Host pins (35 of 36): clk, rst, cmd_data[11:0], cmd_hi, cmd_strobe, cmd_ready[1:0], acc_clear, idle[1:0],
 //   acc_sel[3:0], byte_sel[1:0] -> acc_byte[7:0].
@@ -11,7 +11,7 @@
 //   slice of the command its block accepted last (the model takes no command while a result is pending).
 // Accumulators (3-stage pipeline: decode+shift, read, add+write): one bank of NACC per block. acc_sel[3] picks the bank (for reading and for acc_clear), acc_sel[2:0]
 //   the accumulator. idle[b] = block b has no command pending and no result in flight: safe to read or clear bank b.
-// The column rule is the one of x2_engine.v (accumulator = column / CPW, sign and shift from column % CPW).
+// The column rule (accumulator = column / CPW, sign and shift from column % CPW).
 // READ_REG = 1 registers the chosen accumulator before the byte mux (acc_byte then shows acc_sel's accumulator one clock
 //   later; byte_sel still acts at once). Off by default: every design that does not set it is unchanged. The combined
 //   designs (x2_engine2_ops.v) set it, so the 16-to-1 read mux has a clock of its own (it was their slowest path).
@@ -58,7 +58,7 @@ module x2_engine2 #(
     end
     assign cmd_ready = {!pend1, !pend0};
 
-    // ---- result side: round-robin grant, then the two-stage accumulate of x2_engine.v with a block bit
+    // ---- result side: round-robin grant, then the two-stage accumulate with a block bit
     wire [1:0]  rv;
     wire [20:0] rd0, rd1;
     reg         last_g1;

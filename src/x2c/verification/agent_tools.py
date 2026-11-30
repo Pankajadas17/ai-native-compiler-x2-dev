@@ -81,9 +81,9 @@ def run_model_workloads(report_path: str = MODEL_WORKLOAD_REPORT, mapping_transf
 
 def list_workloads():
     """Workloads discovered in the read-only BMsemi_Model repository, normalised to the local schema, plus the stage table."""
-    from x2c.inputs.sources import ReadOnlyRepo
-    from x2c.inputs.sources import discover
-    from x2c.inputs.bmsemi_models import all_workloads
+    from x2c.frontend.sources import ReadOnlyRepo
+    from x2c.frontend.sources import discover
+    from x2c.frontend.bmsemi_models import all_workloads
     from x2c.verification.x2_checks import STAGE_STATUS
     repo = ReadOnlyRepo()
     cat = discover(repo)
@@ -346,8 +346,8 @@ def chip_schedule__chip_tools():
     import x2c.compiler.x2 as xp
     from x2c.compiler.ir import build_ir_from_compiler_graph
     from x2c.compiler.partition import load_hardware, propose_partition_baseline
-    from x2c.inputs.sources import ReadOnlyRepo
-    from x2c.inputs.bmsemi_models import compiler_v2_workload
+    from x2c.frontend.sources import ReadOnlyRepo
+    from x2c.frontend.bmsemi_models import compiler_v2_workload
     r = ReadOnlyRepo()
     g, hw = build_ir_from_compiler_graph(r, compiler_v2_workload(r)), load_hardware()
     chip = propose_partition_baseline(g, hw)["chip"]

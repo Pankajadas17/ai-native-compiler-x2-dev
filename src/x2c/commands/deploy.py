@@ -17,7 +17,7 @@ import x2c.agents.repair as fa
 import x2c.compiler.program as cp
 import x2c.compiler.x2 as xp
 from x2c.compiler import int8_net as N
-from x2c.inputs.bmsemi_models import TEAM_TFLITE, deepgate, deepgate_data, mnist, mobilenet, team_tflite
+from x2c.frontend.bmsemi_models import TEAM_TFLITE, deepgate, deepgate_data, mnist, mobilenet, team_tflite
 from x2c.compiler.ir import IRGraph
 from x2c.compiler.partition import load_hardware
 import x2c.verification.tflite as E
@@ -44,8 +44,8 @@ def load_ir(workload, path=None):
     if path:
         return IRGraph.from_dict(json.loads(Path(path).read_text()))
     from x2c.compiler.ir import build_ir_from_chain_workload, build_ir_from_compiler_graph
-    from x2c.inputs.sources import ReadOnlyRepo
-    from x2c.inputs.bmsemi_models import compiler_v2_workload, deepgate_workload, mnist_workload
+    from x2c.frontend.sources import ReadOnlyRepo
+    from x2c.frontend.bmsemi_models import compiler_v2_workload, deepgate_workload, mnist_workload
     r = ReadOnlyRepo()
     if workload == "mobilenetv2":
         return build_ir_from_compiler_graph(r, compiler_v2_workload(r))
@@ -78,7 +78,7 @@ def plan(g, hw, llm_name, log):
 
 # ---------------------------------------------------------------- 3. the INT8 network and its input
 def build(workload, g, synthetic, weights=None):
-    """The team model as our INT8 network, its test input and notes (inputs/bmsemi_models.py does the reading)."""
+    """The team model as our INT8 network, its test input and notes (frontend/bmsemi_models.py does the reading)."""
     if weights and workload != "mobilenetv2":
         raise SystemExit(f"--weights is for mobilenetv2; {workload} uses the real weights from BMsemi_Model")
     if workload == "mobilenetv2":
@@ -181,7 +181,7 @@ def run_a3(net, gold, t, rows, matmul, llm_name="mock", model=None):
                 "observed_failure_categories": [], "report": "-"}
 
 
-# the team's models by name (read live from BMsemi_Model at the commit in specifications/external_repos.json)
+# the team's models by name (read live from BMsemi_Model at the commit in config/external_repos.json)
 TEAM_MODELS = (*WORKLOADS, *TEAM_TFLITE, "tcam")
 UNSAFE = (".pt", ".pth", ".pkl", ".pickle", ".bin")
 
@@ -237,7 +237,7 @@ def main_deploy(argv=None):
     ap.add_argument("--workload", choices=WORKLOADS, required=True)
     ap.add_argument("--ir", help="IR JSON instead of reading BMsemi_Model")
     ap.add_argument("--synthetic", action="store_true", help="DeepGate/MNIST stand-in data (no BMsemi_Model)")
-    ap.add_argument("--weights", help="mobilenetv2: .npz of real INT8 weights, one array per layer name (see inputs/bmsemi_models.apply_weights)")
+    ap.add_argument("--weights", help="mobilenetv2: .npz of real INT8 weights, one array per layer name (see frontend/bmsemi_models.apply_weights)")
     ap.add_argument("--llm", choices=["none", "mock", "groq", "openrouter"], default="none", help="A1's model (none: baseline + code schedule)")
     ap.add_argument("--sim", action="store_true", help="also run every layer on the 1-bit two-block engine (Ubuntu, Icarus)")
     ap.add_argument("--max-tiles", type=int, default=64)
@@ -496,7 +496,7 @@ def verify(g, path, x, pkgs, hw, samples=2, seed=0, say=print):
 
 
 def main_tflite(argv=None):
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     ap = argparse.ArgumentParser(description=_DOC_tflite, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tflite", required=True)
     ap.add_argument("--name", help="bundle name (default: the file name)")
@@ -577,7 +577,7 @@ def main_tflite(argv=None):
 def run_bundle(folder, x, check_bytes=1, seed=0, say=print):
     """Run a deploy/<name> bundle on input x: per conv, the X2 (fast engine model over the bundle's cells, bytes made
     per input for sampled positions and checked); the host ops from the model file. Compared with TFLite if installed."""
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     folder = Path(folder)
     man = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     path = Path(man["model"]["path"])

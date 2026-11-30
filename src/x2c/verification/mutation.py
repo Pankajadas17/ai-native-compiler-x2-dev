@@ -628,7 +628,7 @@ def selection(tests, k=None, root=None):
 
 
 EQUIVALENT = ROOT / "tests" / "mutation_equivalent.json"
-COPY_DIRS = ("src", "tests", "hardware", "specifications")
+COPY_DIRS = ("src", "tests", "hardware", "config")
 COPY_FILES = ("pyproject.toml",)
 
 

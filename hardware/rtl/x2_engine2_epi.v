@@ -1,10 +1,10 @@
-// x2c: the two-block X2 engine (4-bit cells; x2_engine2_epi1 below: 1-bit) with the conv epilogue (hardware/operators/x2_epilogue.v) on its result
+// x2c: the two-block X2 engine (4-bit cells; x2_engine2_epi1 below: 1-bit) with the conv epilogue (hardware/rtl/x2_epilogue.v) on its result
 // path: the host reads FINISHED INT8 values (requant + the layer's table: SiLU, ReLU or a clamp), 1 byte per output
-// instead of a 4-byte INT32 sum. For convs whose whole sum fits in one tile (compiler/epilogue.py: YOLO26n 16 of 102).
+// instead of a 4-byte INT32 sum. For convs whose whole sum fits in one tile (compiler/program.py: YOLO26n 16 of 102).
 //
 // Chip build (2026-11-28): with 4-bit cells 2419/2160 logic cells, over capacity (the epilogue adds about 630 cells to
 // the engine's 1790); x2_engine2_epi1, the 1-bit engine + epilogue, fits: 1378/2160 cells, 26/36 RAM, 17.36 MHz.
-// Host pins: the engine's 35 + op_sel = 36 of 36 (as x2_engine2_rqrelu.v).
+// Host pins: the engine's 35 + op_sel = 36 of 36 (the engine + one select pin).
 //   op_sel = 0             the engine, unchanged: commands, acc_clear, acc_byte = byte byte_sel of accumulator acc_sel.
 //   op_sel = 1, strobes    a load of the epilogue (the engine sees no strobe): low beat cmd_data[7:0] = data, then the
 //                          high beat cmd_data[11:10] = field, cmd_data[7:0] = address (x2_epilogue.v: table, c, M, e/zo).
@@ -25,7 +25,7 @@ module x2_engine2_epi #(parameter integer CELL_BITS = 4) (
         .cmd_strobe(cmd_strobe && !op_sel), .cmd_ready(eng_ready), .acc_clear(acc_clear && !op_sel), .idle(idle),
         .acc_sel(acc_sel), .byte_sel(op_sel ? seq : byte_sel), .acc_byte(raw));
 
-    // the read sequencer of x2_engine2_rqrelu.v: sel_r (in the engine), raw_r, then one byte per clock to the epilogue
+    // the read sequencer: sel_r (in the engine), raw_r, then one byte per clock to the epilogue
     reg        started, cap, op_d;
     reg  [7:0] raw_r;
     reg  [2:0] asked;

@@ -136,7 +136,7 @@ class FakeModel:
 
 
 # ====================================================================================================
-# graphs: Small IR graphs for tests/test_x2_schedule.py (shapes like tiny MobileNetV2 blocks; built with compiler.ir).
+# graphs: Small IR graphs for the X2 schedule tests in tests/test_x2.py (shapes like tiny MobileNetV2 blocks; built with compiler.ir).
 # ====================================================================================================
 def conv(name, inp, op, K, C, R, Y, groups=1):
     return IRNode(name, op, [inp], T((1, K, Y, Y)), {"K": K, "C": C, "R": R, "S": R, "Y": Y, "X": Y, "groups": groups,

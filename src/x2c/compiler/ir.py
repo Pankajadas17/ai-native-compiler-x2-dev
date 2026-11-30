@@ -3,7 +3,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from dataclasses import field
-from x2c.inputs.bmsemi_models import GRAPH
+from x2c.frontend.bmsemi_models import GRAPH
 
 
 # ====================================================================================================

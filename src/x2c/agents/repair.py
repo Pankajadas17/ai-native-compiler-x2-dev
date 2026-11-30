@@ -239,7 +239,7 @@ def repair_run(folder, run_once, max_attempts=2, say=print):
 # ====================================================================================================
 
 ALLOWED = ("src/x2c/compiler/x2.py", "src/x2c/verification/x2_checks.py")
-READABLE = ("src/x2c/", "docs/", "specifications/")
+READABLE = ("src/x2c/", "docs/", "config/")
 TESTS = ("tests/test_x2.py",)     # the X2 path: packing, recombine, engine, INT8 nets, deploys
 WORK = ".x2c_fix"
 DEMO_BUGS = {
@@ -253,7 +253,7 @@ EVIDENCE_LEVEL = "the fix is checked by re-running the deploy (Python X2 model v
 PROMPT = f"""You are the fix agent for a compiler flow onto the X2 compute-in-memory crossbar. A deploy of a model was NOT
 exact: the debug agent (A3) named the cause from the evidence. Your job: change the X2-path code so the deploy is
 exact again. Rules:
-1. Call evidence first. Then read_file the code you need (you may read src/x2c/**, docs/**, specifications/**).
+1. Call evidence first. Then read_file the code you need (you may read src/x2c/**, docs/**, config/**).
 2. You may edit ONLY these files: {', '.join(ALLOWED)}. The golden model (src/x2c/compiler/int8_net.py), the checkers,
    the tests and everything else are off limits: a fix that makes a check pass by changing the check is rejected.
 3. edit_file replaces one exact, unique piece of text. Keep the change as small as possible; fix the cause, do not
@@ -266,7 +266,7 @@ exact again. Rules:
 SCHEMAS = [
     {"name": "evidence", "description": "A3's root cause, its known fix and the evidence of the failing deploy.",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "read_file", "description": "Numbered lines of a file (src/x2c/**, docs/**, specifications/**).",
+    {"name": "read_file", "description": "Numbered lines of a file (src/x2c/**, docs/**, config/**).",
      "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "start": {"type": "integer"},
                                                        "end": {"type": "integer"}}, "required": ["path"]}},
     {"name": "edit_file", "description": f"Replace one exact, unique text in one of: {', '.join(ALLOWED)}.",

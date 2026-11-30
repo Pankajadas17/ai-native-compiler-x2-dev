@@ -1,4 +1,4 @@
-// x2c: the two-block X2 engine for 4-bit cells (hardware/designs/x2_engine2.v with CELL_BITS = 4).
+// x2c: the two-block X2 engine for 4-bit cells (hardware/rtl/x2_engine2.v with CELL_BITS = 4).
 module x2_engine2_4bit (
     input  wire clk, input wire rst,
     input  wire [11:0] cmd_data, input wire cmd_hi, input wire cmd_strobe, output wire [1:0] cmd_ready,

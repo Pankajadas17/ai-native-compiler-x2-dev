@@ -15,7 +15,7 @@ from x2c import paths
 # ====================================================================================================
 
 ROOT = paths.ROOT
-OVERRIDES = ROOT / "specifications" / "x2_overrides.json"
+OVERRIDES = ROOT / "config" / "x2_overrides.json"
 STATUSES = ("decision", "model", "measured", "missing")
 BM_INT4 = ("BMsemi_Model projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/README.md, "
            "'Model INT4 RRAM Programming Accuracy', commit 0dfebff")
@@ -25,7 +25,7 @@ FACTS = {
         "value": 4, "status": "decision", "unit": "bits per X2 cell",
         "source": ("project decision 2026-11-13 (BMsemi DeepGate 4-bit banks), backed by the team's INT4 ReRAM programming study "
                    "(16 conductance levels, 5-95 uS: " + BM_INT4 + "); the chip repo's behavioral X2 computes 1-bit"),
-        "used_by": ["specifications/hardware_config.json x2.cell_bits", "compiler/x2.cells_per_weight"],
+        "used_by": ["config/hardware_config.json x2.cell_bits", "compiler/x2.cells_per_weight"],
         "replace_when": "the team confirms the silicon cell precision"},
     "clock_mhz": {
         "value": 14.0, "status": "decision", "unit": "MHz",
@@ -48,7 +48,7 @@ FACTS = {
         "used_by": ["compiler/x2_schedule.tile_costs"], "replace_when": "silicon compute time is known"},
     "blocks": {
         "value": 2, "status": "model", "unit": "X2 blocks", "source": "two RERAM_CIM_32x32 BELs in .FABulous/bel.txt",
-        "used_by": ["specifications/hardware_config.json x2.blocks"], "replace_when": "the fabric changes"},
+        "used_by": ["config/hardware_config.json x2.blocks"], "replace_when": "the fabric changes"},
     "cell_compute_4bit": {
         "value": None, "status": "missing", "unit": "how a 4-bit cell contributes to a column count",
         "source": ("not modelled by the chip repo (its X2 counts a binary cell as on/off). x2c assumes count = sum of "
@@ -130,7 +130,7 @@ def facts(path=None):
 def value(name, path=None):
     f = facts(path)[name]
     if f["value"] is None:
-        raise FactMissing(f"X2 fact '{name}' is missing: {f['source']}. Add it in specifications/x2_overrides.json "
+        raise FactMissing(f"X2 fact '{name}' is missing: {f['source']}. Add it in config/x2_overrides.json "
                           f"(see chip/x2.py) when {f['replace_when']}.")
     return f["value"]
 
@@ -307,7 +307,7 @@ class X2Golden:
         return out
 
 def from_profile(profile, cfg):
-    """Build a golden model sized from specifications/chip_profile.json."""
+    """Build a golden model sized from config/chip_profile.json."""
     x2 = profile["x2"]
     init = x2["behavioral_model"]["parameters"].get("INITIAL_CELL_LEVEL", 0x0E23)
     return X2Golden(cfg, rows=x2["rows"], cols=x2["cols"], pwm_bits=x2["pwm_bits"], initial_cell_level=init)

@@ -225,18 +225,17 @@ def _self_check(p):
 # ====================================================================================================
 
 ROOT = paths.ROOT
-OUT = ROOT / "specifications" / "fabric_costs.json"
+OUT = ROOT / "config" / "fabric_costs.json"
 BLOCKS = {                       # what the eFPGA can host -> the design that implements it (built and checked)
     "x2_engine": "x2_engine2_4bit",              # both X2 blocks, 4-bit cells, 3-stage read pipeline
     "relu": "chain_relu8",                       # ReLU / ReLU6 clamp on INT8
     "add": "chain_add8_sat",                     # residual add, saturating INT8
     "requant": "chain_requant_i32_i8",           # int32 accumulator -> int8 (multiplier, shift, zero point)
     "engine_ops": "x2_engine2_ops",              # engine + requant + relu + add in ONE design (36 pins): measured together
-    "engine_rqrelu": "x2_engine2_rqrelu",        # engine + requant + relu (no add) in one design (36 pins)
     "engine_epi": "x2_engine2_epi1",             # 1-bit engine + the conv epilogue (requant + SiLU table), 36 pins
                                                  # (with the 4-bit engine: 2601/2160 cells, does not fit)
 }
-COMBINED = (("engine_ops", ("requant", "relu", "add")), ("engine_rqrelu", ("requant", "relu")))
+COMBINED = (("engine_ops", ("requant", "relu", "add")),)    # also the (upper-bound) cost of any subset of them
 OPERATORS = ("requant", "relu", "add")
 ADDITIVE = ("FABULOUS_LC", "MACC_8x8_20", "RAM_32x4_2R_1W", "RERAM_CIM_32x32", "SYS_RESET")
 NAMES = {"FABULOUS_LC": "logic_cells", "IOBUF": "pins", "MACC_8x8_20": "macc", "RAM_32x4_2R_1W": "ram32x4",
@@ -282,10 +281,10 @@ def measure(root=ROOT):
 
 def load(root=ROOT):
     """Per block: the fresh measurement where chip_build/ has a successful build of it, else the stored table's value
-    (specifications/fabric_costs.json). A machine with only some designs built (or a copy where the tests built a
+    (config/fabric_costs.json). A machine with only some designs built (or a copy where the tests built a
     few) keeps the known costs of the rest instead of losing them."""
     m = measure(root)
-    p = Path(root) / "specifications" / "fabric_costs.json"
+    p = Path(root) / "config" / "fabric_costs.json"
     stored = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
     measured = {k: b for k, b in m["blocks"].items() if b.get("status") == "measured"}
     if stored is None:
@@ -301,7 +300,7 @@ def load(root=ROOT):
 def estimate(blocks, costs=None):
     """Resource use of one design holding these blocks (each once, time-shared) and whether it fits the budget."""
     costs = costs or load()
-    ops = set(blocks) - {"x2_engine", "engine_ops", "engine_rqrelu", "engine_epi"}
+    ops = set(blocks) - {"x2_engine", "engine_ops", "engine_epi"}
     if "x2_engine" in blocks and ops <= set(OPERATORS):
         for name, holds in COMBINED:                                   # a real combined design that holds them all
             combined = costs["blocks"].get(name) or {}
@@ -354,7 +353,7 @@ def blocks_for(net):
 def main_costs(argv=None):
     import argparse
     argparse.ArgumentParser(prog="x2c chip costs", description="Measured fabric cost per block (engine, relu, add, "
-                            "requant, the combined designs) from chip_build/<design>/ -> specifications/fabric_costs.json; "
+                            "requant, the combined designs) from chip_build/<design>/ -> config/fabric_costs.json; "
                             "without builds, the stored table.").parse_args(argv)
     m = measure()
     if not any(b.get("status") == "measured" for b in m["blocks"].values()):

@@ -101,11 +101,11 @@ def st_environment(ctx):
             f"this python ({sys.executable}) has no {', '.join(pkgs)}: activate the project's environment first "
             f"(source .venv/bin/activate) and run again")
     missing = [t for t, v in tools.items() if v is None]
-    pinned = _json("specifications/external_repos.json") or {}
+    pinned = _json("config/external_repos.json") or {}
     facts = {"tools": tools, "pinned_clones": {k: (v or {}).get("commit") for k, v in pinned.items() if isinstance(v, dict)}, "chip_repo_commit": repo.commit(), "x2_model": x2_model_label(), "bmsemi_model": bm,
              "python": platform.python_version()}
     if not bm:
-        missing.append("BMsemi_Model (clone it into the project folder, see specifications/external_repos.json)")
+        missing.append("BMsemi_Model (clone it into the project folder, see config/external_repos.json)")
     ok = not missing
     ctx["log"].write_text(json.dumps(facts, indent=1, default=str) + "\n", encoding="utf-8")
     return ok, facts, ("missing: " + ", ".join(missing)) if not ok else \
@@ -426,7 +426,7 @@ STAGES = [
 ]
 OPS = ("relu8", "add8_sat", "requant_i32_i8")
 STAGE_FILES = {      # stage -> the files it saves its results in (globs, relative to the project)
-    "environment": ["reports/pipeline/01_environment.log", "specifications/chip_profile.json", "specifications/external_repos.json"],
+    "environment": ["reports/pipeline/01_environment.log", "config/chip_profile.json", "config/external_repos.json"],
     "operators": ["reports/chip_chain_report.json"] + [p for op in OPS for p in (
         f"chip_build/chain_{op}/flow_report.json", f"chip_build/chain_{op}/bitstream_audit.json", f"chip_build/chain_{op}/{op}_chip.bit",
         f"reports/chip_jobs/{op}/chip_check.json", f"reports/chip_jobs/{op}/sim.log")],
@@ -576,7 +576,7 @@ def model_main(a):
                                                                          "detections.json", "edge_map.png")]})
     try:
         OUT.mkdir(parents=True, exist_ok=True)
-        from x2c.inputs.bmsemi_models import TEAM_TFLITE, team_tflite
+        from x2c.frontend.bmsemi_models import TEAM_TFLITE, team_tflite
         model = str(team_tflite(a.model)) if a.model in TEAM_TFLITE else a.model   # a team .tflite by name
         ctx = {"model": model, "name": name, "image": a.image, "calib": getattr(a, "calib", None)}
         rows, t0 = [], time.time()

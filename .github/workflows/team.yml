@@ -9,7 +9,7 @@
 #   agents    x2c eval agents: llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money
 #             (capped per model task by BM_LLM_MAX_USD, default $1); model: an OpenRouter name, empty = the default
 #   model     one model end to end (convert if needed, deploy, run): a team model, all of them, or a file of this repo
-# BMsemi_Model (the team's public repository) is fetched read-only at the commit pinned in specifications/external_repos.json,
+# BMsemi_Model (the team's public repository) is fetched read-only at the commit pinned in config/external_repos.json,
 # or at the team's newest commit with bmsemi = latest (to pin that one: x2c bmsemi pin latest, then commit and push).
 # Secrets (Settings -> Secrets and variables -> Actions): OPENROUTER_API_KEY, only for llm = openrouter.
 name: team
@@ -76,14 +76,14 @@ jobs:
           python-version: "3.12"
       - name: Chip repository (read-only, at the pinned commit)
         run: |
-          COMMIT=$(python3 -c "import json; print(json.load(open('specifications/external_repos.json'))['sky130-reram-fpga']['commit'])")
+          COMMIT=$(python3 -c "import json; print(json.load(open('config/external_repos.json'))['sky130-reram-fpga']['commit'])")
           git clone https://github.com/mole99/sky130-reram-fpga sky130-reram-fpga
           git -C sky130-reram-fpga checkout "$COMMIT"
           git -C sky130-reram-fpga submodule update --init --recursive
       - name: BMsemi_Model (the team's repository, read-only; pinned commit, or the newest with bmsemi = latest)
         run: |
-          REMOTE=$(python3 -c "import json; print(json.load(open('specifications/external_repos.json'))['BMsemi_Model']['remote'])")
-          COMMIT=$(python3 -c "import json; print(json.load(open('specifications/external_repos.json'))['BMsemi_Model']['commit'])")
+          REMOTE=$(python3 -c "import json; print(json.load(open('config/external_repos.json'))['BMsemi_Model']['remote'])")
+          COMMIT=$(python3 -c "import json; print(json.load(open('config/external_repos.json'))['BMsemi_Model']['commit'])")
           if [ "$BMSEMI" = latest ]; then COMMIT=$(git ls-remote "$REMOTE" HEAD | cut -f1); fi
           echo "BMsemi_Model: $BMSEMI commit $COMMIT"
           git init -q BMsemi_Model

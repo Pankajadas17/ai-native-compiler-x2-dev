@@ -670,7 +670,7 @@ def test_too_big_layers_are_skipped_not_hidden(tmp_path):
 
 
 def test_real_ir_layers():
-    pytest.importorskip("x2c.inputs.sources")
+    pytest.importorskip("x2c.frontend.sources")
     try:
         layers = le.layers_from_ir()
     except Exception as e:  # noqa: BLE001
@@ -1075,11 +1075,11 @@ def test_schedule_tools_need_a_legal_assignment_and_a_chip(hw__x2_schedule):
 
 
 def test_real_tiny_mobilenetv2(hw__x2_schedule, tmp_path):
-    pytest.importorskip("x2c.inputs.sources")
+    pytest.importorskip("x2c.frontend.sources")
     from x2c.agents.llm import MockMappingLLM
     from x2c.compiler.ir import build_ir_from_compiler_graph
-    from x2c.inputs.sources import ReadOnlyRepo
-    from x2c.inputs.bmsemi_models import compiler_v2_workload
+    from x2c.frontend.sources import ReadOnlyRepo
+    from x2c.frontend.bmsemi_models import compiler_v2_workload
     try:
         repo = ReadOnlyRepo()
     except Exception as e:  # noqa: BLE001

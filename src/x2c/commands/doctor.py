@@ -83,7 +83,7 @@ def main_llm(argv=None):
 # ====================================================================================================
 _DOC_bmsemi = """x2c bmsemi status | pin latest | pin COMMIT
 
-  status       the pinned commit (specifications/external_repos.json), the clone's commit, the team's newest commit
+  status       the pinned commit (config/external_repos.json), the clone's commit, the team's newest commit
   pin latest   pin the team's newest commit (do this after a GitHub run with bmsemi = latest passed)
   pin COMMIT   pin that commit (full 40-character id)
 Pinned results can be repeated exactly; GitHub's Run workflow form can also use the newest commit (bmsemi = latest)
@@ -116,7 +116,7 @@ def main_bmsemi(argv=None):
     a = ap.parse_args(argv)
     c = bmsemi_commits()
     if a.action == "status":
-        print(f"pinned : {c['pinned']}  (specifications/external_repos.json)")
+        print(f"pinned : {c['pinned']}  (config/external_repos.json)")
         print(f"clone  : {c['clone'] or 'no BMsemi_Model folder here'}" + ("" if c["clone"] in (None, c["pinned"]) else "   <- differs from the pin"))
         print(f"latest : {c['latest'] or 'unknown (no network)'}" + ("   <- newer than the pin" if c["latest"] and c["latest"] != c["pinned"] else ""))
         return 0
@@ -128,6 +128,6 @@ def main_bmsemi(argv=None):
     data["BMsemi_Model"]["commit"] = want
     paths.EXTERNAL_REPOS.write_text(json.dumps(data, indent=1) + "\n")
     print(f"BMsemi_Model pin: {old} -> {want}" + ("  (unchanged)" if old == want else ""))
-    print("next: commit and push specifications/external_repos.json; GitHub runs then use this commit. Your own clone: "
+    print("next: commit and push config/external_repos.json; GitHub runs then use this commit. Your own clone: "
           f"git -C BMsemi_Model fetch origin {want} && git -C BMsemi_Model checkout {want}")
     return 0

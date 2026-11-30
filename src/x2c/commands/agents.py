@@ -25,11 +25,11 @@ from x2c.agents.verification_agent import run_agent
 from x2c.compiler.ir import build_ir_from_chain_workload
 from x2c.compiler.ir import build_ir_from_compiler_graph
 from x2c.compiler.partition import load_hardware
-from x2c.inputs.sources import ReadOnlyRepo
-from x2c.inputs.bmsemi_models import all_workloads
-from x2c.inputs.bmsemi_models import tflite_workloads
-from x2c.inputs.bmsemi_models import YOLO_SPEC
-from x2c.inputs.bmsemi_models import YOLO_TFLITE
+from x2c.frontend.sources import ReadOnlyRepo
+from x2c.frontend.bmsemi_models import all_workloads
+from x2c.frontend.bmsemi_models import tflite_workloads
+from x2c.frontend.bmsemi_models import YOLO_SPEC
+from x2c.frontend.bmsemi_models import YOLO_TFLITE
 import x2c.verification.debug as cd
 import x2c.verification.debug as debug_tools
 import x2c.verification.x2_checks as faults
@@ -50,7 +50,7 @@ def build_ir(repo, wl):
     """Compiler V2 comes with a graph artifact, a .tflite workload with its own graph; the others are layer chains."""
     if wl.loader == "tflite":
         from x2c.compiler.ir import build_ir_from_tflite
-        import x2c.inputs.sources as tflite_model
+        import x2c.frontend.sources as tflite_model
         return build_ir_from_tflite(tflite_model.load(repo.path(YOLO_TFLITE)), wl.id)
     return build_ir_from_compiler_graph(repo, wl) if "compiler_v2" in wl.id else build_ir_from_chain_workload(wl)
 
@@ -59,7 +59,7 @@ def spec_check(repo, ir):
     """YOLO26: BMsemi's own spec file names the TFLite op of every conv layer; compare the shapes."""
     if not repo.exists(YOLO_SPEC):
         return None
-    from x2c.inputs.sources import crosscheck
+    from x2c.frontend.sources import crosscheck
     return crosscheck(ir, repo.read_text(YOLO_SPEC))
 
 
@@ -86,7 +86,7 @@ def main_agent_a1(argv=None):
     if a.tflite:
         from pathlib import Path
         from x2c.compiler.ir import build_ir_from_tflite
-        import x2c.inputs.sources as tflite_model
+        import x2c.frontend.sources as tflite_model
         ir = build_ir_from_tflite(tflite_model.load(a.tflite), Path(a.tflite).stem)
         spec = None
     else:

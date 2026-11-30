@@ -9,7 +9,7 @@ import numpy as np__model_workloads
 import numpy as np__workloads
 import numpy as np__x2_adapter
 import time
-import x2c.inputs.bmsemi_models as B
+import x2c.frontend.bmsemi_models as B
 import zlib
 from collections import Counter
 from collections import Counter as Counter__model_workloads
@@ -23,14 +23,14 @@ from x2c.compiler.ir import validate_ir
 from x2c.compiler.partition import load_hardware
 from x2c.compiler.partition import propose_partition_baseline
 from x2c.compiler.partition import validate_partition
-from x2c.inputs.bmsemi_models import all_workloads
-from x2c.inputs.bmsemi_models import GRAPH
-from x2c.inputs.bmsemi_models import map_layer
-from x2c.inputs.bmsemi_models import map_layer as map_layer__layer_exec
-from x2c.inputs.bmsemi_models import map_layer as map_layer__model_workloads
-from x2c.inputs.bmsemi_models import map_layer as map_layer__workloads
-from x2c.inputs.sources import COMPILER_V2
-from x2c.inputs.sources import ReadOnlyRepo
+from x2c.frontend.bmsemi_models import all_workloads
+from x2c.frontend.bmsemi_models import GRAPH
+from x2c.frontend.bmsemi_models import map_layer
+from x2c.frontend.bmsemi_models import map_layer as map_layer__layer_exec
+from x2c.frontend.bmsemi_models import map_layer as map_layer__model_workloads
+from x2c.frontend.bmsemi_models import map_layer as map_layer__workloads
+from x2c.frontend.sources import COMPILER_V2
+from x2c.frontend.sources import ReadOnlyRepo
 
 
 # ====================================================================================================
@@ -251,7 +251,7 @@ DEFAULT_REPORT = "reports/benchmark_report.json"
 STAGE_STATUS = [
     {"id": "S01", "name": "model input / selection", "status": "implemented",
      "how": "read-only BMsemi_Model adapter + catalog + normalised WorkloadSpec",
-     "where": ["src/x2c/inputs/sources.py", "src/x2c/inputs/bmsemi_models.py"]},
+     "where": ["src/x2c/frontend/sources.py", "src/x2c/frontend/bmsemi_models.py"]},
     {"id": "S02", "name": "golden math / PE validation", "status": "implemented",
      "how": "independent NumPy oracles vs the X2 behavioural simulator",
      "where": ["src/x2c/verification/x2_checks.py"]},

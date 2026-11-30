@@ -668,7 +668,7 @@ sys.path.insert(0, str(ROOT))
 
 
 FIX__chip_flow = FIXTURES / "chip_flow"
-PROFILE = ROOT / "specifications" / "chip_profile.json"
+PROFILE = ROOT / "config" / "chip_profile.json"
 
 
 def text(name):
@@ -677,7 +677,7 @@ def text(name):
 
 def profile_or_skip():
     if not PROFILE.is_file():
-        pytest.skip("specifications/chip_profile.json missing (run x2c chip profile)")
+        pytest.skip("config/chip_profile.json missing (run x2c chip profile)")
     return json.loads(PROFILE.read_text())
 
 
@@ -802,7 +802,7 @@ def test_live_examples(tmp_path):
 sys.path.insert(0, str(ROOT))
 
 
-SPEC = ROOT / "specifications"
+SPEC = ROOT / "config"
 
 
 @pytest.fixture(scope="module")
@@ -1583,7 +1583,7 @@ def test_agent_adds_chip_facts_recomputed_by_code(tmp_path):
 
 
 def test_real_schedule_and_layers():
-    pytest.importorskip("x2c.inputs.sources")
+    pytest.importorskip("x2c.frontend.sources")
     try:
         s = ct.chip_schedule__chip_tools()
     except Exception as e:  # noqa: BLE001
@@ -1940,7 +1940,7 @@ def graph__fabric_budget(extra_add=True, pool=False):
 
 
 def test_the_frozen_budget_is_what_the_chip_repo_gives():
-    profile = json.loads((ROOT / "specifications" / "chip_profile.json").read_text())
+    profile = json.loads((ROOT / "config" / "chip_profile.json").read_text())
     assert fb.check_profile(profile) == []
     assert fb.FROZEN["resources"] == {"logic_cells": 2160, "pins": 36, "ram32x4": 36, "macc": 18, "x2_blocks": 2,
                                       "gbuf": 4, "sys_reset": 1}
@@ -1950,7 +1950,7 @@ def test_the_frozen_budget_is_what_the_chip_repo_gives():
 
 
 def test_the_28_example_pins_are_not_the_capacity():
-    profile = json.loads((ROOT / "specifications" / "chip_profile.json").read_text())
+    profile = json.loads((ROOT / "config" / "chip_profile.json").read_text())
     assert len(profile["io"]["general_pins"]) == 28 and profile["io"]["iobuf_sites"] == 36
     assert fb.FROZEN["resources"]["pins"] == 36
 
@@ -2088,11 +2088,11 @@ def test_blocks_a_network_needs():
 
 
 def test_load_takes_each_block_from_its_build_else_the_stored_table(tmp_path):
-    (tmp_path / "specifications").mkdir()
+    (tmp_path / "config").mkdir()
     stored = {"source": "stored", "budget": {"logic_cells": 2160}, "blocks": {
         "x2_engine": {"design": "x2_engine2_4bit", "status": "measured", "used": {"logic_cells": 1790}},
         "relu": {"design": "chain_relu8", "status": "measured", "used": {"logic_cells": 15}}}}
-    (tmp_path / "specifications" / "fabric_costs.json").write_text(json.dumps(stored))
+    (tmp_path / "config" / "fabric_costs.json").write_text(json.dumps(stored))
     assert fc__fabric_costs.load(tmp_path) == stored                                      # nothing built: the stored table
     build(tmp_path, "chain_relu8", {"FABULOUS_LC": 21, "IOBUF": 17, "GBUF": 1}, 150.0)   # only one block built
     c = fc__fabric_costs.load(tmp_path)
@@ -2100,7 +2100,7 @@ def test_load_takes_each_block_from_its_build_else_the_stored_table(tmp_path):
     assert c["blocks"]["x2_engine"]["used"]["logic_cells"] == 1790          # the rest is kept, not lost
     assert c["blocks"]["add"]["status"] == "not built" and c["measured_blocks"] == ["relu"]
     assert c["budget"]["logic_cells"] == 2160 and c["budget"]["pins"] == 36
-    (tmp_path / "specifications" / "fabric_costs.json").unlink()
+    (tmp_path / "config" / "fabric_costs.json").unlink()
     assert fc__fabric_costs.load(tmp_path)["blocks"]["x2_engine"]["status"] == "not built"   # no table: the measurement as it is
 
 
@@ -2168,37 +2168,6 @@ def test_operator_reads_residual_and_raw_reads(net):
 def test_the_combined_design_has_36_pins():
     import x2c.chip.fabric as fb
     assert sum(p["width"] for p in fb.ops_ports()) == 36
-
-
-def test_the_version_without_adder_reads_requant_and_relu(tmp_path):
-    from x2c.verification.rtl import _yosys
-    try:
-        exe = _yosys()
-    except RuntimeError:
-        pytest.skip("Yosys not found (uv run --with yowasp-yosys pytest)")
-    files = [ROOT / "hardware/rtl/x2_engine2_rqrelu.v", *FILES[1:4]]
-    for f in files:
-        shutil.copy(f, tmp_path / f.name)
-    subprocess.run([exe, "-q", "-p", f"read_verilog {' '.join(f.name for f in files)}; hierarchy -top x2_engine2_rqrelu; "
-                    f"{LOWER}; write_json n.json"], cwd=tmp_path, check=True, capture_output=True, text=True)
-    net = Netlist(json.loads((tmp_path / "n.json").read_text()), "x2_engine2_rqrelu")
-    rng = np.random.default_rng(2)
-    L, T = 200, 11
-    A, m, raw = rng.integers(0, 16, L), rng.integers(0, 2, L), rng.integers(0, 4, L)
-    ins = {k: np.zeros((T, L), np.int64) for k in ("rst", "cmd_data", "cmd_hi", "cmd_strobe", "acc_clear",
-                                                   "acc_sel", "byte_sel", "op_sel")}
-    ins["rst"][0] = 1
-    for t in range(1, 8):
-        ins["acc_sel"][t], ins["byte_sel"][t], ins["op_sel"][t] = A, m, 1
-    for t in range(8, 11):
-        ins["acc_sel"][t], ins["byte_sel"][t] = A, raw
-    out = net.run(ins, T, L)["acc_byte"]
-    s8 = lambda v: ((int(v) + 128) % 256) - 128
-    for i in range(L):
-        r = rq(word__engine_ops(A[i]))
-        assert s8(out[7, i]) == (max(0, r) if m[i] else r)
-        assert int(out[9, i]) == (word__engine_ops(A[i]) >> (8 * int(raw[i]))) & 0xFF
-    assert not out[1:7].any()
 
 
 # ====================================================================================================

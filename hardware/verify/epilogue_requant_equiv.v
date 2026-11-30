@@ -1,4 +1,4 @@
-// x2c: formal check (Yosys SAT, every input): the epilogue's add-and-shift requant (hardware/operators/x2_epilogue.v)
+// x2c: formal check (Yosys SAT, every input): the epilogue's add-and-shift requant (hardware/rtl/x2_epilogue.v)
 // == TFLite's MultiplyByQuantizedMultiplier for shift <= 0, written as gemmlowp's C code.
 // The product p = acc * M is a FREE 64-bit input (every value, not only products), e = -shift is 0..31.
 // ok = 1 for every p and e  <=>  the two are the same function (the saturation case of the C code needs M = -2^31,

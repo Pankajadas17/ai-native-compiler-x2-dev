@@ -330,7 +330,7 @@ if "$PY" -c "import fasm, numpy" 2>/dev/null; then echo "FOUND fasm+numpy"; else
 if python3 -c "import fasm, numpy" 2>/dev/null; then echo "FOUND make python3"; else echo "MISSING fasm or numpy in the Makefile's python3 ($(command -v python3))"; fi
 cd "$1" 2>/dev/null || { echo "MISSING project folder $1"; echo "PREFLIGHT DONE"; exit 0; }
 if [ -f "${BM_CHIP_REPO:-sky130-reram-fpga}/user_designs/makefile.include" ]; then echo "FOUND chip repo"; else echo "MISSING chip repo (sky130-reram-fpga with its submodules)"; fi
-if [ -f specifications/chip_profile.json ]; then echo "FOUND chip profile"; else echo "MISSING specifications/chip_profile.json (x2c chip profile)"; fi
+if [ -f config/chip_profile.json ]; then echo "FOUND chip profile"; else echo "MISSING config/chip_profile.json (x2c chip profile)"; fi
 echo "VERSION yosys $(yosys -V 2>/dev/null | head -1)"
 echo "VERSION nextpnr-generic $(nextpnr-generic --version 2>&1 | head -1)"
 echo "VERSION iverilog $(iverilog -V 2>/dev/null | head -1)"
@@ -355,7 +355,7 @@ fi
 
 
 # ---------------------------------------------------------------- pins and wrapper
-def chip_pins(profile_path=ROOT / "specifications" / "chip_profile.json"):
+def chip_pins(profile_path=ROOT / "config" / "chip_profile.json"):
     try:
         return int(json.loads(Path(profile_path).read_text())["io"]["iobuf_sites"])
     except (OSError, KeyError, ValueError):

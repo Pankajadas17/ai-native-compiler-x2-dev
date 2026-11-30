@@ -1,4 +1,4 @@
-// x2c: testbench of hardware/operators/x2_epilogue.v. Reads `vectors.hex` (one 48-bit word per line):
+// x2c: testbench of hardware/rtl/x2_epilogue.v. Reads `vectors.hex` (one 48-bit word per line):
 //   [47:44] = 1: load   field [41:40], addr [39:32], data [7:0]
 //   [47:44] = 2: value  channel k [43:40], the X2 sum [31:0] (bytes fed low first, with random 0-2 clock gaps)
 //   [47:44] = 0: end

@@ -131,7 +131,7 @@ def main_eval_epilogue(argv=None):
     a = ap.parse_args(argv)
     from pathlib import Path
     from x2c.compiler.partition import load_hardware
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     if not Path(a.tflite).is_file():
         sys.exit(f"missing {a.tflite}")
     files = [Path(a.image_dir) / f"bus_{c}_channel_640x640.txt" for c in "RGB"]
@@ -233,7 +233,7 @@ def rtl_replay(path, rows, n, x, seed, say):
     import x2c.compiler.x2 as xp
     from x2c.compiler.partition import load_hardware
     from x2c.commands.deploy import Replay, engine_x2_config
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     g = tflite_model.load(path)
     it = T.run_model(T.interpreter(path), x)
     hw = copy.deepcopy(load_hardware())
@@ -265,7 +265,7 @@ def chain(path, x, n_x2, say):
       free      chained with our own SOFTMAX too: how close the final 300 boxes are"""
     from collections import Counter
     from x2c.compiler.partition import load_hardware
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     import x2c.verification.tflite as E
     g = tflite_model.load(path)
     it = T.run_model(T.interpreter(path), x)

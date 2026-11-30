@@ -28,9 +28,9 @@ from x2c.verification.x2_checks import naive_core_mapper_tiles
 from x2c.verification.x2_checks import reproduce_compiler_tiles
 from x2c.verification.x2_checks import run_benchmark
 from x2c.verification.x2_checks import STAGE_STATUS
-from x2c.inputs.bmsemi_models import energy_estimate
-from x2c.inputs.bmsemi_models import map_layer
-from x2c.inputs.bmsemi_models import schedule_layer
+from x2c.frontend.bmsemi_models import energy_estimate
+from x2c.frontend.bmsemi_models import map_layer
+from x2c.frontend.bmsemi_models import schedule_layer
 from x2c.verification.x2_checks import x2_matmul
 from x2c.verification.x2_checks import x2_matmul_report__x2_adapter as x2_matmul_report
 from x2c.verification.x2_checks import x2_vecmat
@@ -45,18 +45,18 @@ from x2c.compiler.partition import plan_from_targets
 from x2c.compiler.partition import propose_partition_baseline
 from x2c.compiler.partition import search_space_size
 from x2c.compiler.partition import validate_partition
-from x2c.inputs.sources import ReadOnlyRepo
-from x2c.inputs.sources import RepoAccessError
-from x2c.inputs.sources import discover
-from x2c.inputs.bmsemi_models import GRAPH
+from x2c.frontend.sources import ReadOnlyRepo
+from x2c.frontend.sources import RepoAccessError
+from x2c.frontend.sources import discover
+from x2c.frontend.bmsemi_models import GRAPH
 from x2c.verification.x2_checks import LAYERS
 from x2c.verification.x2_checks import validate_compiler_graph
-from x2c.inputs.bmsemi_models import all_workloads
-from x2c.inputs.bmsemi_models import compiler_v2_workload
-from x2c.inputs.bmsemi_models import deepgate_workload
-from x2c.inputs.bmsemi_models import mnist_workload
-from x2c.inputs.sources import validate_workload
-from x2c.inputs.sources import WorkloadSpec
+from x2c.frontend.bmsemi_models import all_workloads
+from x2c.frontend.bmsemi_models import compiler_v2_workload
+from x2c.frontend.bmsemi_models import deepgate_workload
+from x2c.frontend.bmsemi_models import mnist_workload
+from x2c.frontend.sources import validate_workload
+from x2c.frontend.sources import WorkloadSpec
 import x2c.verification.debug as debug_tools
 import x2c.verification.x2_checks as faults
 import x2c.verification.x2_checks as mw
@@ -419,9 +419,9 @@ def test_full_benchmark_all_three_workloads(tmp_path):
 
 # ---------------------------------------------------------------- digest must not depend on the OS line endings
 def _mini_repo(tmp_path, crlf, mutate=None):
-    from x2c.inputs.bmsemi_models import GRAPH
+    from x2c.frontend.bmsemi_models import GRAPH
     from x2c.verification.x2_checks import LAYERS
-    from x2c.inputs.sources import COMPILER_V2
+    from x2c.frontend.sources import COMPILER_V2
     real = ReadOnlyRepo()
     for rel in ("catalog.json", GRAPH, LAYERS, f"{COMPILER_V2}/artifacts/maestro_schedule.json"):
         data = real.path(rel).read_bytes().replace(b"\r\n", b"\n")
@@ -1625,7 +1625,7 @@ def test_benchmark_reports_ir_and_partition_stages(tmp_path):
 
 def test_a_corrupted_graph_fails_the_ir_and_graph_stages(tmp_path):
     import shutil
-    from x2c.inputs.sources import COMPILER_V2
+    from x2c.frontend.sources import COMPILER_V2
     from x2c.verification.x2_checks import LAYERS
     from x2c.verification.x2_checks import run_benchmark
     real = ReadOnlyRepo()
@@ -1788,12 +1788,12 @@ def test_deepgate_chain_end_to_end(repo, hw, log):
 
 
 # ====================================================================================================
-# test_pymutation.py: Mutation testing of the X2 simulator code for A4 (x2c eval a4-mutants), on tests/toys/pe.py: a stand-in with the
+# test_pymutation.py: Mutation testing of the X2 simulator code for A4 (x2c eval a4-mutants), on tests/stubs/pe.py: a stand-in with the
 # ====================================================================================================
 _mark_pymutation_0 = pytest.mark.skipif(importlib.util.find_spec('BMsemi_Model') is None or not _importable('BMsemi_Model.bm_models.core.pe'), reason='BMsemi_Model.bm_models.core.pe is not installed')
 
 
-TOY = (Path(__file__).parent / "toys" / "pe.py").read_text()
+TOY = (Path(__file__).parent / "stubs" / "pe.py").read_text()
 
 
 @pytest.fixture(scope="module")
@@ -1805,7 +1805,7 @@ def specs():
 
 @_mark_pymutation_0
 def test_the_toy_simulator_is_correct():
-    from tests.toys import pe as toy_pe
+    from tests.stubs import pe as toy_pe
     rng = np.random.default_rng(1)
     for _ in range(100):
         k, n = rng.integers(1, 13, 2)
@@ -1825,16 +1825,16 @@ def test_mutants_are_automatic_deterministic_and_leave_docstrings_alone():
 
 @_mark_pymutation_0
 def test_a_mutant_is_loaded_in_memory_only():
-    real = importlib.import_module("tests.toys.pe")
+    real = importlib.import_module("tests.stubs.pe")
     m = next(x for x in pm.mutants__pymutation(TOY) if x["rule"] == "aug_Add_to_Sub")
     mod = pm.load_module(m["source"], real)
-    assert mod is not real and importlib.import_module("tests.toys.pe") is real
+    assert mod is not real and importlib.import_module("tests.stubs.pe") is real
     assert Path(real.__file__).read_text() == TOY                         # the file is never touched
 
 
 @_mark_pymutation_0
 def test_run_on_the_toy_simulator(specs):
-    res = pm.run__pymutation(specs, entry="tests.toys.pe:simulate", max_mutants=0)
+    res = pm.run__pymutation(specs, entry="tests.stubs.pe:simulate", max_mutants=0)
     s = pm.summarize(res["rows"])
     assert res["healthy"]["fixed_failed"] == 0 and res["healthy"]["gen_failed"] == 0
     assert s["real_bugs"] >= 30 and s["either_caught"] == s["real_bugs"]
@@ -1852,24 +1852,24 @@ def test_subtle_bugs_go_to_the_right_class(specs):
     assert clamp != TOY and k11 != TOY
     mlist = [{"id": "clamp", "rule": "hand_clamp", "line": 12, "code": "max(w, -127)", "source": clamp},
              {"id": "k11", "rule": "hand_k11", "line": 23, "code": "total = 1 if K == 11", "source": k11}]
-    rows = {r["id"]: r for r in pm.run__pymutation(specs, entry="tests.toys.pe:simulate", mutant_list=mlist, max_mutants=0)["rows"]}
+    rows = {r["id"]: r for r in pm.run__pymutation(specs, entry="tests.stubs.pe:simulate", mutant_list=mlist, max_mutants=0)["rows"]}
     assert rows["clamp"]["cls"] == "caught_by_generated_only", rows["clamp"]
     assert rows["k11"]["cls"] == "missed_by_both" and len(rows["k11"]["example"]["A"][0]) == 11
 
 
 @_mark_pymutation_0
 def test_a_broken_baseline_is_refused(specs, monkeypatch):
-    from tests.toys import pe as toy_pe
+    from tests.stubs import pe as toy_pe
     monkeypatch.setattr(toy_pe, "simulate", lambda cfg: (_ for _ in ()).throw(ValueError("broken")))
     with pytest.raises(RuntimeError, match="already fails"):
-        pm.run__pymutation(specs, entry="tests.toys.pe:simulate", max_mutants=3)
+        pm.run__pymutation(specs, entry="tests.stubs.pe:simulate", max_mutants=3)
 
 
 @_mark_pymutation_0
 def test_the_command_writes_its_report(tmp_path, monkeypatch, capsys):
     import x2c.commands.agents as eval_a4_mutants
     monkeypatch.chdir(tmp_path)
-    assert eval_a4_mutants.main_eval_a4_mutants(["--entry", "tests.toys.pe:simulate", "--max", "10"]) == 0
+    assert eval_a4_mutants.main_eval_a4_mutants(["--entry", "tests.stubs.pe:simulate", "--max", "10"]) == 0
     out = capsys.readouterr().out
     assert "caught by A4's generated tests" in out and "10 run of" in out
     rep = json.loads((tmp_path / "reports" / "a4_mutation_report.json").read_text())
@@ -1878,15 +1878,15 @@ def test_the_command_writes_its_report(tmp_path, monkeypatch, capsys):
 
 @_mark_pymutation_0
 def test_the_compute_module_is_mutated_through_the_entry(specs):
-    """Like BMsemi (pe.py imports NeuromorphicX2 from the vendored chip model): mutate tests/toys/chip.py, call
-    tests/toys/entry.py:simulate. A fresh in-memory copy of the entry imports the mutant; sys.modules is restored."""
+    """Like BMsemi (pe.py imports NeuromorphicX2 from the vendored chip model): mutate tests/stubs/chip.py, call
+    tests/stubs/entry.py:simulate. A fresh in-memory copy of the entry imports the mutant; sys.modules is restored."""
     import sys
-    from tests.toys import chip as toy_chip, entry as toy_entry
+    from tests.stubs import chip as toy_chip, entry as toy_entry
     before = dict(sys.modules)
-    res = pm.run__pymutation(specs, module="tests.toys.chip", entry="tests.toys.entry:simulate", max_mutants=0)
+    res = pm.run__pymutation(specs, module="tests.stubs.chip", entry="tests.stubs.entry:simulate", max_mutants=0)
     s = pm.summarize(res["rows"])
     assert s["real_bugs"] >= 20 and s["either_caught"] == s["real_bugs"]
-    assert sys.modules["tests.toys.chip"] is toy_chip and sys.modules["tests.toys.entry"] is toy_entry
+    assert sys.modules["tests.stubs.chip"] is toy_chip and sys.modules["tests.stubs.entry"] is toy_entry
     assert set(sys.modules) - set(before) <= {"x2c.verification.mutation"}
     out = toy_entry.simulate({"rows": 2, "cols": 1, "weights": [[3], [4]], "input": [1, 1]})["output"]
     assert out == [7.0]                                                   # the real code is untouched afterwards
@@ -1903,7 +1903,7 @@ def test_a_hanging_mutant_is_stopped_and_counted_as_caught(specs):
     mlist = [{"id": "hang", "rule": "hand_hang", "line": 23, "code": "while True", "source": hang},
              {"id": "crash", "rule": "hand_exit", "line": 23, "code": "raise SystemExit", "source": crash}]
     t0 = time.monotonic()
-    res = pm.run__pymutation(specs, entry="tests.toys.pe:simulate", mutant_list=mlist, max_mutants=0, timeout_s=3, jobs=2)
+    res = pm.run__pymutation(specs, entry="tests.stubs.pe:simulate", mutant_list=mlist, max_mutants=0, timeout_s=3, jobs=2)
     rows = {r["id"]: r for r in res["rows"]}
     assert time.monotonic() - t0 < 60
     assert rows["hang"]["cls"] == "caught_by_both" and rows["hang"]["stopped"] == "hang"
@@ -1914,6 +1914,6 @@ def test_a_hanging_mutant_is_stopped_and_counted_as_caught(specs):
 
 @_mark_pymutation_0
 def test_parallel_and_one_at_a_time_give_the_same_rows(specs):
-    one = pm.run__pymutation(specs, entry="tests.toys.pe:simulate", max_mutants=12, jobs=1)["rows"]
-    many = pm.run__pymutation(specs, entry="tests.toys.pe:simulate", max_mutants=12, jobs=4)["rows"]
+    one = pm.run__pymutation(specs, entry="tests.stubs.pe:simulate", max_mutants=12, jobs=1)["rows"]
+    many = pm.run__pymutation(specs, entry="tests.stubs.pe:simulate", max_mutants=12, jobs=4)["rows"]
     assert [(r["id"], r["cls"]) for r in one] == [(r["id"], r["cls"]) for r in many]

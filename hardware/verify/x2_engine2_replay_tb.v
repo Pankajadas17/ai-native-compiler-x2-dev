@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-// x2c testbench: REPLAY a deployment program (compiler/chip_program.py) on hardware/designs/x2_engine2.v through its
+// x2c testbench: REPLAY a deployment program (compiler/program.py) on hardware/rtl/x2_engine2.v through its
 // pins only, one op after another, exactly as a host would: the program is the hex file of 32-bit ops (+OPS=).
 //   op 1 CMD    wait cmd_ready[block]; two strobed beats (low 12 bits, then {block, slice, high 10 bits})
 //   op 2 CLEAR  wait idle[bank] for 8 clocks; acc_sel = {bank, 000}, acc_clear for one clock

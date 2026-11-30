@@ -17,9 +17,9 @@ from x2c.compiler.partition import has_chip
 from x2c.compiler.partition import load_hardware
 from x2c.compiler.partition import propose_partition_baseline
 from x2c.compiler.partition import validate_partition
-from x2c.inputs.sources import Op
-from x2c.inputs.sources import Tensor
-from x2c.inputs.sources import TFLiteGraph
+from x2c.frontend.sources import Op
+from x2c.frontend.sources import Tensor
+from x2c.frontend.sources import TFLiteGraph
 import x2c.verification.tflite as tc
 import x2c.verification.tflite as E
 import x2c.verification.tflite as T
@@ -234,7 +234,7 @@ def test_real_yolo26n_full_integer_quant():
     if path is None:
         pytest.skip("yolo26n_full_integer_quant.tflite not here (BMsemi_Model or X2C_TFLITE_FULL)")
     pytest.importorskip("ai_edge_litert")
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     convs = [op.index for op in tflite_model.load(path).ops if op.type in T.CONV_OPS]
     assert len(convs) == 102
     r = T.check(path, samples=1, ops=set(convs[:3] + convs[-2:]))
@@ -406,7 +406,7 @@ def test_model_input_from_an_image_and_seeded_random():
 
 
 def test_check_reports_exact_and_wrong_layers(monkeypatch):
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     g1, op1, x1, *_ = fake("CONV_2D", 3, 4, 3, 1, "SAME", H=5)
     g2, op2, x2, *_ = fake("DEPTHWISE_CONV_2D", 3, -1, 3, 1, "SAME", H=5, seed=1)
     good = T.conv_layer(g1, op1, x1)["y"]
@@ -590,7 +590,7 @@ def test_real_yolo26n_whole_model_equals_tflite():
     if path is None:
         pytest.skip("yolo26n_full_integer_quant.tflite not here (BMsemi_Model or X2C_TFLITE_FULL)")
     pytest.importorskip("ai_edge_litert")
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     g = tflite_model.load(path)
     it = T.interpreter(path)
     x = T.model_input(it, seed=4)
@@ -1135,7 +1135,7 @@ def test_an_asymmetric_same_padding_gets_a_symmetric_equivalent_or_an_other_node
 
 
 def test_spec_crosscheck_matches_by_tflite_op_index():
-    from x2c.inputs.sources import crosscheck
+    from x2c.frontend.sources import crosscheck
     ir = build_ir_from_tflite(mini(), "mini")
     spec = """Network M {
     Layer Conv2D {
@@ -1164,7 +1164,7 @@ def test_spec_crosscheck_matches_by_tflite_op_index():
 @pytest.mark.skipif(not YOLO.is_file(), reason="yolo26n_int8.tflite not here (BMsemi_Model or X2C_TFLITE_FILE)")
 def test_the_real_yolo26n_graph(hw):
     pytest.importorskip("tflite")
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     g = tflite_model.load(YOLO)
     assert len(g.ops) == 413 and g.op_counts()["CONV_2D"] == 94 and g.op_counts()["DEPTHWISE_CONV_2D"] == 8
     conv0 = next(op for op in g.ops if op.type == "CONV_2D")
@@ -1461,7 +1461,7 @@ SMALL = ["mlp", "mnist_cnn", "audio_1d", "op_mix", "shape_ops", "seq_ops", "conv
 def test_every_op_of_the_test_models_equals_tflite(name):
     pytest.importorskip("ai_edge_litert")
     pytest.importorskip("tflite")
-    import x2c.inputs.sources as S
+    import x2c.frontend.sources as S
     path = FIXTURES / "tflite" / f"{name}.tflite"
     g, it = S.load(path), E.interpreter(path)
     assert E.reference_loads(path) and "reference" in it.x2c_kernels
@@ -1492,7 +1492,7 @@ def test_deploy_and_run_any_int8_model(tmp_path, name):
 
 def test_fully_connected_and_transpose_conv_are_x2_matrix_ops():
     pytest.importorskip("tflite")
-    import x2c.inputs.sources as S
+    import x2c.frontend.sources as S
     g = S.load(FIXTURES / "tflite" / "conv_variants.tflite")
     tc = next(op for op in g.ops if op.type == "TRANSPOSE_CONV")
     a = E.matrix_attrs(g, tc)
@@ -1517,7 +1517,7 @@ def test_fully_connected_rounds_once_and_convs_twice():
 def test_a_float_model_is_refused_with_how_to_quantize(tmp_path, capsys):
     pytest.importorskip("tflite")
     import x2c.commands.deploy as D
-    import x2c.inputs.sources as S
+    import x2c.frontend.sources as S
     g = S.load(FIXTURES / "tflite" / "mlp.tflite")
     fc = next(op for op in g.ops if op.type == "FULLY_CONNECTED")
     g.tensors[fc.inputs[1]].dtype = "float32"

@@ -30,7 +30,7 @@ import numpy as np
 from x2c import paths
 from x2c.chip import x2 as x2c_x2
 from x2c.chip.x2 import MODE_COMPUTE, MODE_SET, Scenario, VENDOR_CFG, X2Golden
-from x2c.inputs.bmsemi_models import tcam_code, tcam_fingerprint
+from x2c.frontend.bmsemi_models import tcam_code, tcam_fingerprint
 
 ROOT = paths.ROOT
 OUT = ROOT / "deploy" / "tcam"
@@ -120,7 +120,7 @@ def matches(entries, c0, c1, query, care):
     return sorted(out, key=lambda m: (m["hamming_distance"], -m["compared_bits"], m["slot"]))
 
 
-# ---------------------------------------------------------------- the team's code: inputs/bmsemi_models.py reads it
+# ---------------------------------------------------------------- the team's code: frontend/bmsemi_models.py reads it
 team, fingerprint = tcam_code, tcam_fingerprint
 
 

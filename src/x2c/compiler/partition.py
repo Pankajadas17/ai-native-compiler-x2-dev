@@ -29,10 +29,10 @@ from x2c.chip.fabric import efpga_view
 import x2c.compiler.x2 as xp
 from x2c.compiler.ir import MATRIX_OPS
 
-from x2c.inputs.bmsemi_models import map_layer  # BMsemi's own mapper: an independent cross-check
+from x2c.frontend.bmsemi_models import map_layer  # BMsemi's own mapper: an independent cross-check
 MAPPER_SOURCE = "BMsemi_Model core.map_layer (independent of this code)"
 
-HW_PATH = paths.ROOT / "specifications" / "hardware_config.json"
+HW_PATH = paths.ROOT / "config" / "hardware_config.json"
 
 
 def load_hardware(path=HW_PATH):

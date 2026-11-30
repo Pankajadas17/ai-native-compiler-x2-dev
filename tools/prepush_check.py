@@ -1,6 +1,6 @@
 """
 prepush_check.py: run before every push. It reads what git WOULD commit and refuses when something must not go to
-GitHub. It changes nothing in the folder except, with --pin, specifications/external_repos.json.
+GitHub. It changes nothing in the folder except, with --pin, config/external_repos.json.
 
     git init                                 # once (inside the project folder)
     python tools/prepush_check.py --pin      # records which commits of the two cloned repos this work was tested on
@@ -127,7 +127,7 @@ def pin():
         out[c] = {"remote": g("remote", "get-url", "origin"), "commit": g("rev-parse", "HEAD"),
                   "submodules": [l.strip() for l in g("submodule", "status").splitlines() if l.strip()],
                   "local_changes": bool(g("status", "--porcelain", "--untracked-files=no"))}
-    dst = ROOT / "specifications" / "external_repos.json"
+    dst = ROOT / "config" / "external_repos.json"
     dst.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
     print(f"pinned: {dst.relative_to(ROOT).as_posix()}")
     for c in CLONES:
@@ -137,7 +137,7 @@ def pin():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--pin", action="store_true", help="write specifications/external_repos.json first")
+    ap.add_argument("--pin", action="store_true", help="write config/external_repos.json first")
     a = ap.parse_args(argv)
     try:
         git("rev-parse", "--is-inside-work-tree")
@@ -161,7 +161,7 @@ def main(argv=None):
     warnings += [f"document in the repository (team material?): {p}" for p in paths if p.lower().endswith((".docx", ".pdf"))]
     if not (ROOT / ".gitattributes").is_file():
         warnings.append("no .gitattributes: Windows and Ubuntu may commit different line endings")
-    if not (ROOT / "specifications" / "external_repos.json").is_file():
+    if not (ROOT / "config" / "external_repos.json").is_file():
         warnings.append("cloned repos not pinned yet: run with --pin")
     for m, p in third_party([p for p in paths if not forbidden(p)]).items():
         warnings.append(f"import '{m}' (first in {p}) is not a dependency in pyproject.toml")

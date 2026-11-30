@@ -392,7 +392,7 @@ All 1-bit outputs are exact in both layouts.
 | silicon_variation | — | **missing** | (a noise model would go in src/x2c/chip/x2.py) |
 | error_bits_exposed | 2 | model (primitive has ERROR0/1 only) | — |
 
-**To add a number later,** put it in `specifications/x2_overrides.json`; there's no code to edit:
+**To add a number later,** put it in `config/x2_overrides.json`; there's no code to edit:
 ```json
 {"program_cycles_per_cell": {"value": 410, "status": "measured", "source": "bench test, chip #3"}}
 ```
@@ -440,9 +440,9 @@ Where every chip number comes from, how a design becomes a bitstream, how the bi
 
 ### Chip profile: `x2c chip profile`
 
-`specifications/chip_profile.json` describes the real BM Labs chip, derived from the chip repo `sky130-reram-fpga`
+`config/chip_profile.json` describes the real BM Labs chip, derived from the chip repo `sky130-reram-fpga`
 (cloned inside the project folder, with submodules). No chip number is typed by hand. `x2c chip config` turns the
-profile into `specifications/hardware_config.json` for A1 ([deploy.md](guide.md#the-partition-on-the-chip)).
+profile into `config/hardware_config.json` for A1 ([deploy.md](guide.md#the-partition-on-the-chip)).
 
 #### Rules
 - The chip repo is a read-only input, like `BMsemi_Model`. Code only opens its files with `"rb"`.
@@ -730,7 +730,7 @@ The four one-block engine simulations ([x2.md](internals.md#the-x2-path)) fit on
 
 #### The fabric budget and the 36 pins (`chip/fabric.py`)
 The target is frozen: `classic_fabric_reram` from mole99/sky130-reram-fpga (SKY130), at the commit in
-`specifications/chip_profile.json`. Budget: 2160 LUT4+FF cells, 36 I/O, 36 RAM 32x4, 18 MACC 8x8/20, 2 ReRAM 32x32,
+`config/chip_profile.json`. Budget: 2160 LUT4+FF cells, 36 I/O, 36 RAM 32x4, 18 MACC 8x8/20, 2 ReRAM 32x32,
 4 global buffers, 1 system reset. `check_profile` proves the numbers parsed from the chip repo are the same.
 
 Every A1 plan carries `plan["efpga"]`, and `validate_partition` recomputes it and rejects a plan over any budget:
@@ -759,13 +759,13 @@ route: after 52 minutes nextpnr's router still had about 30 unrouted connections
 **The one-adder version routes** (2026-11-26, after about 28 minutes of routing): pins 36/36, FABULOUS_LC 2013/2160,
 MACC 4/18, RERAM_CIM_32x32 2/2, GBUF 1/4, V0 audit 52621/52621 bits. So engine + requant + ReLU + add fit the chip
 together. Its fmax was 11.05 MHz, under the 14 MHz clock (the engine alone: 14.45): requant's multiply, the clamp, ReLU,
-the add and the output mux were one path. Requant is now registered (G26: 2025/2160 cells, 11.67 MHz). nextpnr's critical path then ran from an engine accumulator through the read mux to the `word` collector on the far side of the chip (about 24 ns of it just wire), so the engine's byte is registered too (G27, `raw_r`: 2000/2160 cells, 13.87 MHz). The slowest path then ended at `raw_r`: the engine's 16-to-1 accumulator mux plus the byte mux in one clock. G28 adds `READ_REG` to `x2_engine2.v` (off by default, so the engine and every other design are unchanged): the chosen accumulator is registered before the byte mux. 7 clocks per result; in raw mode a new `acc_sel` shows one clock later. `x2_engine2_rqrelu.v` (the same without the adder) is kept as a smaller variant. A plan whose operators a
+the add and the output mux were one path. Requant is now registered (G26: 2025/2160 cells, 11.67 MHz). nextpnr's critical path then ran from an engine accumulator through the read mux to the `word` collector on the far side of the chip (about 24 ns of it just wire), so the engine's byte is registered too (G27, `raw_r`: 2000/2160 cells, 13.87 MHz). The slowest path then ended at `raw_r`: the engine's 16-to-1 accumulator mux plus the byte mux in one clock. G28 adds `READ_REG` to `x2_engine2.v` (off by default, so the engine and every other design are unchanged): the chosen accumulator is registered before the byte mux. 7 clocks per result; in raw mode a new `acc_sel` shows one clock later. A plan whose operators a
 built combined design holds uses that design's measured numbers. With `op_sel = 0` it is exactly the engine. Checked as a gate netlist (Yosys,
 `verification/rtl.py`) with a stand-in for the engine on 400 random read sequences: requant, ReLU, the residual add
 and raw reads all exact. Once built, `x2c chip costs` stores its measured cells, MACC and pins, and every A1 plan with
 operators uses those numbers (`basis: MEASURED`) instead of the sum of the separate builds.
 
-#### Real model files: YOLO26n from its .tflite (`inputs/sources.py`, `compiler/ir.py`)
+#### Real model files: YOLO26n from its .tflite (`frontend/sources.py`, `compiler/ir.py`)
 A `.tflite` file is read without running it (the `tflite` package: the flatbuffer schema in plain Python). Every op
 becomes an IR node: CONV_2D and DEPTHWISE_CONV_2D are matrix ops (X2); a PAD in front of a stride-2 conv is folded into
 its padding; LOGISTIC + MUL(x, sigmoid(x)) is one SiLU node; ADD of two activations is `add`; MAX_POOL_2D is `pool`; every
@@ -954,7 +954,7 @@ named cause. On the team's DeepGate graph the `offset` demo bug reaches a step a
 #### The fix agent: `x2c fix` (`agents/repair.py`)
 The last step of the feedback lane, for code bugs. It runs the deploy in a separate git worktree (`.x2c_fix/`, branch
 `fix/<workload>-<time>`), takes A3's cause and evidence, and lets a model read the code and edit **only the X2 path**
-(`x2_pack.py`, `x2.py`, `x2_adapter.py`). Code, not the model, decides:
+(`compiler/x2.py`, `verification/x2_checks.py`). Code, not the model, decides:
 1. after the run, `git diff` may name only those files (the golden model `int8_net.py`, the checkers, the agents and
    the tests can never be changed: a fix that makes a check pass by changing the check is impossible);
 2. the deploy of the failing workload must be VERIFIED again, and the X2-path tests must pass, both run in the worktree;
@@ -1118,7 +1118,7 @@ unreachable checks), 26 real bugs; fixed suite 26/26, A4's generated tests 24/26
 the fixed suite reject 1-row weight matrices (K = 1): the baseline A4 plan has no K = 1 test. Most of those 26 are
 broken input checks that crash on valid input, so the arithmetic itself is tested with `--module compute`.
 
-Checked on `tests/toys/pe.py` (a stand-in with the same interface that computes like a crossbar: two 4-bit cells per
+Checked on `tests/stubs/pe.py` (a stand-in with the same interface that computes like a crossbar: two 4-bit cells per
 weight, bit-serial inputs): 44 mutants, 41 real bugs, 41 caught by both suites, 3 with no output change (they only
 change the cycle count or an error check). Two hand-made subtle mutants land where they should: a bug only for the
 weight -128 is caught only by A4's generated tests, and a bug only when K = 11 is reported as missed by both.

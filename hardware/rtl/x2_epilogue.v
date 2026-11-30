@@ -1,5 +1,5 @@
 // x2c: the conv epilogue on the eFPGA: the X2's sum of one output -> the layer's finished INT8 value.
-// Python model and its proofs: src/x2c/compiler/epilogue.py.
+// Python model and its proofs: src/x2c/compiler/program.py (epilogue section).
 //
 //   acc = sum + c[k]                                  (32 bits, wraps like the host's int32)
 //   r   = (acc * M[k] + 2^30) >>> 31                  TFLite's SaturatingRoundingDoublingHighMul (M in [2^30, 2^31))

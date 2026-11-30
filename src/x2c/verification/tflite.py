@@ -287,7 +287,7 @@ def x2_sums(layer, positions, cell_bits, hw, fast=False):
 
 def check(path, x=None, samples=4, seed=0, x2=("4bit", "1bit"), ops=None, say=lambda s: None):
     from x2c.compiler.partition import load_hardware
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     g = tflite_model.load(path)
     it = interpreter(path, "reference")
     x = model_input(it, seed) if x is None else x
@@ -1178,7 +1178,7 @@ def tflite_reference(model_path, img, out_tensor):
 
 # ---------------------------------------------------------------- the check
 def check__conv(model_path, img, conv_op_index=None, samples=128, seed=0, bmsemi_dir=None, x2_fn=None, use_tflite=True):
-    import x2c.inputs.sources as tflite_model
+    import x2c.frontend.sources as tflite_model
     g = tflite_model.load(model_path)
     op = next(o for o in g.ops if o.type == "CONV_2D" and (conv_op_index is None or o.index == conv_op_index))
     layer = conv_layer__conv(g, op)

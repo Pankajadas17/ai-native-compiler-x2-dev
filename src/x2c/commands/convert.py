@@ -208,7 +208,7 @@ def convert(model, out=None, calib=None, pixels="0,1", samples=64, name=None, sa
         run_orig, against = original_runner(model, kind, fn, key)
         check = dict(compare(run_orig, out, x[:min(len(x), 16)]), against=against)
     from x2c.commands.deploy import not_int8
-    import x2c.inputs.sources as S
+    import x2c.frontend.sources as S
     g = S.load(out)
     report = {"model": str(model), "kind": kind, "tflite": str(out), "input_shape": shape, "calibration": source,
               "random_calibration": calib is None, "fingerprint": fp, "options": opts, "ops": g.op_counts(),

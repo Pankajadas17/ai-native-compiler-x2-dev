@@ -1,4 +1,4 @@
-// x2c: testbench of hardware/designs/x2_engine2_epi.v through its host pins (the engine may be the real one or a
+// x2c: testbench of hardware/rtl/x2_engine2_epi.v through its host pins (the engine may be the real one or a
 // stand-in). Reads `vectors.hex` (48-bit words): [47:44] = 1 load (field [41:40], addr [39:32], data [7:0]) sent as two
 // command beats with op_sel = 1; = 3 finished read of accumulator [43:40]; = 4 raw read (op_sel = 0) of byte [37:36] of
 // accumulator [43:40]; = 0 end. Prints "Y <acc> <y> <clocks>" or "R <acc> <byte> <value>".

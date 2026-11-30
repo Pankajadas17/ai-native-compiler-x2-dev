@@ -608,8 +608,8 @@ OUT__layers = ROOT / "chip_build" / "x2_layer_e2e"
 
 def layers_from_ir():
     from x2c.compiler.ir import build_ir_from_compiler_graph
-    from x2c.inputs.sources import ReadOnlyRepo
-    from x2c.inputs.bmsemi_models import compiler_v2_workload
+    from x2c.frontend.sources import ReadOnlyRepo
+    from x2c.frontend.bmsemi_models import compiler_v2_workload
     r = ReadOnlyRepo()
     g = build_ir_from_compiler_graph(r, compiler_v2_workload(r))
     return {n.name: {k: n.attrs[k] for k in ("K", "C", "R", "S", "groups")} for n in g.nodes if n.op in MATRIX_OPS}

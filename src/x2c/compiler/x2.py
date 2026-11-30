@@ -385,7 +385,7 @@ def reference(weights, patches, attrs):
 # ====================================================================================================
 
 # cycles; the fitted constants of the BEHAVIORAL model (tests/test_x2.py re-fits them). tile_costs reads the current
-# values from chip/x2.py, so a silicon number put in specifications/x2_overrides.json is used without a code change.
+# values from chip/x2.py, so a silicon number put in config/x2_overrides.json is used without a code change.
 PROGRAM_CMD, MVM, BEAT = (x2_facts.FACTS[k]["value"] for k in ("program_cycles_per_cell", "mvm_cycles", "beat_cycles"))
 CALIBRATION = ("cycles = 365 * program commands + 511 * MVMs + 3.1 * input beats: least-squares fit to the 4 X2 engine "
                "simulations (conv, dw, pw, fc; BM behavioral X2, 1-bit cells), max error 1.6 cycles")

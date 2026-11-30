@@ -1,5 +1,5 @@
 # ---- never in the repository ------------------------------------------------------------------
-# the two read-only clones (pinned in specifications/external_repos.json instead)
+# the two read-only clones (pinned in config/external_repos.json instead)
 /BMsemi_Model
 /sky130-reram-fpga
 # virtual environments (Windows: venv, Ubuntu: .venv) and keys

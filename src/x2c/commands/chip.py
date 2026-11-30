@@ -30,12 +30,12 @@ from x2c.verification.rtl import OPS as OPS__chain
 # ====================================================================================================
 # x2c chip_profile
 # ====================================================================================================
-_DOC_profile = "Derive specifications/chip_profile.json from the chip repo (read-only).\n\n  x2c chip profile            # write/refresh the profile, print a summary\n  x2c chip profile --check    # exit 1 if the saved profile is stale or missing\n  x2c chip profile --repo PATH\n\nThe chip repo is never written to: a fingerprint of every file in it is taken\nbefore and after, and the run fails if they differ."
+_DOC_profile = "Derive config/chip_profile.json from the chip repo (read-only).\n\n  x2c chip profile            # write/refresh the profile, print a summary\n  x2c chip profile --check    # exit 1 if the saved profile is stale or missing\n  x2c chip profile --repo PATH\n\nThe chip repo is never written to: a fingerprint of every file in it is taken\nbefore and after, and the run fails if they differ."
 
 ROOT = paths.ROOT
 
 
-OUT = ROOT / "specifications" / "chip_profile.json"
+OUT = ROOT / "config" / "chip_profile.json"
 
 
 def dumps(p):
@@ -100,9 +100,9 @@ def main_profile(argv=None):
 # ====================================================================================================
 # x2c chip_config
 # ====================================================================================================
-_DOC_config = "Generate specifications/hardware_config.json (v1.0) from the chip profile.\n\n    x2c chip config          # write it\n    x2c chip config --check  # exit 1 if the saved file is stale\n\nEvery chip number comes from specifications/chip_profile.json (derived from sky130-reram-fpga).\nThe weight scheme combines the chip's 1-bit cells with BMsemi_Model's signed-INT8 scheme; each\nfield says where it comes from. The 64-row compiler geometry is kept ONLY as `compiler_v2`, to check\nthat the BMsemi compiler artifact is read correctly; it is not the chip."
+_DOC_config = "Generate config/hardware_config.json (v1.0) from the chip profile.\n\n    x2c chip config          # write it\n    x2c chip config --check  # exit 1 if the saved file is stale\n\nEvery chip number comes from config/chip_profile.json (derived from sky130-reram-fpga).\nThe weight scheme combines the chip's 1-bit cells with BMsemi_Model's signed-INT8 scheme; each\nfield says where it comes from. The 64-row compiler geometry is kept ONLY as `compiler_v2`, to check\nthat the BMsemi compiler artifact is read correctly; it is not the chip."
 
-SPEC = ROOT / "specifications"
+SPEC = ROOT / "config"
 PROFILE = SPEC / "chip_profile.json"
 OUT__config = SPEC / "hardware_config.json"
 
@@ -196,7 +196,7 @@ _DOC_build = "Build a design for the real chip and report utilisation, pins and 
 
 
 
-PROFILE__build = ROOT / "specifications" / "chip_profile.json"
+PROFILE__build = ROOT / "config" / "chip_profile.json"
 EX = ROOT / "hardware" / "rtl"
 OPS = ROOT / "hardware" / "rtl"
 # Small, deliberately broken designs for the flow tests (written to chip_build/_sources/ when built).
@@ -295,8 +295,6 @@ EXAMPLES = {
     "x2_engine2_4bit": ([EX / "x2_engine2_4bit.v", EX / "x2_engine2.v"], "x2_engine2_4bit", "ok", None),
     "x2_engine2_ops": ([EX / "x2_engine2_ops.v", EX / "x2_engine2.v", OPS / "requant_i32_i8.v", OPS / "relu8.v",
                         OPS / "add8_sat.v"], "x2_engine2_ops", "ok", None),     # engine + requant + ReLU + add: 36 pins
-    "x2_engine2_rqrelu": ([EX / "x2_engine2_rqrelu.v", EX / "x2_engine2.v", OPS / "requant_i32_i8.v", OPS / "relu8.v"],
-                          "x2_engine2_rqrelu", "ok", None),                  # engine + requant + ReLU (no add): 36 pins
     "x2_engine2_epi": ([EX / "x2_engine2_epi.v", EX / "x2_engine2.v", OPS / "x2_epilogue.v"],    # 4-bit engine + the
                        "x2_engine2_epi", "failed", "over_capacity"),         # epilogue: 2419/2160 cells, measured
     "x2_engine2_epi1": ([EX / "x2_engine2_epi.v", EX / "x2_engine2.v", OPS / "x2_epilogue.v"],
@@ -336,7 +334,7 @@ def main_build(argv=None):
         return 0 if reps else 1
 
     if not PROFILE__build.is_file():
-        raise SystemExit("specifications/chip_profile.json missing: run x2c chip profile first")
+        raise SystemExit("config/chip_profile.json missing: run x2c chip profile first")
     profile = json.loads(PROFILE__build.read_text())
     repo = ChipRepo()
     jobs = []
@@ -379,7 +377,7 @@ _DOC_audit = "Audit chip bitstreams (V0 / S10) against the chip's real frame lay
 
 
 BUILD = ROOT / "chip_build"
-PROFILE__audit = ROOT / "specifications" / "chip_profile.json"
+PROFILE__audit = ROOT / "config" / "chip_profile.json"
 
 
 def row(name, r):

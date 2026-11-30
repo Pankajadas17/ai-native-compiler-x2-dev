@@ -1,4 +1,4 @@
-"""Where the project folder is. Every module that reads or writes project files (specifications/, chip_build/,
+"""Where the project folder is. Every module that reads or writes project files (config/, chip_build/,
 deploy/, reports/, hardware/, ...) uses ROOT from here, so moving a module never changes where files go.
 
 ROOT is the folder holding pyproject.toml, found by walking up from this file (works for the normal editable
@@ -21,6 +21,6 @@ def _find_root():
 
 ROOT = _find_root()
 # The team's model repository: a read-only clone named BMsemi_Model inside the project folder (GitHub: team.yml fetches
-# it there; which commit: specifications/external_repos.json). Its code is imported as the package BMsemi_Model.
+# it there; which commit: config/external_repos.json). Its code is imported as the package BMsemi_Model.
 BMSEMI = ROOT / "BMsemi_Model"
-EXTERNAL_REPOS = ROOT / "specifications" / "external_repos.json"
+EXTERNAL_REPOS = ROOT / "config" / "external_repos.json"
