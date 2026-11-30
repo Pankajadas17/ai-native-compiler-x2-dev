@@ -2,7 +2,8 @@
 #   tests     the whole test suite
 #   pipeline  x2c pipeline --rebuild with the OSS CAD Suite (the 11 stages, real team models)
 #   demo      the pipeline, YOLO26n on the team's bus.jpg (result.png), MNIST on its sample digit (edge_map.png),
-#             TCAM search on the two X2 blocks (also on the Verilog X2), the fix agent's free demo
+#             TCAM search on the two X2 blocks (also on the Verilog X2), any INT8 model end to end (a MobileNetV2 test
+#             model), the fix agent's free demo
 # Every run: results on the run's summary page, and the download "results-<choice>-<number>": summary.md, summary.json
 # and the files by area (pipeline, tests, models, x2, efpga, formal, agents, logs), made by tools/collect_results.py.
 #   agents    x2c eval agents: llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money
@@ -72,7 +73,7 @@ jobs:
         run: |
           mkdir -p reports/tests
           set -o pipefail
-          uv run --with pillow --with yowasp-yosys --with ai-edge-litert pytest -q --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
+          uv run --with pillow --with yowasp-yosys --with ai-edge-litert==2.4.1 pytest -q --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
       - name: Pipeline
         if: inputs.run == 'pipeline' || inputs.run == 'demo'
         run: |
@@ -82,12 +83,12 @@ jobs:
         if: inputs.run == 'demo' && (success() || failure())
         run: |
           set -o pipefail
-          uv run --with ai-edge-litert x2c deploy --tflite BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite --name yolo 2>&1 | tee demo_logs/02_yolo_deploy.txt
+          uv run --with ai-edge-litert==2.4.1 x2c deploy --tflite BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite --name yolo 2>&1 | tee demo_logs/02_yolo_deploy.txt
       - name: "Demo: YOLO26n on a photo (the team's bus.jpg)"
         if: inputs.run == 'demo' && (success() || failure())
         run: |
           set -o pipefail
-          uv run --with ai-edge-litert --with pillow x2c run deploy/yolo --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/03_yolo_run.txt
+          uv run --with ai-edge-litert==2.4.1 --with pillow x2c run deploy/yolo --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/03_yolo_run.txt
       - name: "Demo: MNIST on the team's sample digit"
         if: inputs.run == 'demo' && (success() || failure())
         run: |
@@ -97,12 +98,18 @@ jobs:
         if: inputs.run == 'demo' && (success() || failure())
         run: |
           uv run --with pillow --with opencv-python-headless x2c tcam --sim 2>&1 | tee demo_logs/05_tcam.txt
+      - name: "Demo: any INT8 .tflite model (a Keras MobileNetV2 test model) end to end"
+        if: inputs.run == 'demo' && (success() || failure())
+        run: |
+          set -o pipefail
+          F=$(uv run python -c "from tests.helpers import FIXTURES; print(FIXTURES)")
+          uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model "$F/tflite/mobilenet_v2.tflite" --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/06_any_model.txt
       - name: "Demo: fix agent on a planted bug (free)"
         if: inputs.run == 'demo' && (success() || failure())
         run: |
           set -o pipefail
-          uv run --with pillow x2c fix --workload deepgate --demo-bug sign 2>&1 | tee demo_logs/06_fix.txt
-          grep -q "RESULT: fixed_demo" demo_logs/06_fix.txt
+          uv run --with pillow x2c fix --workload deepgate --demo-bug sign 2>&1 | tee demo_logs/07_fix.txt
+          grep -q "RESULT: fixed_demo" demo_logs/07_fix.txt
       - name: Agents
         if: inputs.run == 'agents'
         env:

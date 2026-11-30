@@ -330,13 +330,43 @@ def _options(tfl, op, kind):
                                                                           "half_pixel_centers": "HalfPixelCenters"}),
               "SOFTMAX": ("SoftmaxOptions", {"beta": "Beta"}),
               "REDUCE_MAX": ("ReducerOptions", {"keep_dims": "KeepDims"}),
+              "REDUCE_MIN": ("ReducerOptions", {"keep_dims": "KeepDims"}),
+              "REDUCE_PROD": ("ReducerOptions", {"keep_dims": "KeepDims"}),
+              "MEAN": ("ReducerOptions", {"keep_dims": "KeepDims"}),
+              "SUM": ("ReducerOptions", {"keep_dims": "KeepDims"}),
+              "LEAKY_RELU": ("LeakyReluOptions", {"alpha": "Alpha"}),
+              "SPLIT": ("SplitOptions", {"num_splits": "NumSplits"}),
+              "SPLIT_V": ("SplitVOptions", {"num_splits": "NumSplits"}),
+              "PACK": ("PackOptions", {"values_count": "ValuesCount", "axis": "Axis"}),
+              "UNPACK": ("UnpackOptions", {"num": "Num", "axis": "Axis"}),
+              "ARG_MAX": ("ArgMaxOptions", {"output_type": "OutputType"}),
+              "ARG_MIN": ("ArgMinOptions", {"output_type": "OutputType"}),
+              "RESIZE_BILINEAR": ("ResizeBilinearOptions", {"align_corners": "AlignCorners",
+                                                            "half_pixel_centers": "HalfPixelCenters"}),
+              "DEPTH_TO_SPACE": ("DepthToSpaceOptions", {"block_size": "BlockSize"}),
+              "SPACE_TO_DEPTH": ("SpaceToDepthOptions", {"block_size": "BlockSize"}),
+              "MIRROR_PAD": ("MirrorPadOptions", {"mode": "Mode"}),
               "GATHER": ("GatherOptions", {"axis": "Axis", "batch_dims": "BatchDims"})}
     if kind in simple:
         cls, fields = simple[kind]
         o = getattr(tfl, cls)()
         o.Init(t.Bytes, t.Pos)
         return {k: getattr(o, f)() for k, f in fields.items()}
-    if kind in ("ADD", "SUB", "MUL"):
+    if kind == "FULLY_CONNECTED":
+        o = tfl.FullyConnectedOptions()
+        o.Init(t.Bytes, t.Pos)
+        return {"activation": _ACT.get(o.FusedActivationFunction()), "keep_num_dims": o.KeepNumDims(),
+                "weights_format": o.WeightsFormat()}
+    if kind == "SQUEEZE":
+        o = tfl.SqueezeOptions()
+        o.Init(t.Bytes, t.Pos)
+        return {"squeeze_dims": [int(v) for v in o.SqueezeDimsAsNumpy()] if o.SqueezeDimsLength() else []}
+    if kind == "TRANSPOSE_CONV":
+        o = tfl.TransposeConvOptions()
+        o.Init(t.Bytes, t.Pos)
+        return {"stride": (o.StrideH(), o.StrideW()), "padding": _PADDING.get(o.Padding(), o.Padding()),
+                "activation": _ACT.get(o.FusedActivationFunction())}
+    if kind in ("ADD", "SUB", "MUL", "DIV"):
         o = getattr(tfl, kind.capitalize() + "Options")()
         o.Init(t.Bytes, t.Pos)
         return {"activation": _ACT.get(o.FusedActivationFunction())}

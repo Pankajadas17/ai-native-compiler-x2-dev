@@ -1,5 +1,6 @@
 """Tests: tflite (6 former files: test_tflite_conv.py, test_tflite_int8.py, test_tflite_exec.py, test_tflite_exec_ops.py, test_tflite_ir.py, test_epilogue.py)."""
 from tests.helpers import FIXTURES
+import json
 import numpy as np
 import os
 import pytest
@@ -353,14 +354,20 @@ def test_description_only_and_unhandled_layers():
     g, op, x, *_ = fake("CONV_2D", 3, 8, 3, 1, "SAME")
     L = T.conv_layer(g, op, x, compute=False)
     assert L["acc"] is None and L["y"] is None and len(L["requant"]["M"]) == 8 and L["u"].shape == (49, 1, 27)
-    op.options["dilation"] = (2, 2)
-    with pytest.raises(ValueError, match="dilation"):
-        T.conv_layer(g, op, x)
+    op.options["dilation"] = (2, 2)                     # dilation: a 3x3 kernel reading a 5x5 window, every 2nd pixel
+    L = T.conv_layer(g, op, x)
+    xp = np.pad(x.astype(np.int64), ((2, 2), (2, 2), (0, 0)), constant_values=-7)
+    W = g.data(1).astype(np.int64)
+    ref = sum(int(((xp[3 + 2 * r, 3 + 2 * c] + 128) * W[0, r, c]).sum()) for r in range(3) for c in range(3))
+    assert L["y"].shape == (7, 7, 8) and int(L["u"][3 * 7 + 3, 0] @ W[0].transpose(2, 0, 1).reshape(-1)) == ref
     g, op, x, *_ = fake("DEPTHWISE_CONV_2D", 3, -1, 3, 1, "SAME")
-    W2 = np.zeros((1, 3, 3, 6), dtype=np.int64)
+    W2 = np.arange(54, dtype=np.int64).reshape(1, 3, 3, 6) - 27      # depth multiplier 2: output k reads channel k // 2
     g.data = lambda i, d={1: W2, 2: np.zeros(6)}: d[i]
-    with pytest.raises(ValueError, match="depth multiplier 2 "):
-        T.conv_layer(g, op, x)
+    g.tensors[1].scale, g.tensors[1].zero_point = [0.01] * 6, [0] * 6
+    L = T.conv_layer(g, op, x)
+    assert L["acc"].shape == (49, 6) and L["attrs"]["groups"] == 3
+    xp = np.pad(x.astype(np.int64), ((1, 1), (1, 1), (0, 0)), constant_values=-7) + 7
+    assert L["acc"][3 * 7 + 3, 5] == int((xp[3:6, 3:6, 2] * W2[0, :, :, 5]).sum())
 
 
 # ---------------------------------------------------------------- the model input and check(), on a fake interpreter
@@ -572,8 +579,8 @@ def test_topk_breaks_ties_by_the_lower_index():
 
 
 def test_a_missing_op_is_reported_not_guessed():
-    with pytest.raises(NotImplementedError, match="not implemented"):
-        E.execute(graph([("int8", (2,), 1.0, 0)]), op("HARD_SWISH", [0], [0]), [np.zeros(2, np.int8)])
+    with pytest.raises(NotImplementedError, match="has no kernel here"):
+        E.execute(graph([("int8", (2,), 1.0, 0)]), op("SVDF", [0], [0]), [np.zeros(2, np.int8)])
 
 
 
@@ -780,7 +787,8 @@ def test_strided_slice_masks_strides_and_refusals():
     assert np.array_equal(s(0b001, 0, [3, 0, 0], [2, 6, 7], [1, 1, 1]), x[:2])
     assert np.array_equal(s(0, 0b100, [0, 0, 2], [5, 6, 0], [1, 1, 1]), x[:, :, 2:])
     assert np.array_equal(s(0b010, 0b010, [0, 4, 0], [5, 1, 7], [1, -1, 3]), x[:, ::-1, ::3])
-    for mask in ("ellipsis_mask", "new_axis_mask", "shrink_axis_mask"):
+    assert np.array_equal(s(0, 0b110, [2, 0, 0], [3, 6, 7], [1, 1, 1], shrink_axis_mask=1), x[2])    # axis 0 goes away
+    for mask in ("ellipsis_mask", "new_axis_mask"):
         with pytest.raises(NotImplementedError, match="masks"):
             s(0, 0, [0, 0, 0], [1, 1, 1], [1, 1, 1], **{mask: 1})
 
@@ -947,7 +955,7 @@ def _small_model():
                ("int8", (1, 6), 0.1, 0)], consts={1: np.int8(2)})
     m = NS(index=0, type="MUL", inputs=[0, 1], outputs=[2], options={"activation": None})
     s = NS(index=1, type="SOFTMAX", inputs=[2], outputs=[3], options={"beta": 1.0})
-    h = NS(index=2, type="HARD_SWISH", inputs=[3], outputs=[4], options={})
+    h = NS(index=2, type="SVDF", inputs=[3], outputs=[4], options={})
     g.ops, g.inputs, g.outputs = [m, s, h], [0], [3]
     return g, m, s
 
@@ -972,7 +980,7 @@ def test_check_ops_rows_evidence_and_rounding_edges(tmp_path):
     rows = E.check_ops(g, it, evidence_dir=tmp_path / "ev")
     assert rows[0] == {"op": 0, "type": "MUL", "mismatches": 1, "values": 6}
     assert rows[1]["mismatches"] >= 1 and rows[1]["rounding_edges_only"] is False and rows[1]["values"] == 6
-    assert rows[2] == {"op": 2, "type": "HARD_SWISH", "error": "op 2: HARD_SWISH is not implemented"}
+    assert rows[2] == {"op": 2, "type": "SVDF", "error": "op 2: SVDF (int8) has no kernel here"}
     f = np.load(tmp_path / "ev" / "op0_MUL.npz")
     assert sorted(f.files) == ["in0", "in1", "ours_out0", "tflite_out0"]
     assert np.array_equal(f["tflite_out0"], wrong_mul) and np.array_equal(f["ours_out0"], mul)
@@ -1114,12 +1122,15 @@ def test_a1_plans_the_mini_graph_and_lists_what_has_no_block(hw):
                    "concat6": "CONCATENATION: no eFPGA block yet"}
 
 
-def test_an_asymmetric_same_padding_is_refused():
+def test_an_asymmetric_same_padding_gets_a_symmetric_equivalent_or_an_other_node():
+    from x2c.compiler.ir import validate_ir
     g = mini()
     g.ops[4].options = dict(g.ops[4].options, padding="SAME", stride=(2, 2))
     g.tensors[8].shape = (4, 3, 3, 4)
-    with pytest.raises(ValueError, match="asymmetric"):
-        build_ir_from_tflite(g, "bad")
+    ir = build_ir_from_tflite(g, "asym")
+    assert not validate_ir(ir)[0]
+    n = next(n for n in ir.nodes if n.origin.get("tflite_index") == 4)
+    assert (n.op in ("conv2d", "pointwise_conv2d") and n.attrs["padding"] >= 0) or (n.op == "other" and n.origin.get("ir_note"))
 
 
 def test_spec_crosscheck_matches_by_tflite_op_index():
@@ -1437,3 +1448,77 @@ def test_the_requant_identity_is_proved_for_every_input(tmp_path):
     assert F.prove_epilogue(tmp_path / "good", dict(os.environ), yosys=exe)["result"] == "proved"
     bad = F.prove_epilogue(tmp_path / "bad", dict(os.environ), mutate=True, yosys=exe)
     assert bad["result"] == "counterexample" and "e" in bad["values"]
+
+
+# ====================================================================================================
+# any fully INT8 .tflite model (G60): every op against TFLite's reference kernels, deploy and run on new inputs
+# ====================================================================================================
+SMALL = ["mlp", "mnist_cnn", "audio_1d", "op_mix", "shape_ops", "seq_ops", "conv_variants"]
+
+
+@pytest.mark.parametrize("name", SMALL + ["mobilenet_v2"])
+def test_every_op_of_the_test_models_equals_tflite(name):
+    pytest.importorskip("ai_edge_litert")
+    pytest.importorskip("tflite")
+    import x2c.inputs.sources as S
+    path = FIXTURES / "tflite" / f"{name}.tflite"
+    g, it = S.load(path), E.interpreter(path)
+    assert E.reference_loads(path) and "reference" in it.x2c_kernels
+    for seed in range(2):
+        E.run_model(it, E.model_input(it, seed))
+        rows = E.check_ops(g, it)
+        bad = [r for r in rows if r.get("mismatches") or (r.get("error") and E.ours(g, next(o for o in g.ops if o.index == r["op"])))]
+        assert not bad, bad
+    assert E.by_tflite(g) == ({"ELU": 1, "AVERAGE_POOL_2D": 1} if name == "op_mix" else {})    # float32 ops in op_mix
+
+
+@pytest.mark.parametrize("name", SMALL)
+def test_deploy_and_run_any_int8_model(tmp_path, name):
+    pytest.importorskip("ai_edge_litert")
+    pytest.importorskip("tflite")
+    from types import SimpleNamespace
+    import x2c.commands.deploy as D
+    out = tmp_path / name
+    assert D.main_tflite(["--tflite", str(FIXTURES / "tflite" / f"{name}.tflite"), "--out", str(out)]) == 0
+    rep = json.loads((out / "report.json").read_text())
+    c = rep["checks"]
+    assert rep["ok"] and c["chained_exact"] and c["bytes_match_layers"] == c["layers"] > 0 and c["free_output_values_different"] == 0
+    assert c["host_ops_by_tflite_kernel"] == ({"ELU": 1, "AVERAGE_POOL_2D": 1} if name == "op_mix" else {})
+    man = json.loads((out / "manifest.json").read_text())
+    assert set(man["split"]["x2"]) <= set(E.CONV_OPS)
+    r = D.run_bundle(out, np.random.default_rng(5).integers(-128, 128, size=man["input"]["shape"]).astype(np.int8), say=lambda s: None)
+    assert r["tflite"]["output_values_different"] == 0 and r["tflite"]["anchored_chain_exact"]
+
+
+def test_fully_connected_and_transpose_conv_are_x2_matrix_ops():
+    pytest.importorskip("tflite")
+    import x2c.inputs.sources as S
+    g = S.load(FIXTURES / "tflite" / "conv_variants.tflite")
+    tc = next(op for op in g.ops if op.type == "TRANSPOSE_CONV")
+    a = E.matrix_attrs(g, tc)
+    assert E.data_in(tc) == tc.inputs[2] and a["groups"] == 1 and E.matrix_weights(g, tc).shape == (a["K"], a["C"], a["R"], a["S"])
+    pytest.importorskip("ai_edge_litert")
+    path = FIXTURES / "tflite" / "seq_ops.tflite"
+    g = S.load(path)
+    fc = next(op for op in g.ops if op.type == "FULLY_CONNECTED")
+    it = E.interpreter(path)
+    assert E.runtime_shapes(g, E.run_model(it, E.model_input(it))) > 0           # the file stores (1, 1) placeholders
+    assert E.matrix_attrs(g, fc)["R"] == 1 and E.positions(g, fc) == 20          # every row of the (1, 20, 10) input
+
+
+def test_fully_connected_rounds_once_and_convs_twice():
+    """TFLite's reference FULLY_CONNECTED (ai-edge-litert 2.4.1) rounds once; its convs round twice. On 0.49905 the
+    two differ (seen on seq_ops: TFLite gives -128 for acc 178, M 1541296541, shift -8, zero point -128)."""
+    acc, M, sh = np.array([178]), 1541296541, -8
+    assert E.multiply_by_quantized_multiplier_single(acc, M, sh)[0] == 0
+    assert E.multiply_by_quantized_multiplier(acc, M, sh)[0] == 1
+
+
+def test_a_float_model_is_refused_with_how_to_quantize(tmp_path, capsys):
+    pytest.importorskip("tflite")
+    import x2c.commands.deploy as D
+    import x2c.inputs.sources as S
+    g = S.load(FIXTURES / "tflite" / "mlp.tflite")
+    fc = next(op for op in g.ops if op.type == "FULLY_CONNECTED")
+    g.tensors[fc.inputs[1]].dtype = "float32"
+    assert D.not_int8(g) == ["FULLY_CONNECTED"]

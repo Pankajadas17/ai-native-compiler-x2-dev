@@ -6,7 +6,7 @@ x2c pipeline: the WHOLE pipeline, in order, with ONE command, and one summary re
     x2c pipeline --with-tests     # also the full test suite (+20 min)
     x2c pipeline --only deploy,replay   /   --skip formal
     x2c pipeline --model mnist                                     # ONE model end to end (any terminal)
-    uv run --with ai-edge-litert --with pillow x2c pipeline --model model.tflite --image photo.jpg
+    uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model model.tflite --image photo.jpg
 
 Stages (all must pass for PASS; a failing stage does not stop the rest, the report shows all):
   1 environment  tools + versions, chip repo found and pinned, BMsemi_Model found
@@ -289,7 +289,7 @@ def st_model_env(ctx):
     need = {"numpy": "numpy"}
     if str(m).endswith(".tflite"):
         need.update({"tflite": "the 'models' extra (uv sync --extra models)",
-                     "ai_edge_litert": "uv run --with ai-edge-litert x2c pipeline --model ..."})
+                     "ai_edge_litert": "uv run --with ai-edge-litert==2.4.1 x2c pipeline --model ..."})
     if ctx.get("image"):
         need["PIL"] = "uv run --with pillow ..."
     missing = {}
@@ -318,7 +318,10 @@ def st_model_deploy(ctx):
         facts = {"ok": r.get("ok"), "x2_ops": sum((man.get("split") or {}).get("x2", {}).values()),
                  "host_ops": sum((man.get("split") or {}).get("host", {}).values()), "per_input": man.get("per_input"),
                  "a1_latency_s": round(((man.get("a1") or {}).get("latency_us") or 0) / 1e6, 1), "checks": c, "seconds": sec}
-        summary = (f"{facts['x2_ops']} convs on the X2, {facts['host_ops']} host ops; chained "
+        tfk = (man.get("split") or {}).get("host_by_tflite_kernel") or {}
+        facts["host_ops_by_tflite_kernel"] = tfk
+        summary = (f"{facts['x2_ops']} matrix ops on the X2, {facts['host_ops']} host ops"
+                   + (f" ({sum(tfk.values())} by TFLite's kernel: {', '.join(tfk)})" if tfk else "") + "; chained "
                    f"{'EXACT' if c.get('chained_exact') else 'NOT exact'}; chip bytes == X2 model on "
                    f"{c.get('bytes_match_layers')}/{c.get('layers')} layers; A1: {facts['a1_latency_s']} s per input")
     else:
@@ -340,7 +343,7 @@ def st_model_deploy(ctx):
 def st_model_run(ctx):
     name = ctx["name"]
     args = ["--image", ctx["image"]] if ctx.get("image") else ["--random", "1"]
-    for old in ("result.png", "detections.json", "edge_map.png", "top5.json"):          # no picture from an older run
+    for old in ("result.png", "detections.json", "edge_map.png", "top5.json", "output.png"):   # nothing from an older run
         (ROOT / "deploy" / name / "run" / old).unlink(missing_ok=True)
     rc, sec = _run("run", [PY, "-m", "x2c", "run", f"deploy/{name}", *args], ctx["log"])
     r = _json(f"deploy/{name}/run/run_report.json") or {}

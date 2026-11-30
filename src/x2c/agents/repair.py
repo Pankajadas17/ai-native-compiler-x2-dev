@@ -157,8 +157,8 @@ def diagnose(folder, error=None, report=None):
     if not folder.is_dir():
         return out("bundle_missing", "deploy the model first: x2c deploy ...", f"{folder} does not exist")
     for tool, how in (("Pillow", "uv run --with pillow x2c run ..."),
-                      ("TFLite interpreter", "uv run --with ai-edge-litert x2c run ..."),
-                      ("ai-edge-litert", "uv run --with ai-edge-litert x2c run ..."),
+                      ("TFLite interpreter", "uv run --with ai-edge-litert==2.4.1 x2c run ..."),
+                      ("ai-edge-litert", "uv run --with ai-edge-litert==2.4.1 x2c run ..."),
                       ("iverilog", "the Ubuntu terminal with the chip toolchain (OSS CAD Suite) on PATH")):
         if tool.lower() in msg.lower():
             return out("tool_missing", f"run it again with: {how}", msg)

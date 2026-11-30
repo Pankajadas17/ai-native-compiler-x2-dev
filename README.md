@@ -12,6 +12,8 @@ checked against an independent reference, and that check, not an agent, decides 
 | | |
 |---|---|
 | **YOLO26n, fully INT8** | all 102 convolutions exact on the X2 path, all 440 ops exact chained against TFLite, new images 0 of 1800 output values different |
+| **Any INT8 `.tflite`** | MobileNetV2, MobileNetV3-Small, EfficientNet-B0, an MLP, CNNs, a 1D audio model: every op exact against TFLite, every matrix op on the X2 |
+| **The team's TCAM** | 32 keys on the two X2 blocks, every search equal to the team's own search code and to their ZCU106 run on bus.jpg |
 | **Deployment** | MobileNetV2: 17/17 layers exact on the engine RTL, 4.30 M cycles measured, A1's prediction within 0.004 % |
 | **Engine** | 1790/2160 logic cells, 35/36 pins, both X2 crossbars, 15.3 MHz, bitstream audited bit for bit; two X2 blocks cut latency 43-54 % |
 | **Formal** | 25/25; the proof found a signed-multiply bug in the chip's stock hard-multiplier map |
@@ -33,7 +35,7 @@ evidence levels are on the **[results page](docs/results.md)**.
 The agents run on OpenAI's Agents SDK with models through OpenRouter (`qwen/qwen3-coder` by default), or on free no-model
 stand-ins. Around them, the compiler packs weights into X2 tiles, writes the chip program (32-bit host ops per layer),
 and runs it on a Python model of the engine or on the engine RTL with the chip repo's behavioral X2. The non-matrix ops
-of a `.tflite` model run on the host, written as TFLite's reference kernels.
+of a `.tflite` model run on the host, written as TFLite's reference kernels (see [which models work](#which-models-work)).
 
 The chip's resources and what the deployment engine uses:
 
@@ -63,7 +65,7 @@ uv sync --all-extras
 
 ```console
 uv run x2c pipeline --model mnist                       # one model end to end: deploy, run on a new input, report
-uv run --with ai-edge-litert --with pillow x2c pipeline --model your_model.tflite --image photo.jpg
+uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model your_model.tflite --image photo.jpg
 uv run x2c pipeline                                     # the whole system, 11 stages (chip tools), about 10 minutes
 ```
 
@@ -75,6 +77,29 @@ uv run x2c pipeline                                     # the whole system, 11 s
 PIPELINE PASS: 11/11 stages
 summary saved here: reports/pipeline/REPORT.md
 ```
+
+### Which models work
+
+Any `.tflite` model works when it is **fully INT8** (weights and activations; convert a float model with TFLite's
+full-integer quantization first, and `x2c deploy` tells you how if you forget). Then:
+
+- **on the X2**: every matrix op: `CONV_2D` (also dilated, grouped, strided, any padding), `DEPTHWISE_CONV_2D` (also
+  with a depth multiplier), `FULLY_CONNECTED`, `TRANSPOSE_CONV`
+- **on the host, our own code, exact against TFLite's reference kernels**: ADD, SUB, MUL, MEAN, SUM, MAX/AVERAGE_POOL_2D,
+  RELU, RELU6, LEAKY_RELU, PRELU, HARD_SWISH, LOGISTIC, TANH, ELU, SOFTMAX, CONCATENATION, SPLIT(_V), SLICE,
+  STRIDED_SLICE, PACK, UNPACK, RESHAPE, SQUEEZE, EXPAND_DIMS, TRANSPOSE, PAD, MIRROR_PAD, RESIZE_NEAREST/BILINEAR,
+  DEPTH_TO_SPACE, SPACE_TO_DEPTH, SPACE_TO_BATCH_ND, BATCH_TO_SPACE_ND, GATHER(_ND), TILE, ARG_MAX/MIN, MAXIMUM,
+  MINIMUM, REDUCE_MAX/MIN/PROD, TOPK_V2, QUANTIZE, DEQUANTIZE, CAST, SHAPE, BATCH_MATMUL, LESS, FLOOR_MOD
+- **anything else** (or an op a converter left in float32): the host runs TFLite's own kernel for it; the deploy and
+  the run name every such op, and the result is still compared with TFLite
+
+```console
+uv run --with ai-edge-litert==2.4.1 x2c deploy --tflite your_model.tflite --name mynet
+uv run --with ai-edge-litert==2.4.1 --with pillow x2c run deploy/mynet --image photo.jpg   # or --random 3, --input x.npy
+```
+
+A picture is resized to the model's input (gray or RGB) as pixel - 128; a detector with (1, N, 6) boxes gets YOLO's
+letterbox and `result.png`, a classifier `top5.json`, an image-shaped output `output.png`, every model `output.npy`.
 
 `uv run x2c` lists every command; `x2c <command> --help` explains one. The **[user guide](docs/guide.md)** walks
 through deploying your own model, running it on pictures, reading the reports, self-repair, and checking the system.

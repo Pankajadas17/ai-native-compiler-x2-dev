@@ -48,7 +48,8 @@ MANDATORY = {
 }
 MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo/report.json", "deploy/yolo/run/result.png",
                                              "deploy/mnist/run/edge_map.png", "reports/fix_report.json",
-                                             "deploy/tcam/report.json", "deploy/tcam/results.json"]
+                                             "deploy/tcam/report.json", "deploy/tcam/results.json",
+                                             "deploy/mobilenet_v2/report.json", "deploy/mobilenet_v2/run/top5.json"]
 NOT_IN_PROJECT = {"fp4llm": "FP4LLM (Qwen): in BMsemi_Model, not deployed by x2c"}
 
 
@@ -252,8 +253,17 @@ def markdown(s):
         fx = s["agents"].get("fix_agent")
         if fx:
             L.append(f"- fix agent on DeepGate, planted bug `{fx['demo_bug']}`: A3 named `{fx['a3_cause']}`, result **{fx['status']}** ({fx['final_check']})")
+        ev = s["agents"].get("eval_agents")
+        if isinstance(ev, dict) and ev.get("rows"):
+            L += ["", f"Agent evaluation (model: `{ev.get('model')}`"
+                  + (", a free stand-in: it checks the agents' code and checks, not a real model's skill" if ev.get("llm") == "mock" else "")
+                  + ")", "", "| agent | task | score | result | cost (US$) |", "|---|---|---|---|---|"]
+            for r in ev["rows"]:
+                sc = r.get("score") or [None, None]
+                L.append(f"| {r.get('agent')} | {r.get('task')} | {sc[0]}/{sc[1]} | {r.get('result')} | {r.get('cost_usd')} |")
+            L.append("")
         for k in s["agents"]:
-            if k != "fix_agent":
+            if k not in ("fix_agent", "eval_agents"):
                 L.append(f"- `{k}`: see `agents/` in the download")
         L += [""]
     if s.get("errors"):

@@ -414,7 +414,7 @@ def main_deploy(argv=None):
 # ====================================================================================================
 # x2c deploy_tflite
 # ====================================================================================================
-_DOC_tflite = "x2c deploy --tflite FILE: deploy ANY fully INT8 .tflite model onto the chip (X2 crossbars + host), verified.\n\n    uv run --with ai-edge-litert x2c deploy --tflite BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite\n    uv run --with ai-edge-litert x2c deploy --tflite model.tflite --name mynet --random 3\n\nWhat it does:\n  1. reads the file (read in place: the bundle stores its path and SHA-256, never a copy) and checks that every op is\n     one the compiler handles: CONV_2D / DEPTHWISE_CONV_2D go to the X2, the other ops to the host\n     (verification/tflite.py, written as TFLite's reference kernels); anything else is listed and stops the deploy\n  2. [A1] partition + X2 schedule of the graph (latency at the chip clock)\n  3. packs every conv into X2 tiles (1-bit cells: what the chip's commands can program) -> cells.npz\n  4. verifies on a test input (--random SEED, --input .npy, default seed 0) against TFLite's interpreter (reference\n     kernels): every conv WHOLE on the fast engine model (compiler/x2_fast) inside the chained model, the float ops\n     (SOFTMAX) anchored to TFLite's values -> every tensor must be equal; each conv's fast model == the exact chip\n     bytes at sampled positions; the fully-our-own chain is reported\n  5. writes deploy/<name>/: manifest.json, cells.npz, expected.npz (input, output), report.json\nThen:  x2c run deploy/<name> --random 5   (a new input; the bytes are made per input, layer by layer)\nEvidence: TFLite reference kernels + Python X2 models (fast model == chip bytes on samples); NOT the fabric, NOT silicon."
+_DOC_tflite = "x2c deploy --tflite FILE: deploy ANY fully INT8 .tflite model onto the chip (X2 crossbars + host), verified.\n\n    uv run --with ai-edge-litert==2.4.1 x2c deploy --tflite BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite\n    uv run --with ai-edge-litert==2.4.1 x2c deploy --tflite model.tflite --name mynet --random 3\n\nWhat it does:\n  1. reads the file (read in place: the bundle stores its path and SHA-256, never a copy) and checks that every op is\n     a fully INT8 model: CONV_2D / DEPTHWISE_CONV_2D / FULLY_CONNECTED / TRANSPOSE_CONV go to the X2, the other ops to\n     the host (verification/tflite.py, written as TFLite's reference kernels); an op with no kernel there runs TFLite's\n     own kernel on the host and is named in the report; a float model stops with how to quantize it\n  2. [A1] partition + X2 schedule of the graph (latency at the chip clock)\n  3. packs every conv into X2 tiles (1-bit cells: what the chip's commands can program) -> cells.npz\n  4. verifies on a test input (--random SEED, --input .npy, default seed 0) against TFLite's interpreter (reference\n     kernels): every conv WHOLE on the fast engine model (compiler/x2_fast) inside the chained model, the float ops\n     (SOFTMAX) anchored to TFLite's values -> every tensor must be equal; each conv's fast model == the exact chip\n     bytes at sampled positions; the fully-our-own chain is reported\n  5. writes deploy/<name>/: manifest.json, cells.npz, expected.npz (input, output), report.json\nThen:  x2c run deploy/<name> --random 5   (a new input; the bytes are made per input, layer by layer)\nEvidence: TFLite reference kernels + Python X2 models (fast model == chip bytes on samples); NOT the fabric, NOT silicon."
 
 
 
@@ -430,21 +430,22 @@ def sha256(path):
 
 
 def unsupported(g):
-    return dict(Counter(op.type for op in g.ops if op.type not in T.CONV_OPS and op.type not in E.OPS))
+    """{op type: count} of the ops the host runs with TFLite's own kernel (no kernel of ours for that op or dtype)."""
+    return E.by_tflite(g)
+
+
+def not_int8(g):
+    """Matrix ops whose weights are not INT8 (a float or dynamic-range model): the X2 needs integer weights."""
+    return sorted({op.type for op in g.ops if op.type in T.CONV_OPS and g.tensors[op.inputs[1]].dtype != "int8"})
 
 
 def conv_attrs(g, op):
-    W = g.tensors[op.inputs[1]].shape
-    C = g.tensors[op.inputs[0]].shape[3]
-    if op.type == "CONV_2D":
-        return {"K": W[0], "C": C, "R": W[1], "S": W[2], "groups": C // W[3]}
-    return {"K": W[3], "C": C, "R": W[1], "S": W[2], "groups": C}
+    return T.matrix_attrs(g, op)
 
 
 def conv_weights(g, op):
     """(K, C/groups, R, S) int64, the IR's layout (as tflite_int8.conv_layer)."""
-    W = g.data(op.inputs[1]).astype(np.int64)
-    return W.transpose(0, 3, 1, 2) if op.type == "CONV_2D" else W[0].transpose(2, 0, 1)[:, None]
+    return T.matrix_weights(g, op)
 
 
 def pack_all(g, cell_bits=1):
@@ -464,12 +465,12 @@ def size_per_image(g, pkgs):
         if op.index not in pkgs:
             continue
         pkg = pkgs[op.index]
-        Ho, Wo = g.tensors[op.outputs[0]].shape[1:3]
+        P = T.positions(g, op)
         n_sl = -(-8 // pkg.input_split_bits)
         for ti, tile in enumerate(pkg.placement):
             rows = sum(e[5] for e in tile)
-            mvms += Ho * Wo * n_sl
-            beats += Ho * Wo * n_sl * rows
+            mvms += P * n_sl
+            beats += P * n_sl * rows
         prog += sum(int(np.count_nonzero(c)) for c in pkg.cells)
     return {"mvms": mvms, "compute_beats": beats, "program_commands_upper": prog,
             "host_bytes": 4 * (beats + prog + 3 * mvms)}
@@ -501,14 +502,14 @@ def x2_conv(pkgs, measured_w_sum=None):
     cache = {} if measured_w_sum is None else measured_w_sum
 
     def conv(g, op, ins):
-        L = T.conv_layer(g, op, ins[0][0], compute=False)   # patches, bias, requantization (host side, from the file)
+        L = T.conv_layer(g, op, T.layer_x(op, ins[0]), compute=False)   # patches, bias, requantization (host side)
         pkg = pkgs[op.index]
         y_u = x2_fast.layer_sums(pkg, L["u"])
         if op.index not in cache:
             gg, taps, _ = chip_x2.layer_shape(pkg.attrs)
             cache[op.index] = x2_fast.layer_sums(pkg, np.ones((1, gg, taps), dtype=np.int64))[0]
         corr = -(128 + L["zp_in"]) * cache[op.index] + L["bias"]
-        return [T.requantize(L, y_u + corr)[None].astype(np.int8)]
+        return [T.requantize(L, y_u + corr).astype(np.int8)]
     return conv
 
 
@@ -517,24 +518,29 @@ def verify(g, path, x, pkgs, hw, samples=2, seed=0, say=print):
     o = g.outputs[0]
     conv = x2_conv(pkgs)
     t0 = time.time()
-    out, rows, _ = E.run(g, x, it, anchor=E.FLOAT_OPS, conv=conv)
+    used = []
+    out, rows, _ = E.run(g, x, it, anchor=E.FLOAT_OPS, conv=conv, fallback=it, used=used)
     chained = not any(r["mismatches"] for r in rows)
-    say(f"  chained on the X2 model (all {len(pkgs)} convs whole, float ops anchored): "
-        f"{sum(not r['mismatches'] for r in rows)}/{len(rows)} ops exact ({time.time() - t0:.0f} s)")
+    say(f"  chained on the X2 model (all {len(pkgs)} matrix ops whole, float ops anchored): "
+        f"{sum(not r['mismatches'] for r in rows)}/{len(rows)} ops exact ({time.time() - t0:.0f} s)"
+        + (f"; {len(used)} host op(s) by TFLite's kernel: {dict(Counter(used))}" if used else ""))
+    say(f"  compared with: {getattr(it, 'x2c_kernels', 'TFLite')}")
     rng = np.random.default_rng(seed)
     bytes_ok, it_ops = 0, {op.index: op for op in g.ops}
     for i, pkg in pkgs.items():
         if hw["x2"]["cell_bits"] != 1:
             break
-        L = T.conv_layer(g, it_ops[i], it.get_tensor(it_ops[i].inputs[0])[0], compute=False)
+        L = T.conv_layer(g, it_ops[i], T.layer_x(it_ops[i], it.get_tensor(T.data_in(it_ops[i]))), compute=False)
         pos = np.sort(rng.choice(L["u"].shape[0], size=min(samples, L["u"].shape[0]), replace=False))
         bytes_ok += x2_fast.check_against_bytes(pkg, L["u"], pos)
     say(f"  fast engine model == the exact chip bytes: {bytes_ok}/{len(pkgs)} conv layers ({samples} positions each)")
-    fout, frows, _ = E.run(g, x, it, conv=conv)
+    fout, frows, _ = E.run(g, x, it, conv=conv, fallback=it)
     diff = int((fout[o] != it.get_tensor(o)).sum())
-    say(f"  fully our own (our float ops too): {diff}/{fout[o].size} output values differ")
+    say(f"  fully our own (our float ops too{', TFLite kernels only where we have none' if used else ''}): "
+        f"{diff}/{fout[o].size} output values differ")
     return {"chained_exact": chained, "ops": len(rows), "bytes_match_layers": bytes_ok, "layers": len(pkgs),
             "free_output_values_different": diff, "output_values": int(fout[o].size),
+            "host_ops_by_tflite_kernel": dict(Counter(used)), "compared_with": getattr(it, "x2c_kernels", None),
             "ok": chained and (hw["x2"]["cell_bits"] != 1 or bytes_ok == len(pkgs))}, it.get_tensor(o)
 
 
@@ -558,14 +564,26 @@ def main_tflite(argv=None):
     out = Path(a.out or f"deploy/{name}")
     out.mkdir(parents=True, exist_ok=True)
     g = tflite_model.load(path)
-    bad = unsupported(g)
     print(f"DEPLOY {path.name}: {len(g.ops)} ops")
-    if bad:
-        print(f"  NOT SUPPORTED: {bad} (the compiler handles {len(E.OPS) + len(T.CONV_OPS)} op types)")
+    flt = not_int8(g)
+    if flt:
+        print(f"  NOT INT8: the weights of {', '.join(flt)} are not INT8. The X2 needs a fully INT8 model: convert it with "
+              "TFLite's full-integer quantization (TFLiteConverter, optimizations=[DEFAULT], a representative_dataset, "
+              "supported_ops=[TFLITE_BUILTINS_INT8], int8 input and output), then deploy that file")
         return 1
+    it0 = T.interpreter(path)
+    x = np.load(a.input).astype(np.int8) if a.input else T.model_input(it0, seed=a.random)
+    changed = T.runtime_shapes(g, T.run_model(it0, x))           # dynamic shapes as TFLite computes them for this input
+    if changed:
+        print(f"  {changed} tensor shapes taken from TFLite's run (the file stores placeholders for them)")
     convs = [op for op in g.ops if op.type in T.CONV_OPS]
     split = {"x2": dict(Counter(op.type for op in convs)), "host": dict(Counter(op.type for op in g.ops if op not in convs))}
-    print(f"  X2: {len(convs)} conv ops | host: {len(g.ops) - len(convs)} ops ({len(split['host'])} types)")
+    tfk = unsupported(g)
+    split["host_by_tflite_kernel"] = tfk
+    print(f"  X2: {len(convs)} matrix ops ({', '.join(f'{k} {v}' for k, v in split['x2'].items())}) | host: "
+          f"{len(g.ops) - len(convs)} ops ({len(split['host'])} types)")
+    if tfk:
+        print(f"  host ops with no kernel here, run by TFLite's own kernel on the host: {tfk}")
     from x2c.compiler.ir import build_ir_from_tflite
     a1 = plan(build_ir_from_tflite(g, name), load_hardware(), a.llm, out / "a1_log.jsonl")
     sched = (a1.get("schedule") or {}).get("metrics") or {}
@@ -577,8 +595,6 @@ def main_tflite(argv=None):
     lat = sched.get("latency_us")
     print(f"  A1 schedule (4-bit plan, both X2 blocks): {lat / 1e6:.1f} s per input at {sched.get('clock_mhz')} MHz"
           if lat else "  A1 schedule: none")
-    it = T.interpreter(path)
-    x = np.load(a.input).astype(np.int8) if a.input else T.model_input(it, seed=a.random)
     res, y_tfl = verify(g, path, x, pkgs, hw, a.samples, a.random, say=lambda s: print(s, flush=True))
     meta = {str(i): {"attrs": p.attrs, "input_split_bits": p.input_split_bits,
                      "required_tdc_time_out": p.required_tdc_time_out, "tiles": p.tiles} for i, p in pkgs.items()}
@@ -628,7 +644,7 @@ def run_bundle(folder, x, check_bytes=1, seed=0, say=print):
 
     def on_op(op, outs):
         if op.index in pkgs and check_bytes and hw["x2"]["cell_bits"] == 1:
-            L = T.conv_layer(g, op, tensors[op.inputs[0]][0], compute=False)
+            L = T.conv_layer(g, op, T.layer_x(op, tensors[T.data_in(op)]), compute=False)
             pos = np.sort(rng.choice(L["u"].shape[0], size=min(check_bytes, L["u"].shape[0]), replace=False))
             sampled["layers"] += 1
             sampled["exact"] += x2_fast.check_against_bytes(pkgs[op.index], L["u"], pos)
@@ -639,20 +655,27 @@ def run_bundle(folder, x, check_bytes=1, seed=0, say=print):
             tensors[o] = np.asarray(y)
         on_op(op, outs)
     tensors[g.inputs[0]] = np.asarray(x)
-    out, _, _ = E.run(g, x, None, on_op=track, conv=conv)
+    fb, used = None, []
+    if E.by_tflite(g):                     # host ops with no kernel here: the host runs TFLite's kernel for them
+        try:
+            fb = T.run_model(T.interpreter(path), x)
+        except RuntimeError as e:
+            raise RuntimeError(f"this model has host ops only TFLite runs ({E.by_tflite(g)}): {e}") from e
+    out, _, _ = E.run(g, x, None, on_op=track, conv=conv, fallback=fb, used=used)
     y = out[g.outputs[0]]
-    res = {"seconds": round(time.time() - t0, 1), "bytes_checked_layers": sampled, "output": y}
-    say(f"  ran {len(g.ops)} ops: {len(pkgs)} convs on the X2 model, {len(g.ops) - len(pkgs)} on the host "
+    res = {"seconds": round(time.time() - t0, 1), "bytes_checked_layers": sampled, "output": y,
+           "host_ops_by_tflite_kernel": dict(Counter(used))}
+    say(f"  ran {len(g.ops)} ops: {len(pkgs)} matrix ops on the X2 model, {len(g.ops) - len(pkgs)} on the host "
         f"({res['seconds']} s); chip bytes made for {check_bytes} position(s) per conv: "
         f"{sampled['exact']}/{sampled['layers']} layers equal the X2 model")
     try:
         it = T.run_model(T.interpreter(path), x)
     except RuntimeError:
         res["tflite"] = None
-        say("  TFLite not installed: no comparison (uv run --with ai-edge-litert ...)")
+        say("  TFLite not installed: no comparison (uv run --with ai-edge-litert==2.4.1 ...)")
         return res
     ref = it.get_tensor(g.outputs[0])
-    _, arows, _ = E.run(g, x, it, anchor=E.FLOAT_OPS, conv=conv)
+    _, arows, _ = E.run(g, x, it, anchor=E.FLOAT_OPS, conv=conv, fallback=it)
     res["tflite"] = {"output_values_different": int((y != ref).sum()), "output_values": int(y.size),
                      "anchored_chain_exact": not any(r["mismatches"] for r in arows)}
     say(f"  vs TFLite: {res['tflite']['output_values_different']}/{y.size} output values differ; chained with float ops "
@@ -1168,6 +1191,35 @@ def image_input(path, test_x):
     raise SystemExit(f"no picture adapter for the input shape {test_x.shape}")
 
 
+def picture_input(img, shape):
+    """A picture -> an NHWC INT8 input: resized to the model's size, gray if it has 1 channel, pixel - 128 (0..255
+    onto -128..127: the usual INT8 input whose calibration covered the pixel range)."""
+    from PIL import Image
+    _, H, W, C = shape
+    im = Image.fromarray(img).resize((W, H), Image.BILINEAR)
+    a = np.asarray(im.convert("L"))[..., None] if C == 1 else np.asarray(im.convert("RGB"))
+    return (a.astype(np.int64) - 128).astype(np.int8)[None]
+
+
+def model_outputs(y, q, out):
+    """Any model's output as files people can open: a class vector -> top5.json (with the dequantized scores),
+    an image-shaped output (N, H, W, 1 or 3) -> output.png; always output.npy (written by the caller)."""
+    from x2c import media
+    s, z = (q.get("scale") or [None])[0], (q.get("zero_point") or [0])[0]
+    v = np.asarray(y)
+    if v.ndim == 2 and v.shape[0] == 1 or v.ndim == 1:
+        v = v.reshape(-1)
+        deq = (v.astype(np.float64) - z) * s if s else v.astype(np.float64)
+        top = [{"class": int(i), "value": int(v[i]), "score": round(float(deq[i]), 6)} for i in np.argsort(-deq, kind="stable")[:5]]
+        return [media.save_json(top, out / "top5.json")]
+    if v.ndim == 4 and v.shape[0] == 1 and v.shape[3] in (1, 3) and min(v.shape[1:3]) >= 8:
+        from PIL import Image
+        a = ((v[0].astype(np.int64) - v.min()) * 255 // max(int(v.max()) - int(v.min()), 1)).astype(np.uint8)
+        Image.fromarray(a[..., 0] if a.shape[2] == 1 else a).save(out / "output.png")
+        return [out / "output.png"]
+    return []
+
+
 def write_outputs(y, out):
     """The output as a file people can open: a 2-D map -> PNG, a vector -> the top-5 classes as JSON."""
     from x2c import media
@@ -1202,10 +1254,17 @@ def run_tflite_bundle(folder, a):
     elif a.image:
         from x2c import media
         img = media.load_image(a.image)
-        if test_x.ndim != 4 or test_x.shape[3] != 3 or test_x.shape[1] != test_x.shape[2]:
-            raise SystemExit(f"no picture adapter for the input shape {test_x.shape} (a square RGB NHWC input is)")
-        boxed, letter = media.letterbox(img, test_x.shape[1])
-        x, source = media.yolo_input(boxed), f"{a.image} ({img.shape[1]} x {img.shape[0]}, letterboxed to {test_x.shape[1]})"
+        if test_x.ndim != 4 or test_x.shape[3] not in (1, 3):
+            raise SystemExit(f"no picture adapter for the input shape {test_x.shape} (an NHWC image with 1 or 3 channels is)")
+        letter = None
+        out_shape = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["output"]["shape"]
+        detector = len(out_shape) == 3 and out_shape[2] == 6                 # (1, N, 6) boxes: YOLO's letterbox input
+        if detector and test_x.shape[3] == 3 and test_x.shape[1] == test_x.shape[2]:
+            boxed, letter = media.letterbox(img, test_x.shape[1])
+            x, source = media.yolo_input(boxed), f"{a.image} ({img.shape[1]} x {img.shape[0]}, letterboxed to {test_x.shape[1]})"
+        else:
+            x = picture_input(img, test_x.shape)
+            source = f"{a.image} ({img.shape[1]} x {img.shape[0]}, resized to {test_x.shape[2]} x {test_x.shape[1]})"
     else:
         x, source = test_x, "the bundle's test input"
     print(f"RUN {folder.as_posix()} on {source} (fast engine model over the bundle's X2 cells)")
@@ -1225,6 +1284,9 @@ def run_tflite_bundle(folder, a):
         print(f"  {len(dets)} detections (score >= 0.25): "
               + ", ".join(f"{d['name']} {d['score']}" for d in dets[:8]) + (" ..." if len(dets) > 8 else ""))
         print(f"  wrote {(out / 'result.png').as_posix()} and detections.json")
+    elif not (a.image and y.ndim == 3 and y.shape[2] == 6):
+        for f in model_outputs(y, man["output"], out):
+            print(f"  wrote {f.as_posix()}")
     if a.wav:
         print(f"  wrote {wav_output(y, out, a.sample_rate, man['output']).as_posix()} ({a.sample_rate} Hz)")
     t = r.get("tflite")

@@ -238,6 +238,52 @@ _SHORT = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "LOGISTIC": "sigmoid
           "SUB": "sub", "PAD": "pad"}
 
 
+def _matrix_node(g, op, nm, out_t, shape, origin, pad_into, node_of):
+    """The IR node of a CONV_2D / DEPTHWISE_CONV_2D / FULLY_CONNECTED, or ValueError when the IR cannot describe it."""
+    o = op.options
+    w = g.tensors[op.inputs[1]]
+    origin = dict(origin, weight_tensor=op.inputs[1], bias_tensor=(op.inputs[2] if len(op.inputs) > 2 else -1),
+                  weight_scale_count=len(w.scale), weight_zero_points=sorted(set(w.zero_point)))
+    if op.type == "FULLY_CONNECTED":
+        K, C = w.shape
+        in_shape = g.tensors[op.inputs[0]].shape
+        if len(in_shape) != 2 or len(out_t.shape) != 2 or in_shape[1] != C:
+            raise ValueError(f"{nm}: FULLY_CONNECTED on a {in_shape} input is not a plain (N, C) layer")
+        attrs = {"K": K, "C": C, "R": 1, "S": 1, "stride": 1, "padding": 0, "groups": 1, "weight_dtype": w.dtype,
+                 "fused_activation": o.get("activation")}
+        return IRNode(nm, "linear", [node_of[op.inputs[0]]], TensorType(tuple(out_t.shape), out_t.dtype), attrs, origin)
+    src, pad = op.inputs[0], 0
+    if op.index in pad_into:
+        p_op, pad = pad_into[op.index]
+        src = p_op.inputs[0]
+    if o.get("dilation", (1, 1)) != (1, 1):
+        raise ValueError(f"{nm}: dilation {o['dilation']} is not supported by the IR")
+    if o["stride"][0] != o["stride"][1]:
+        raise ValueError(f"{nm}: non-square stride {o['stride']}")
+    in_shape = _nchw(g.tensors[src].shape)
+    if op.type == "CONV_2D":
+        K, R, S, Cw = w.shape
+        C = in_shape[1]
+        groups = C // Cw
+        kind = "pointwise_conv2d" if (R, S) == (1, 1) and groups == 1 else "conv2d"
+    else:
+        _, R, S, K = w.shape
+        C = in_shape[1]
+        groups = C
+        kind = "depthwise_conv2d" if K == C else "conv2d"          # a depth multiplier: a grouped conv
+    if o["padding"] == "SAME":
+        st = o["stride"][0]
+        want = tuple(shape[2:])
+        cand = [p for p in ((R - 1) // 2, R // 2, (R - 1 + st - 1) // 2) if
+                _conv_out(in_shape[2], in_shape[3], {"padding": p, "R": R, "S": S, "stride": st}) == want]
+        if not cand:
+            raise ValueError(f"{nm}: SAME padding with R={R}, S={S}, stride {o['stride']} has no symmetric equivalent")
+        pad = cand[0]
+    attrs = {"K": K, "C": C, "R": R, "S": S, "stride": o["stride"][0], "padding": pad, "groups": groups,
+             "weight_dtype": w.dtype, "fused_activation": o.get("activation")}
+    return IRNode(nm, kind, [node_of[src]], TensorType(shape, out_t.dtype), attrs, origin)
+
+
 def _nchw(shape):
     return (shape[0], shape[3], shape[1], shape[2]) if len(shape) == 4 else tuple(shape)
 
@@ -297,36 +343,14 @@ def build_ir_from_tflite(g, name, meta=None):
         shape = _nchw(out_t.shape)
         nm = f"{_SHORT.get(op.type, op.type.lower())}{op.index}"
         origin = {"tflite_op": op.type, "tflite_index": op.index, "tflite_output": out_t.name}
-        if op.type in ("CONV_2D", "DEPTHWISE_CONV_2D"):
-            src, pad = op.inputs[0], 0
-            if op.index in pad_into:
-                p_op, pad = pad_into[op.index]
-                src = p_op.inputs[0]
-            o = op.options
-            if o.get("dilation", (1, 1)) != (1, 1):
-                raise ValueError(f"{nm}: dilation {o['dilation']} is not supported by the IR")
-            if o["stride"][0] != o["stride"][1]:
-                raise ValueError(f"{nm}: non-square stride {o['stride']}")
-            w = g.tensors[op.inputs[1]]
-            in_shape = _nchw(g.tensors[src].shape)
-            if op.type == "CONV_2D":
-                K, R, S, C = w.shape
-                groups, kind = 1, ("pointwise_conv2d" if (R, S) == (1, 1) else "conv2d")
-            else:
-                _, R, S, K = w.shape
-                C = in_shape[1]
-                if o.get("depth_multiplier", 1) != 1 or K != C:
-                    raise ValueError(f"{nm}: depthwise with depth multiplier {o.get('depth_multiplier')} (K={K}, C={C})")
-                groups, kind = C, "depthwise_conv2d"
-            if o["padding"] == "SAME":
-                if R != S or R % 2 == 0 or o["stride"][0] != 1:
-                    raise ValueError(f"{nm}: SAME padding with R={R}, S={S}, stride {o['stride']} is asymmetric")
-                pad = (R - 1) // 2
-            attrs = {"K": K, "C": C, "R": R, "S": S, "stride": o["stride"][0], "padding": pad, "groups": groups,
-                     "weight_dtype": w.dtype, "fused_activation": o.get("activation")}
-            origin.update(weight_tensor=op.inputs[1], bias_tensor=(op.inputs[2] if len(op.inputs) > 2 else -1),
-                          weight_scale_count=len(w.scale), weight_zero_points=sorted(set(w.zero_point)))
-            nodes.append(IRNode(nm, kind, [node_of[src]], TensorType(shape, out_t.dtype), attrs, origin))
+        conv = None
+        if op.type in ("CONV_2D", "DEPTHWISE_CONV_2D", "FULLY_CONNECTED"):
+            try:
+                conv = _matrix_node(g, op, nm, out_t, shape, origin, pad_into, node_of)
+            except ValueError as e:             # a conv the IR cannot describe: planned as an 'other' node (still on the X2 at deploy)
+                origin["ir_note"] = str(e)
+        if conv is not None:
+            nodes.append(conv)
         elif op.index in silu_of:
             x, lg = silu_of[op.index]
             nm = f"silu{op.index}"

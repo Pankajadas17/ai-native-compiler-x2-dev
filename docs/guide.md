@@ -58,7 +58,7 @@ an independent reference. The engine bitstream is the same for every model; only
 
 ```console
 uv run x2c pipeline --model mnist                       # or deepgate, mobilenetv2 (built-in)
-uv run --with ai-edge-litert --with pillow x2c pipeline --model path/to/model.tflite --image photo.jpg
+uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model path/to/model.tflite --image photo.jpg
 ```
 
 The report is `reports/pipeline/<model>/REPORT.md`. The same steps one at a time:
@@ -66,11 +66,14 @@ The report is `reports/pipeline/<model>/REPORT.md`. The same steps one at a time
 **Any fully INT8 `.tflite` file** (weights and activations INT8, such as YOLO26n `full_integer_quant`):
 
 ```console
-uv run --with ai-edge-litert x2c deploy --tflite path/to/model.tflite --name mynet
+uv run --with ai-edge-litert==2.4.1 x2c deploy --tflite path/to/model.tflite --name mynet
 ```
 
-Every op is checked first: convolutions go to the X2, 23 other op types run on the host, written as TFLite's
-reference kernels. An op the compiler does not handle is listed and the deploy stops. The file is read in place: the
+Every op is checked first: the matrix ops (convolutions, depthwise, fully connected, transpose convolutions) go to
+the X2, about 50 other op types run on the host, written as TFLite's reference kernels (list:
+[README, which models work](../README.md#which-models-work)). An op with no kernel here runs TFLite's own kernel on
+the host and is named in the report; a model that is not fully INT8 stops with how to quantize it. Shapes the file
+leaves dynamic are taken from TFLite's own run. The file is read in place: the
 bundle keeps its path and SHA-256, never a copy. Verified against TFLite's interpreter, every tensor (YOLO26n: about
 3 minutes on a laptop).
 
@@ -91,8 +94,8 @@ uv run x2c run deploy/mnist --random 5                 # a new random input
 uv run x2c run deploy/mnist --input x.npy              # your input (.npy, the test input's shape)
 uv run --with pillow x2c run deploy/mnist --image digit.png
 uv run x2c run deploy/mnist --random 5 --engine rtl    # chip tools: the engine RTL instead of its Python model
-uv run --with ai-edge-litert --with pillow x2c run deploy/mynet --image photo.jpg   # a .tflite bundle
-uv run --with ai-edge-litert x2c run deploy/myaudio --input clip.npy --wav --sample-rate 16000   # audio out
+uv run --with ai-edge-litert==2.4.1 --with pillow x2c run deploy/mynet --image photo.jpg   # a .tflite bundle
+uv run --with ai-edge-litert==2.4.1 x2c run deploy/myaudio --input clip.npy --wav --sample-rate 16000   # audio out
 ```
 
 For each X2 layer the host makes the bytes for *this* input at run time, sends them to the engine, reads the results
@@ -103,7 +106,9 @@ input against a second, independent route (the 4-bit replay of the bundle), a `.
 |---|---|---|
 | a detector `.tflite` (output (1, N, 6), e.g. YOLO26n) | letterboxed to the model's size (grey padding) | `result.png` (boxes and COCO names on your picture), `detections.json` |
 | MNIST edge filter | 28 x 28, binary | `edge_map.png` |
-| a classifier | resized, scaled into the input's range | `top5.json` |
+| a classifier `.tflite` (output (1, K)) | resized to the input (gray or RGB), pixel - 128 | `top5.json` (class, value, dequantized score) |
+| an image-to-image `.tflite` (output (1, H, W, 1 or 3)) | resized, pixel - 128 | `output.png` |
+| a classic bundle's classifier | resized, scaled into the input's range | `top5.json` |
 
 With `--wav` (any bundle) the output is also written as `run/output.wav`: 16-bit PCM, mono for an output shaped
 (N,) or (1, N), up to 8 channels for (N, C). An INT8 output is converted with its own scale and zero point, as TFLite
@@ -145,7 +150,7 @@ uv run x2c formal                                         # chip tools: proofs f
 uv run --with pillow --with yowasp-yosys pytest -q        # the test suite, about 6 minutes
 uv run --with yowasp-yosys x2c eval mutation              # planted bugs vs the RTL checkers' tests
 uv run --with pillow x2c eval code-mutants --module x2_fast   # planted bugs vs the Python tests (all modules: ~1 h)
-uv run --with ai-edge-litert x2c eval yolo-int8           # every YOLO26n conv on the X2 path vs TFLite
+uv run --with ai-edge-litert==2.4.1 x2c eval yolo-int8           # every YOLO26n conv on the X2 path vs TFLite
 ```
 
 **On GitHub, no install:** Actions → **demo** → Run workflow runs the pipeline with the real team models, YOLO26n on
@@ -250,7 +255,7 @@ each stopping the rest if it fails, and one report in `reports/pipeline/<model>/
 
 ```console
 uv run x2c pipeline --model mnist
-uv run --with ai-edge-litert --with pillow x2c pipeline --model BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite --image photo.jpg
+uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model BMsemi_Model/projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite --image photo.jpg
 ```
 
 YOLO26n in one command (a laptop, about 3 minutes): deploy chained EXACT with every conv on the X2 model, the chip
@@ -412,8 +417,12 @@ all exact on the Python engine; MNIST (7 s) and MobileNetV2 (27 s) exact on the 
 #### Any INT8 `.tflite` model: `x2c deploy --tflite FILE` (`commands/deploy.py`)
 
 For a fully INT8 `.tflite` file (weights AND activations INT8, like BMsemi's `yolo26n_full_integer_quant.tflite`):
-1. every op is checked: CONV_2D / DEPTHWISE_CONV_2D go to the X2; the other ops run on the host, written as TFLite's
-   reference kernels (`verification/tflite.py`, 23 op types); any other op is listed and the deploy stops;
+1. every op is checked: CONV_2D / DEPTHWISE_CONV_2D / FULLY_CONNECTED / TRANSPOSE_CONV go to the X2; the other ops
+   run on the host, written as TFLite's reference kernels (`verification/tflite.py`); an op with no kernel there runs
+   TFLite's own kernel on the host and is named; a non-INT8 model stops. TFLite's reference FULLY_CONNECTED rounds the
+   requantization once, its convolutions twice (ai-edge-litert 2.4.1, pinned): the host code does the same. If the
+   reference kernels cannot run a model (seen on random-weight Keras MobileNets), the check uses TFLite's optimized
+   integer kernels and the report says so;
 2. A1 plans and schedules the graph; every conv is packed into X2 tiles (1-bit cells: what the chip's commands
    program) and saved in `cells.npz`;
 3. verified on a test input against TFLite's interpreter: every conv WHOLE on the **fast engine model**

@@ -427,8 +427,8 @@ def test_a_wrong_cell_is_seen():
 
 def test_unsupported_ops_are_listed():
     import x2c.commands.deploy as DT
-    g = NS(ops=[NS(type="CONV_2D"), NS(type="HARD_SWISH"), NS(type="ADD"), NS(type="HARD_SWISH")])
-    assert DT.unsupported(g) == {"HARD_SWISH": 2}
+    g = NS(ops=[NS(type=k, outputs=[0]) for k in ("CONV_2D", "SVDF", "ADD", "SVDF", "ELU")], tensors=[NS(dtype="float32")])
+    assert DT.unsupported(g) == {"SVDF": 2, "ELU": 1}           # no kernel here; ELU's kernel is for INT8 only
 
 
 
