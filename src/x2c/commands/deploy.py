@@ -278,8 +278,57 @@ def run_a3(net, gold, t, rows, matmul, llm_name="mock", model=None):
                 "observed_failure_categories": [], "report": "-"}
 
 
+# the team's models by name (read live from BMsemi_Model at the commit in specifications/external_repos.json)
+TEAM_TFLITE = {"yolo26n": "projects/3_example_models/Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite"}
+TEAM_MODELS = (*WORKLOADS, *TEAM_TFLITE, "tcam")
+UNSAFE = (".pt", ".pth", ".pkl", ".pickle", ".bin")
+
+
+def resolve_model(model, rest):
+    """x2c deploy MODEL: a team model name, a fully INT8 .tflite, or an ONNX / Keras / TensorFlow model (converted to
+    INT8 first). Returns (route, argv for that route)."""
+    m = str(model)
+    if m in WORKLOADS:
+        return "workload", ["--workload", m, *rest]
+    if m in TEAM_TFLITE:
+        return "tflite", ["--tflite", str(paths.BMSEMI / TEAM_TFLITE[m]), *([] if "--name" in rest else ["--name", m]), *rest]
+    if m == "tcam":
+        return "tcam", list(rest)
+    p = Path(m)
+    if p.suffix.lower() in UNSAFE:
+        raise SystemExit(f"{p.name}: a pickled PyTorch file can run any code when it is loaded, so x2c does not open it. "
+                         "Export the model to ONNX (torch.onnx.export(model, example_input, 'model.onnx')) and give that file")
+    if p.suffix.lower() == ".tflite":
+        return "tflite", ["--tflite", m, *rest]
+    from x2c.commands.convert import convertible
+    if convertible(p):
+        return "convert", [m, *rest]
+    raise SystemExit(f"{m}: not a model x2c knows. Give a team model ({', '.join(TEAM_MODELS)}), a fully INT8 .tflite, "
+                     "or an .onnx / .keras / .h5 file or a SavedModel folder (converted to INT8 first)")
+
+
 def main_deploy(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv and not argv[0].startswith("-"):                               # x2c deploy MODEL [options]
+        route, args = resolve_model(argv[0], argv[1:])
+        if route == "workload":
+            return main_deploy(args)
+        if route == "tcam":
+            from x2c.commands.tcam import main_tcam
+            return main_tcam(args)
+        if route == "convert":
+            from x2c.commands.convert import convert
+            cp = argparse.ArgumentParser(add_help=False)
+            cp.add_argument("--calib")
+            cp.add_argument("--pixels", default="0,1")
+            cp.add_argument("--samples", type=int, default=64)
+            cp.add_argument("--name")
+            c, rest = cp.parse_known_args(args[1:])
+            out, rep = convert(args[0], None, c.calib, c.pixels, c.samples, c.name)
+            if not rep["ok"]:
+                return 1
+            args = ["--tflite", str(out), "--name", c.name or out.parent.name, *rest]
+        return main_tflite(args)
     if any(x == "--tflite" or x.startswith("--tflite=") for x in argv):      # any INT8 .tflite: its own deploy path
         return main_tflite(argv)
     ap = argparse.ArgumentParser(description=_DOC_deploy, formatter_class=argparse.RawDescriptionHelpFormatter)

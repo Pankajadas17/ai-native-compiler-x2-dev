@@ -24,7 +24,7 @@ from x2c.bmsemi.x2_adapter import x2_vecmat
 from x2c.verification.matmul_check import compare
 from x2c.verification.workloads import conv_golden, conv_on_x2_tiled
 
-ROOT = paths.ROOT / "BMsemi_Model"
+ROOT = paths.BMSEMI
 PE = {"pe_rows": 32, "pe_cols": 32}
 
 

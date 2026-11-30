@@ -27,6 +27,8 @@ desktop.ini
 /deploy/
 /.x2c_fix/
 /reports/*
+/demo_logs/
+/results/
 *_to_delete/
 inventory.json
 inventory_report.txt

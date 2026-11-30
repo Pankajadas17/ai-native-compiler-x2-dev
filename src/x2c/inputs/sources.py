@@ -95,7 +95,7 @@ class RepoAccessError(Exception):
 
 class ReadOnlyRepo:
     def __init__(self, root=None):
-        root = Path(root) if root else paths.ROOT / "BMsemi_Model"
+        root = Path(root) if root else paths.BMSEMI
         self.root = root.resolve()
         if not (self.root / "catalog.json").exists():
             raise FileNotFoundError(f"BMsemi_Model not found at {self.root} (expected catalog.json inside). "

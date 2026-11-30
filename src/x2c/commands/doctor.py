@@ -21,7 +21,7 @@ def main_env(argv=None):
     print("Python:", sys.version.split()[0])
     if (root / "bm_models").exists():
         print("PROBLEM: a local 'bm_models' folder exists next to this file. Rename/delete it."); sys.exit(1)
-    if not (root / "BMsemi_Model" / "bm_models" / "core" / "pe.py").exists():
+    if not (paths.BMSEMI / "bm_models" / "core" / "pe.py").exists():
         print("PROBLEM: BMsemi_Model folder not found inside the project folder. Clone it (see README)."); sys.exit(1)
     import numpy as np
     from x2c.bmsemi.x2_adapter import x2_matmul_report
@@ -70,3 +70,58 @@ def main_llm(argv=None):
     except LLMUnavailable as e:
         sys.exit(f"FAILED after {time.time() - t:.0f}s: {e}")
     print(f"answered by {llm.model_used} in {time.time() - t:.1f}s -> {act.kind}: {act.text[:60]!r}")
+
+
+# ====================================================================================================
+# x2c bmsemi: which commit of the team's repository is used, and moving the pin
+# ====================================================================================================
+_DOC_bmsemi = """x2c bmsemi status | pin latest | pin COMMIT
+
+  status       the pinned commit (specifications/external_repos.json), the clone's commit, the team's newest commit
+  pin latest   pin the team's newest commit (do this after a GitHub run with bmsemi = latest passed)
+  pin COMMIT   pin that commit (full 40-character id)
+Pinned results can be repeated exactly; GitHub's Run workflow form can also use the newest commit (bmsemi = latest)
+without changing the pin. Every report records the BMsemi_Model commit it used."""
+
+
+def _git(*args):
+    import subprocess
+    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def bmsemi_commits():
+    """{pinned, clone, latest, remote}: latest needs the network (None without it)."""
+    import json
+    from x2c import paths
+    spec = json.loads(paths.EXTERNAL_REPOS.read_text())["BMsemi_Model"]
+    clone = _git("-C", str(paths.BMSEMI), "rev-parse", "HEAD") if paths.BMSEMI.is_dir() else None
+    remote = _git("ls-remote", spec["remote"], "HEAD")
+    return {"pinned": spec["commit"], "clone": clone, "latest": remote.split()[0] if remote else None, "remote": spec["remote"]}
+
+
+def main_bmsemi(argv=None):
+    import json
+    import re
+    from x2c import paths
+    ap = argparse.ArgumentParser(prog="x2c bmsemi", description=_DOC_bmsemi, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", choices=["status", "pin"])
+    ap.add_argument("commit", nargs="?", help="pin: 'latest' or a 40-character commit id")
+    a = ap.parse_args(argv)
+    c = bmsemi_commits()
+    if a.action == "status":
+        print(f"pinned : {c['pinned']}  (specifications/external_repos.json)")
+        print(f"clone  : {c['clone'] or 'no BMsemi_Model folder here'}" + ("" if c["clone"] in (None, c["pinned"]) else "   <- differs from the pin"))
+        print(f"latest : {c['latest'] or 'unknown (no network)'}" + ("   <- newer than the pin" if c["latest"] and c["latest"] != c["pinned"] else ""))
+        return 0
+    want = c["latest"] if a.commit == "latest" else a.commit
+    if not want or not re.fullmatch(r"[0-9a-f]{40}", want):
+        raise SystemExit("pin: give 'latest' (needs the network) or a full 40-character commit id")
+    data = json.loads(paths.EXTERNAL_REPOS.read_text())
+    old = data["BMsemi_Model"]["commit"]
+    data["BMsemi_Model"]["commit"] = want
+    paths.EXTERNAL_REPOS.write_text(json.dumps(data, indent=1) + "\n")
+    print(f"BMsemi_Model pin: {old} -> {want}" + ("  (unchanged)" if old == want else ""))
+    print("next: commit and push specifications/external_repos.json; GitHub runs then use this commit. Your own clone: "
+          f"git -C BMsemi_Model fetch origin {want} && git -C BMsemi_Model checkout {want}")
+    return 0

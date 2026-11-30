@@ -581,10 +581,15 @@ One workflow, `.github/workflows/team.yml`, run by hand: **Actions → team → 
 |---|---|
 | `tests` | the whole test suite |
 | `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18): the 11 stages with the real team models |
-| `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`) and the fix agent's free demo; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
-| `agents` | `x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `model` |
+| `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`), TCAM on the two X2 blocks, a MobileNetV2 test model end to end and the fix agent's free demo; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
+| `agents` | `x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `llm_model` |
+| `model` | `x2c pipeline --model M` for the **model** chosen: `all` (yolo26n, mobilenetv2, deepgate, mnist, tcam), one of them, or `file` with **model_file** (a `.tflite`, `.onnx` or `.keras` path in the repository; ONNX/Keras are converted first); **input**: a picture or `.npy` (empty: the team's `bus.jpg` or sample digit, else random data) |
 
-BMsemi_Model is fetched read-only at the commit pinned in `specifications/external_repos.json`. Only one run at a time.
+BMsemi_Model is fetched read-only at the commit pinned in `specifications/external_repos.json`, or, with **bmsemi** =
+`latest`, at the team's newest commit (their models are still being tuned). The summary names the commit used; present
+results from `pinned` runs. To make a good `latest` commit the pinned one: `x2c bmsemi pin latest`, commit, push
+(`x2c bmsemi status` compares the two). A nightly `latest` run is ready in `team.yml` as a commented `schedule:`. Only
+one run at a time.
 The secret `OPENROUTER_API_KEY` (Settings → Secrets and variables → Actions) is needed only for `agents` with
 `openrouter`; use a key with a small spending limit.
 

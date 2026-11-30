@@ -280,7 +280,37 @@ def st_tests(ctx):
 
 # ---------------------------------------------------------------- one model: x2c pipeline --model FILE.tflite | WORKLOAD
 def _model_name(model):
-    return Path(model).stem if str(model).endswith(".tflite") else str(model)
+    from x2c.commands.convert import convertible
+    m = str(model)
+    return Path(m).stem if m.endswith(".tflite") or convertible(Path(m)) else m
+
+
+def _is_file_model(m):
+    from x2c.commands.convert import convertible
+    return str(m).endswith(".tflite") or convertible(Path(str(m)))
+
+
+def st_model_convert(ctx):
+    """An ONNX / Keras / TensorFlow model -> deploy/<name>/model_int8.tflite (x2c convert; reused when unchanged)."""
+    m, name = ctx["model"], ctx["name"]
+    args = [PY, "-m", "x2c", "convert", str(m), "--name", name] + (["--calib", ctx["calib"]] if ctx.get("calib") else [])
+    rc, sec = _run("convert", args, ctx["log"])
+    rep = _json(f"deploy/{name}/convert_report.json") or {}
+    c = rep.get("check_vs_original") or {}
+    ctx["model"] = f"deploy/{name}/model_int8.tflite"
+    facts = {"ok": rep.get("ok"), "calibration": rep.get("calibration"), "check_vs_original": c, "seconds": sec}
+    summary = (f"INT8 .tflite, {len(rep.get('ops') or {})} op types; vs the original: largest error "
+               f"{c.get('max_error_percent_of_range')} % of the output range"
+               + (f", top class agrees {c['top1_agreement']}" if c.get("top1_agreement") else "")
+               + ("; random calibration (give real inputs for a good INT8 model)" if rep.get("random_calibration") else ""))
+    return rc == 0 and rep.get("ok") is True, facts, summary if rep else f"convert did not run: {_tail(ctx['log'])}"
+
+
+def st_model_tcam(ctx):
+    rc, sec = _run("tcam", [PY, "-m", "x2c", "tcam", *(["--image", ctx["image"]] if ctx.get("image") else [])], ctx["log"])
+    r = _json("deploy/tcam/report.json") or {}
+    return rc == 0 and r.get("ok") is True, {"checks": r.get("checks"), "seconds": sec}, \
+        f"{r.get('searches')} searches, {r.get('hits')} hits; checks: {r.get('checks')}"
 
 
 def st_model_env(ctx):
@@ -290,7 +320,7 @@ def st_model_env(ctx):
     if str(m).endswith(".tflite"):
         need.update({"tflite": "the 'models' extra (uv sync --extra models)",
                      "ai_edge_litert": "uv run --with ai-edge-litert==2.4.1 x2c pipeline --model ..."})
-    if ctx.get("image"):
+    if ctx.get("image") or str(m) == "tcam":           # TCAM fingerprints a picture (the team's bus.jpg by default)
         need["PIL"] = "uv run --with pillow ..."
     missing = {}
     for mod, how in need.items():
@@ -298,11 +328,16 @@ def st_model_env(ctx):
             __import__(mod)
         except ImportError:
             missing[mod] = how
-    facts = {"model": str(m), "model_found": (ROOT / m).is_file() if str(m).endswith(".tflite") else m in WORKLOADS,
+    from x2c.commands.convert import convertible
+    if convertible(Path(str(m))):
+        need["tensorflow"] = "uv run --with tensorflow-cpu==2.21.0 ... (see x2c convert --help)"
+    found = (ROOT / m).exists() if _is_file_model(m) else m in (*WORKLOADS, "tcam")
+    facts = {"model": str(m), "model_found": found,
              "image": ctx.get("image"), "missing": missing, "python": platform.python_version()}
     ctx["log"].write_text(json.dumps(facts, indent=1) + "\n", encoding="utf-8")
     if not facts["model_found"]:
-        return False, facts, f"model not found: {m} (a .tflite path, or one of {', '.join(WORKLOADS)})"
+        return False, facts, (f"model not found: {m} (a .tflite / .onnx / .keras path, or one of "
+                              f"{', '.join((*WORKLOADS, 'yolo26n', 'tcam'))})")
     if missing:
         return False, facts, "missing: " + "; ".join(f"{k} ({v})" for k, v in missing.items())
     ctx["repo"] = None
@@ -342,7 +377,8 @@ def st_model_deploy(ctx):
 
 def st_model_run(ctx):
     name = ctx["name"]
-    args = ["--image", ctx["image"]] if ctx.get("image") else ["--random", "1"]
+    img = ctx.get("image")
+    args = (["--input", img] if str(img).endswith(".npy") else ["--image", img]) if img else ["--random", "1"]
     for old in ("result.png", "detections.json", "edge_map.png", "top5.json", "output.png"):   # nothing from an older run
         (ROOT / "deploy" / name / "run" / old).unlink(missing_ok=True)
     rc, sec = _run("run", [PY, "-m", "x2c", "run", f"deploy/{name}", *args], ctx["log"])
@@ -363,8 +399,14 @@ def st_model_run(ctx):
 
 
 def model_stages(model):
-    return [("model-env", "Model file and packages", "python", st_model_env),
-            ("model-deploy", "Deploy the model (verified)", "A1 + compiler + X2 path", st_model_deploy),
+    from x2c.commands.convert import convertible
+    env = ("model-env", "Model file and packages", "python", st_model_env)
+    if str(model) == "tcam":
+        return [env, ("model-deploy", "TCAM search on the two X2 blocks (checked against the team's search)", "x2c tcam",
+                      st_model_tcam)]
+    conv = [("model-convert", "Convert to a fully INT8 .tflite (checked against the original)", "x2c convert",
+             st_model_convert)] if convertible(Path(str(model))) else []
+    return [env, *conv, ("model-deploy", "Deploy the model (verified)", "A1 + compiler + X2 path", st_model_deploy),
             ("model-run", "Run it on a new input", "x2c run (host runner + self-repair)", st_model_run)]
 
 
@@ -465,6 +507,7 @@ def main(argv=None):
     ap.add_argument("--skip", help="comma list of stage keys")
     ap.add_argument("--model", help="ONE model end to end: a fully INT8 .tflite file, or mnist / deepgate / mobilenetv2")
     ap.add_argument("--image", help="with --model: run it on this picture (needs  uv run --with pillow)")
+    ap.add_argument("--calib", help="with --model .onnx/.keras: calibration inputs for the INT8 conversion (pictures folder or .npy)")
     a = ap.parse_args(argv)
     if a.model:
         return model_main(a)
@@ -525,13 +568,17 @@ def model_main(a):
     saved = (OUT, STAGES, dict(STAGE_FILES))
     OUT, STAGES = saved[0] / name, model_stages(a.model)
     STAGE_FILES.update({"model-env": [f"reports/pipeline/{name}/01_model-env.log"],
+                        "model-convert": [f"deploy/{name}/model_int8.tflite", f"deploy/{name}/convert_report.json"],
                         "model-deploy": [f"deploy/{name}/{f}" for f in ("report.json", "manifest.json", "cells.npz",
-                                                                        "host_program.json", "chip_program/manifest.json")],
+                                                                        "host_program.json", "chip_program/manifest.json",
+                                                                        "results.json", "results.txt")],
                         "model-run": [f"deploy/{name}/run/{f}" for f in ("run_report.json", "output.npy", "result.png",
                                                                          "detections.json", "edge_map.png")]})
     try:
         OUT.mkdir(parents=True, exist_ok=True)
-        ctx = {"model": a.model, "name": name, "image": a.image}
+        from x2c.commands.deploy import TEAM_TFLITE
+        model = str(paths.BMSEMI / TEAM_TFLITE[a.model]) if a.model in TEAM_TFLITE else a.model   # a team .tflite by name
+        ctx = {"model": model, "name": name, "image": a.image, "calib": getattr(a, "calib", None)}
         rows, t0 = [], time.time()
         print(f"PIPELINE --model {a.model}  {time.strftime('%Y-%m-%d %H:%M')}  ({len(STAGES)} stages)")
         for i, (key, title, who, fn) in enumerate(STAGES, 1):

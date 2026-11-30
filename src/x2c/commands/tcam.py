@@ -37,7 +37,7 @@ OUT = ROOT / "deploy" / "tcam"
 BITS, ROWS, COLS, PER_BLOCK, BLOCKS = 16, 32, 32, 16, 2
 ENTRIES = PER_BLOCK * BLOCKS
 FULL = (1 << BITS) - 1
-TEAM_IMAGE = ROOT / ("BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/"
+TEAM_IMAGE = paths.BMSEMI / ("projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/"
                      "tcam_yolo_shared_pe/bus.jpg")
 # the team's ZCU106 run of bus.jpg (zcu106_tcam_rag_flow/README.md, "Verified ZCU106 Result"): visual_key 0x36C8,
 # second run a TCAM hit with Hamming distance 0 and TDC code 32

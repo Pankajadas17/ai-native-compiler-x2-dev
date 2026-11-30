@@ -80,26 +80,48 @@ summary saved here: reports/pipeline/REPORT.md
 
 ### Which models work
 
-Any `.tflite` model works when it is **fully INT8** (weights and activations; convert a float model with TFLite's
-full-integer quantization first, and `x2c deploy` tells you how if you forget). Then:
+One command for every model: `x2c deploy MODEL` (or `x2c pipeline --model MODEL` for deploy + run + report).
 
-- **on the X2**: every matrix op: `CONV_2D` (also dilated, grouped, strided, any padding), `DEPTHWISE_CONV_2D` (also
-  with a depth multiplier), `FULLY_CONNECTED`, `TRANSPOSE_CONV`
-- **on the host, our own code, exact against TFLite's reference kernels**: ADD, SUB, MUL, MEAN, SUM, MAX/AVERAGE_POOL_2D,
-  RELU, RELU6, LEAKY_RELU, PRELU, HARD_SWISH, LOGISTIC, TANH, ELU, SOFTMAX, CONCATENATION, SPLIT(_V), SLICE,
-  STRIDED_SLICE, PACK, UNPACK, RESHAPE, SQUEEZE, EXPAND_DIMS, TRANSPOSE, PAD, MIRROR_PAD, RESIZE_NEAREST/BILINEAR,
-  DEPTH_TO_SPACE, SPACE_TO_DEPTH, SPACE_TO_BATCH_ND, BATCH_TO_SPACE_ND, GATHER(_ND), TILE, ARG_MAX/MIN, MAXIMUM,
-  MINIMUM, REDUCE_MAX/MIN/PROD, TOPK_V2, QUANTIZE, DEQUANTIZE, CAST, SHAPE, BATCH_MATMUL, LESS, FLOOR_MOD
-- **anything else** (or an op a converter left in float32): the host runs TFLite's own kernel for it; the deploy and
-  the run name every such op, and the result is still compared with TFLite
+| model | where it comes from | how it is read | checked against |
+|---|---|---|---|
+| `yolo26n` | team repo: `Yolo26_INT8_mac/yolo26n_full_integer_quant.tflite` | as any INT8 `.tflite` | TFLite |
+| `mobilenetv2` | team repo: `Neuromorphic_compiler_V2/artifacts/compiler_graph.json` | the team compiler's graph | the team's graph rules |
+| `deepgate` | team repo: `bm_models/models/deepgate.py` + its weights | the team's code, exact integer rescaling kept | the team's DeepGate code |
+| `mnist` | team repo: `bm_models/models/mnist.py` | the team's code, its filter kernels | the team's MNIST code |
+| `tcam` | team repo: `bm_models/models/tcam.py` | its own path (a search, not a network) | the team's TCAM search |
+| any `.tflite` | your file, fully INT8 | read directly | TFLite |
+| `.onnx`, `.keras`, `.h5`, SavedModel | your file | `x2c convert` to INT8 `.tflite` first (reused when unchanged) | TFLite, plus an accuracy report against the original |
+
+The team's models are read live from `BMsemi_Model`, at the commit pinned in `specifications/external_repos.json`, or
+the team's newest one on GitHub (`bmsemi = latest`, below). They are not converted: TFLite cannot hold DeepGate's
+31-bit integer rescaling or MNIST's raw counts exactly. A pickled PyTorch `.pt` is never opened (loading one can run
+any code): export it to ONNX. Every reader feeds the same pipeline: A1 plan, X2 packing, verification against the
+reference above, bundle, run, outputs (`result.png`, `top5.json`, `edge_map.png`, `output.png`, `output.npy`).
+
+**On the X2**: every matrix op: `CONV_2D` (also dilated, grouped, strided, any padding), `DEPTHWISE_CONV_2D` (also with
+a depth multiplier), `FULLY_CONNECTED`, `TRANSPOSE_CONV`. **On the host, our own code, exact against TFLite's reference
+kernels**: ADD, SUB, MUL, MEAN, SUM, MAX/AVERAGE_POOL_2D, RELU, RELU6, LEAKY_RELU, PRELU, HARD_SWISH, LOGISTIC, TANH,
+ELU, SOFTMAX, CONCATENATION, SPLIT(_V), SLICE, STRIDED_SLICE, PACK, UNPACK, RESHAPE, SQUEEZE, EXPAND_DIMS, TRANSPOSE,
+PAD, MIRROR_PAD, RESIZE_NEAREST/BILINEAR, DEPTH_TO_SPACE, SPACE_TO_DEPTH, SPACE_TO_BATCH_ND, BATCH_TO_SPACE_ND,
+GATHER(_ND), TILE, ARG_MAX/MIN, MAXIMUM, MINIMUM, REDUCE_MAX/MIN/PROD, TOPK_V2, QUANTIZE, DEQUANTIZE, CAST, SHAPE,
+BATCH_MATMUL, LESS, FLOOR_MOD. **Anything else** (or an op left in float32): the host runs TFLite's own kernel for
+it, named in the report, still compared with TFLite. Not handled yet: models with more than one input.
 
 ```console
-uv run --with ai-edge-litert==2.4.1 x2c deploy --tflite your_model.tflite --name mynet
-uv run --with ai-edge-litert==2.4.1 --with pillow x2c run deploy/mynet --image photo.jpg   # or --random 3, --input x.npy
+uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model yolo26n            # a team model by name
+uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model your_model.tflite --image photo.jpg
+uv run --with tensorflow-cpu==2.21.0 --with ai-edge-litert==2.4.1 x2c deploy your_model.keras --calib pictures/
+uv run x2c bmsemi status                                  # pinned commit vs the team's newest
 ```
 
-A picture is resized to the model's input (gray or RGB) as pixel - 128; a detector with (1, N, 6) boxes gets YOLO's
-letterbox and `result.png`, a classifier `top5.json`, an image-shaped output `output.png`, every model `output.npy`.
+### On GitHub
+
+Actions → team → Run workflow: **run** = `tests`, `pipeline`, `demo`, `agents`, or `model`. With `model`, pick
+**model** (`all`, `yolo26n`, `mobilenetv2`, `deepgate`, `mnist`, `tcam`, or `file` + **model_file**, a path in this
+repository), an optional **input** (picture or `.npy`), and **bmsemi**: `pinned` (repeatable; use for results you
+present) or `latest` (the team's newest weights). Every summary names the BMsemi_Model commit it used. After a good
+`latest` run, `x2c bmsemi pin latest` and a push make that commit the pinned one. A nightly `latest` run is in
+`team.yml`, commented out (it uses Actions minutes).
 
 `uv run x2c` lists every command; `x2c <command> --help` explains one. The **[user guide](docs/guide.md)** walks
 through deploying your own model, running it on pictures, reading the reports, self-repair, and checking the system.

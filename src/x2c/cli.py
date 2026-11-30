@@ -28,10 +28,12 @@ GROUPS = {
         "test": ("@test", ANY, "the test suite (pytest; arguments pass through)"),
     },
     "Deploy a model": {
-        "deploy": ("commands.deploy:main_deploy", ANY, "model -> verified bundle (--workload mobilenetv2|deepgate|mnist; --sim on Linux)"),
+        "convert": ("commands.convert:main_convert", ANY, "ONNX / Keras / TensorFlow model -> fully INT8 .tflite, checked against the original"),
+        "deploy": ("commands.deploy:main_deploy", ANY, "x2c deploy MODEL: a team model (yolo26n, mobilenetv2, deepgate, mnist, tcam), a .tflite, or .onnx/.keras (converted)"),
         "replay": ("commands.deploy:main_replay", ANY, "re-run a bundle from its files alone (e.g. x2c replay deploy/mnist)"),
         "package": ("commands.deploy:main_package", ANY, "the chip program: exact bytes per X2 layer for the host (--sim: replay on the engine RTL)"),
         "run": ("commands.deploy:main_run", ANY, "run a deployed model on any input: bytes made per input, sent to the engine (--engine rtl on Linux)"),
+        "bmsemi": ("commands.doctor:main_bmsemi", ANY, "which BMsemi_Model commit is used; pin the team's newest one (x2c bmsemi pin latest)"),
         "tcam": ("commands.tcam:main_tcam", ANY, "the team's TCAM search on the two X2 blocks, checked against their code (--sim on Linux)"),
         "fix": ("commands.deploy:main_fix", ANY, "fix agent: a deploy that is not exact -> X2-path fix on a branch you merge (--demo-bug: free demo)"),
     },

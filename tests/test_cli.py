@@ -136,3 +136,80 @@ def test_collect_results_summarises_only_what_exists(tmp_path, monkeypatch):
     assert (tmp_path / "results/models/deploy/mnist/run/edge_map.png").is_file()
     md = (tmp_path / "results/summary.md").read_text()
     assert md == summary.read_text() and "FP4LLM" in md and "yolo" not in s["models"]
+
+
+def test_one_deploy_command_routes_every_kind_of_model(tmp_path):
+    """x2c deploy MODEL: team names, a .tflite, convertible files; pickled PyTorch and unknown files refused."""
+    import pytest
+    import x2c.commands.deploy as D
+    from x2c import paths
+    assert D.resolve_model("deepgate", ["--sim"]) == ("workload", ["--workload", "deepgate", "--sim"])
+    route, args = D.resolve_model("yolo26n", [])
+    assert route == "tflite" and args[1] == str(paths.BMSEMI / D.TEAM_TFLITE["yolo26n"]) and args[2:] == ["--name", "yolo26n"]
+    assert D.resolve_model("tcam", ["--query", "0x1"]) == ("tcam", ["--query", "0x1"])
+    assert D.resolve_model("m.tflite", ["--random", "2"]) == ("tflite", ["--tflite", "m.tflite", "--random", "2"])
+    assert D.resolve_model(str(tmp_path / "m.onnx"), ["--calib", "x.npy"])[0] == "convert"
+    (tmp_path / "sm").mkdir()
+    (tmp_path / "sm" / "saved_model.pb").write_bytes(b"")
+    assert D.resolve_model(str(tmp_path / "sm"), [])[0] == "convert"
+    for bad, why in (("model.pt", "run any code"), ("weights.pth", "run any code"), ("notes.txt", "not a model")):
+        with pytest.raises(SystemExit, match=why):
+            D.resolve_model(bad, [])
+
+
+def test_the_pipeline_converts_first_and_tcam_has_its_own_stage():
+    from x2c.commands import pipeline as P
+    keys = lambda m: [k for k, *_ in P.model_stages(m)]
+    assert keys("model.keras") == ["model-env", "model-convert", "model-deploy", "model-run"]
+    assert keys("m.tflite") == keys("deepgate") == ["model-env", "model-deploy", "model-run"]
+    assert keys("tcam") == ["model-env", "model-deploy"]
+    assert P._model_name("a/b/net.onnx") == "net" and P._model_name("yolo26n") == "yolo26n"
+
+
+def test_bmsemi_pin_writes_only_a_full_commit_id(tmp_path, monkeypatch):
+    import json
+    import pytest
+    from x2c import paths
+    import x2c.commands.doctor as Dr
+    spec = tmp_path / "external_repos.json"
+    spec.write_text(json.dumps({"BMsemi_Model": {"remote": "https://example.invalid/r.git", "commit": "a" * 40}}))
+    monkeypatch.setattr(paths, "EXTERNAL_REPOS", spec)
+    monkeypatch.setattr(Dr, "bmsemi_commits", lambda: {"pinned": "a" * 40, "clone": None, "latest": "b" * 40, "remote": ""})
+    assert Dr.main_bmsemi(["pin", "latest"]) == 0
+    assert json.loads(spec.read_text())["BMsemi_Model"]["commit"] == "b" * 40
+    assert Dr.main_bmsemi(["pin", "c" * 40]) == 0 and json.loads(spec.read_text())["BMsemi_Model"]["commit"] == "c" * 40
+    with pytest.raises(SystemExit, match="40-character"):
+        Dr.main_bmsemi(["pin", "abc"])
+
+
+def test_convert_calibration_inputs_and_what_it_accepts(tmp_path):
+    import numpy as np
+    import pytest
+    from x2c.commands import convert as C
+    assert C.convertible(tmp_path / "m.onnx") and C.convertible(tmp_path / "m.keras") and not C.convertible(tmp_path / "m.tflite")
+    x, src = C.calibration([1, 4, 4, 3], None, "-1,1", 5)
+    assert x.shape == (5, 4, 4, 3) and x.min() >= -1 and x.max() <= 1 and src == "random"
+    np.save(tmp_path / "c.npy", np.zeros((7, 4, 4, 3), np.float32))
+    assert C.calibration([1, 4, 4, 3], str(tmp_path / "c.npy"), "0,1", 3)[0].shape == (3, 4, 4, 3)
+    with pytest.raises(SystemExit, match="shape"):
+        C.calibration([1, 8, 8, 3], str(tmp_path / "c.npy"), "0,1", 3)
+
+
+def test_convert_a_keras_model_and_deploy_it(tmp_path):
+    """Needs TensorFlow (not an x2c dependency): skipped without it."""
+    import json
+    import pytest
+    tf = pytest.importorskip("tensorflow")
+    pytest.importorskip("ai_edge_litert")
+    from x2c.commands import convert as C
+    import x2c.commands.deploy as D
+    L = tf.keras.layers
+    x = tf.keras.Input((12, 12, 3))
+    y = L.Dense(4)(L.GlobalAveragePooling2D()(L.Conv2D(4, 3, activation="relu")(x)))
+    tf.keras.Model(x, y).save(tmp_path / "m.keras")
+    out, rep = C.convert(tmp_path / "m.keras", tmp_path / "out" / "m_int8.tflite", say=lambda s: None)
+    assert rep["ok"] and rep["int8"] and rep["random_calibration"] and rep["check_vs_original"]["samples"] == 16
+    again = C.convert(tmp_path / "m.keras", tmp_path / "out" / "m_int8.tflite", say=lambda s: None)[1]
+    assert again["fingerprint"] == rep["fingerprint"]                       # unchanged: the saved file is reused
+    assert D.main_tflite(["--tflite", str(out), "--out", str(tmp_path / "dep")]) == 0
+    assert json.loads((tmp_path / "dep" / "report.json").read_text())["checks"]["chained_exact"]

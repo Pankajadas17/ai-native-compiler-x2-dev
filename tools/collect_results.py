@@ -195,6 +195,16 @@ def _commit():
         return None
 
 
+def _bmsemi():
+    """Which BMsemi_Model commit this run used, and whether it is the pinned one."""
+    try:
+        used = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT / "BMsemi_Model", capture_output=True, text=True).stdout.strip()
+        pinned = json.loads((ROOT / "specifications" / "external_repos.json").read_text())["BMsemi_Model"]["commit"]
+    except (OSError, ValueError, KeyError):
+        return None
+    return {"commit": used or None, "pinned": pinned, "is_pinned": used == pinned} if used else {"commit": None, "pinned": pinned}
+
+
 def markdown(s):
     for k in ("pipeline", "tests", "models", "efpga", "formal", "agents"):
         if isinstance(s.get(k), dict) and set(s[k]) == {"error"}:
@@ -203,6 +213,10 @@ def markdown(s):
     yes = lambda v: "PASS" if v is True else "FAIL" if v is False else "-"
     L = [f"# Run results: `{s['run']}`", "", f"Commit `{s['commit']}`, collected {s['generated']}. "
          f"Only outputs this run wrote are listed. Evidence: simulation and the chip flow, NOT silicon.", ""]
+    b = s.get("bmsemi") or {}
+    if b.get("commit"):
+        L += [f"BMsemi_Model (the team's models) at commit `{b['commit'][:12]}`: "
+              + ("the pinned commit." if b.get("is_pinned") else f"NOT the pinned one (`{b['pinned'][:12]}`): the team's newest weights."), ""]
     if s["missing_mandatory"]:
         L += ["**Missing outputs this run should have made:**", ""] + [f"- `{m}`" for m in s["missing_mandatory"]] + [""]
     else:
@@ -279,12 +293,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", required=True, help="the workflow's choice: tests, pipeline, demo or agents")
     ap.add_argument("--out", default="results")
+    ap.add_argument("--expect", default="", help="more mandatory outputs, comma separated (the workflow's model run)")
     a = ap.parse_args(argv)
+    MANDATORY[a.run] = MANDATORY.get(a.run, []) + [e for e in a.expect.split(",") if e.strip()]
     out = (ROOT / a.out).resolve()
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     copied, skipped = collect(out)
-    s = {"run": a.run, "commit": _commit(), "generated": time.strftime("%Y-%m-%d %H:%M %Z"),
+    s = {"run": a.run, "commit": _commit(), "bmsemi": _bmsemi(), "generated": time.strftime("%Y-%m-%d %H:%M %Z"),
          "missing_mandatory": [m for m in MANDATORY.get(a.run, []) if not (ROOT / m).is_file()],
          "pipeline": safe(pipeline_summary), "tests": safe(tests_summary), "models": safe(models_summary),
          "efpga": safe(efpga_summary), "formal": safe(formal_summary), "agents": safe(agents_summary), "not_in_project": NOT_IN_PROJECT,
