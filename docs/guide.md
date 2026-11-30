@@ -144,6 +144,10 @@ uv run --with pillow x2c eval code-mutants --module x2_fast   # planted bugs vs 
 uv run --with ai-edge-litert x2c eval yolo-int8           # every YOLO26n conv on the X2 path vs TFLite
 ```
 
+**On GitHub, no install:** Actions → **demo** → Run workflow runs the pipeline with the real team models, YOLO26n on
+the team's `bus.jpg`, MNIST on its sample digit and the fix agent's demo (free, about 30 minutes); the run's summary page
+shows the results and `demo-results` holds `result.png`, `edge_map.png` and the reports.
+
 All of these are free. The pipeline stages: environment, eFPGA operators on the chip, formal, engine bitstream, X2 model
 vs the X2 developer's model, engine simulation, deploy (3 models), replay, chip program, run on a new input, chip status
 ([pipeline.md](pipeline.md)).

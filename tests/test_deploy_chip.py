@@ -50,7 +50,17 @@ def test_engine_bitstream_is_bundled_when_built(tmp_path):
         assert "x2c build --example x2_engine2_4bit" in r["engine_bitstream"]["build"]
 
 
+def chip_repo_present():
+    from x2c.chip.chip_repo import ChipRepoError, locate_repo
+    try:
+        locate_repo()
+        return True
+    except ChipRepoError:
+        return False
+
+
 @pytest.mark.skipif(not (shutil.which("iverilog") and shutil.which("vvp")), reason="Icarus not on PATH (Ubuntu terminal)")
+@pytest.mark.skipif(not chip_repo_present(), reason="no sky130-reram-fpga checkout (the engine RTL uses its X2 model)")
 def test_mnist_on_the_one_bit_engine_rtl(tmp_path):
     rc, out, r = deploy(tmp_path, "mnist", "--synthetic", "--sim")
     s = r["simulation_1bit"]

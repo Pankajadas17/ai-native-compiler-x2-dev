@@ -79,15 +79,18 @@ runs.
 | workflow | repository | when | what |
 |---|---|---|---|
 | `.github/workflows/ci.yml` | public only | every push and pull request; the pipeline also on demand and weekly | the test suite in public mode (the README badge); `x2c pipeline --rebuild` |
+| `.github/workflows/demo.yml` | both | only when someone clicks **Actions → demo → Run workflow** | free, no key: the pipeline with the three real team models, YOLO26n deployed and run on the team's `bus.jpg` (`result.png`), MNIST on the team's sample digit (`edge_map.png`), the fix agent on a planted bug; results on the run's summary page and in the `demo-results` download (never the `.tflite`) |
 | `.github/workflows/team.yml` | private only | only when someone clicks **Actions → team → Run workflow** | your choice: `tests`, `pipeline`, or `agents` (`x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `model`) |
 
-Each workflow checks the repository name, so neither runs in the other repository. The team workflow attaches
+Each workflow checks the repository name: `ci` runs only in the public repository, `team` only in the private one,
+`demo` in both. BMsemi_Model is the team's public repository: `demo` and `team` fetch it read-only at the commit pinned in
+`specifications/external_repos.json`, with no token. The team workflow attaches
 `reports/agents/` and `reports/pipeline/` to the run (Artifacts), and never runs two jobs at once.
 
 Secrets for the team workflow (private repository, Settings → Secrets and variables → Actions):
 - `OPENROUTER_API_KEY`: only for `agents` with `llm` = `openrouter`. Use a key with a small spending limit.
-- `BMSEMI_TOKEN`: a read-only token for `BMsemi/BMsemi_Model`. Without it the workflow still runs, but A1, A3, A4 and the
-  BMsemi tests cannot.
+- `BMSEMI_TOKEN`: optional. `BMsemi/BMsemi_Model` is public and is fetched without it; set a read-only token only if
+  that repository ever becomes private.
 
 GitHub never shows a secret again and hides it in the logs, but anyone with **write** access to the repository can run
 the workflow and could change it to read a secret: give write access only to people you trust.
