@@ -278,8 +278,17 @@ SCHEMAS = [
 
 
 # ---------------------------------------------------------------- the workspace (a git worktree)
+def _identity(cwd):
+    """`-c user.name/-c user.email` for the fix agent's own commits when git has no identity (a fresh CI machine);
+    the user's git settings are never changed."""
+    have = all(subprocess.run(["git", "config", k], cwd=cwd, capture_output=True, text=True).stdout.strip()
+               for k in ("user.name", "user.email"))
+    return [] if have else ["-c", "user.name=x2c fix agent", "-c", "user.email=x2c-fix-agent@localhost"]
+
+
 def _git(args, cwd, check=True):
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    pre = _identity(cwd) if args and args[0] == "commit" else []
+    r = subprocess.run(["git", *pre, *args], cwd=cwd, capture_output=True, text=True)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {(r.stderr or r.stdout).strip()[:300]}")
     return r.stdout.strip()

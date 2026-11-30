@@ -783,3 +783,20 @@ def test_wav_lengths_and_channel_limits(tmp_path):
     assert (ch, f.tolist()) == (1, [[16384]])                              # a single sample is still a WAV
     _, ch, _, f = _read_wav(media.save_wav(np.zeros((300, 8)), tmp_path / "eight.wav"))
     assert (ch, len(f)) == (8, 300)                                        # 8 channels: the most allowed
+
+
+def test_the_fix_agent_commits_without_a_git_identity(tmp_path, monkeypatch):
+    """A fresh CI machine has no git user.name/email: the fix agent's own commits still work."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    home = tmp_path / "home"
+    home.mkdir()
+    for k in ("HOME", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(k, str(home))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo = tmp_path / "r"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "a.txt").write_text("x")
+    fa._git(["add", "a.txt"], repo)
+    fa._git(["commit", "-qm", "first"], repo)
+    assert fa._git(["log", "-1", "--format=%an"], repo) == "x2c fix agent"
