@@ -17,11 +17,14 @@ from x2c import paths
 ROOT = paths.ROOT
 OVERRIDES = ROOT / "specifications" / "x2_overrides.json"
 STATUSES = ("decision", "model", "measured", "missing")
+BM_INT4 = ("BMsemi_Model projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/README.md, "
+           "'Model INT4 RRAM Programming Accuracy', commit 0dfebff")
 
 FACTS = {
     "cell_bits": {
         "value": 4, "status": "decision", "unit": "bits per X2 cell",
-        "source": "project decision 2026-11-13 (BMsemi DeepGate 4-bit banks); the chip repo's behavioral X2 computes 1-bit",
+        "source": ("project decision 2026-11-13 (BMsemi DeepGate 4-bit banks), backed by the team's INT4 ReRAM programming study "
+                   "(16 conductance levels, 5-95 uS: " + BM_INT4 + "); the chip repo's behavioral X2 computes 1-bit"),
         "used_by": ["specifications/hardware_config.json x2.cell_bits", "compiler/chip_x2.cells_per_weight"],
         "replace_when": "the team confirms the silicon cell precision"},
     "clock_mhz": {
@@ -52,10 +55,22 @@ FACTS = {
                    "pwm * level, which is what compiler/x2_pack's 4-bit packing relies on; it cannot be checked in simulation"),
         "used_by": ["compiler/x2_pack (4-bit packing)", "hardware/designs/x2_engine*_4bit.v"],
         "replace_when": "the team gives the 4-bit cell transfer function or a 4-bit X2 model"},
+    "verify_pulses_per_cell": {
+        "value": 2.665, "status": "model", "unit": "program-and-verify pulses per 4-bit cell (mean; max 8)",
+        "source": ("the team's verify-and-pulse model fitted to measured SET/RESET conductance steps, 16,000 trials: "
+                   "mean 2.665 pulses, max 8 (" + BM_INT4 + ")"),
+        "used_by": ["compiler/x2_schedule.validate_schedule (silicon_estimate)"],
+        "replace_when": "silicon programming time per cell is measured"},
+    "int4_code_accuracy": {
+        "value": {"0-13": [0.878, 0.923], "14": 0.363, "15": 0.052, "overall": 0.81275}, "status": "model",
+        "unit": "share of 4-bit cells that end on the requested level, per code (codes 0-13: the range given)",
+        "source": "same model: codes 0-13 mostly 87.8 % to 92.3 %, code 14 36.3 %, code 15 5.2 %, overall 81.275 % (" + BM_INT4 + ")",
+        "used_by": ["chip/x2.programming_accuracy (deploy report)"],
+        "replace_when": "silicon characterisation of the programmed levels exists"},
     "silicon_variation": {
         "value": None, "status": "missing", "unit": "per-cell conductance spread / noise",
-        "source": "unknown; every check here is exact digital simulation", "used_by": [],
-        "replace_when": "silicon characterisation exists (then add a noise model to chip/x2.py)"},
+        "source": ("unknown beyond programming accuracy (int4_code_accuracy); every check here is exact digital simulation"),
+        "used_by": [], "replace_when": "silicon characterisation exists (then add a noise model to chip/x2.py)"},
     "error_bits_exposed": {
         "value": 2, "status": "model", "unit": "bits of the X2's 3-bit error code visible on the fabric",
         "source": "RERAM_CIM_32x32 primitive has ERROR0/ERROR1 only", "used_by": [],
@@ -65,6 +80,28 @@ FACTS = {
 
 class FactMissing(RuntimeError):
     pass
+
+
+def programming_accuracy(level_arrays, cell_bits):
+    """How many programmed 4-bit cells sit on the levels the team's programming study finds unreliable (codes 14 and 15),
+    and the fewest cells expected to land on a wrong level (each code's best accuracy). None for 1-bit cells."""
+    if cell_bits != 4:
+        return None
+    import numpy as np
+    acc = FACTS["int4_code_accuracy"]["value"]
+    counts = np.zeros(16, dtype=np.int64)
+    for a in level_arrays:
+        counts += np.bincount(np.asarray(a, dtype=np.int64).ravel(), minlength=16)[:16]
+    cells = int(counts.sum())
+    wrong = float(counts[:14].sum() * (1 - acc["0-13"][1]) + counts[14] * (1 - acc["14"]) + counts[15] * (1 - acc["15"]))
+    weak = int(counts[14] + counts[15])
+    return {"cells": cells, "cells_code14": int(counts[14]), "cells_code15": int(counts[15]),
+            "weak_share_percent": round(100 * weak / cells, 3) if cells else 0.0,
+            "expected_wrong_cells_at_least": round(wrong), "expected_wrong_percent_at_least": round(100 * wrong / cells, 2) if cells else 0.0,
+            "warning": (f"{weak} cells use codes 14/15, which the team's programming study lands only 36 % / 5 % of the time"
+                        if weak else None),
+            "mitigation": "keep levels within 0-13 (a narrower conductance range) or program with more verify pulses; not done here",
+            "source": BM_INT4}
 
 
 def load_overrides(path=None):

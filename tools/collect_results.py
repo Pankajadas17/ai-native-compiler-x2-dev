@@ -47,8 +47,9 @@ MANDATORY = {
     "agents": ["reports/agents/summary.json"],
 }
 MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo/report.json", "deploy/yolo/run/result.png",
-                                             "deploy/mnist/run/edge_map.png", "reports/fix_report.json"]
-NOT_IN_PROJECT = {"tcam": "TCAM: not part of this project (x2c has no TCAM model or command)"}
+                                             "deploy/mnist/run/edge_map.png", "reports/fix_report.json",
+                                             "deploy/tcam/report.json", "deploy/tcam/results.json"]
+NOT_IN_PROJECT = {"fp4llm": "FP4LLM (Qwen): in BMsemi_Model, not deployed by x2c"}
 
 
 def _json(p):
@@ -116,6 +117,15 @@ def models_summary():
             if run.get("tflite"):
                 t = run["tflite"]
                 m["tflite_values_different"] = f"{t.get('output_values_different')}/{t.get('output_values')}"
+        if r.get("searches") is not None:                                     # x2c tcam
+            m["searches"], m["hits"] = r["searches"], r.get("hits")
+            m["verilog_x2"] = (r.get("simulation_verilog") or {}).get("pass")
+        pa = r.get("programming_accuracy") or {}
+        if pa:
+            m["weak_cells_percent"], m["wrong_cells_percent_at_least"] = pa.get("weak_share_percent"), pa.get("expected_wrong_percent_at_least")
+        si = (r.get("a1") or {}).get("silicon_estimate") or {}
+        if si:
+            m["latency_us"], m["latency_us_silicon_estimate"] = (r.get("a1") or {}).get("latency_us"), si.get("latency_us")
         m["pictures"] = sorted(p.name for p in (d / "run").glob("*.png")) if (d / "run").is_dir() else []
         out[name] = m
     return out
@@ -214,6 +224,13 @@ def markdown(s):
                 det.append(f"vs TFLite: {m['tflite_values_different']} values differ")
             if m.get("chip_program_layers"):
                 det.append(f"{m['chip_program_layers']} X2 layers in bytes")
+            if "searches" in m:
+                det.append(f"{m['searches']} searches, {m['hits']} hits, same as the team's search"
+                           + (", Verilog X2 equal" if m.get("verilog_x2") else ""))
+            if m.get("latency_us_silicon_estimate"):
+                det.append(f"{m['latency_us']} us (silicon estimate {m['latency_us_silicon_estimate']} us)")
+            if m.get("weak_cells_percent") is not None:
+                det.append(f"{m['weak_cells_percent']} % cells on weak levels 14/15")
             if m.get("pictures"):
                 det.append("pictures: " + ", ".join(m["pictures"]))
             L.append(f"| {n} | {yes(m.get('deployed_ok'))} | {yes(m.get('replay_exact'))} | {yes(m.get('chip_program_ok'))} | "

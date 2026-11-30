@@ -147,6 +147,12 @@ def test_mobilenetv2_bundle(tmp_path):
     exp = np.load(out / "expected.npz")
     assert "input" in exp.files and exp["classifier"].shape == (10,)
     assert r["a1"]["schedule_source"] and r["a1"]["latency_us"] > 0
+    si = r["a1"]["silicon_estimate"]                      # programming x the team's mean verify pulses per 4-bit cell
+    assert si["verify_pulses_per_cell"] == 2.665 and si["latency_us"] > r["a1"]["latency_us"]
+    pa = r["programming_accuracy"]                       # weak levels 14/15 of the team's INT4 programming study
+    assert pa["cells"] == sum(prog[k].size for k in levels)
+    assert pa["cells_code14"] == sum(int((prog[k] == 14).sum()) for k in levels)
+    assert 7.7 <= pa["expected_wrong_percent_at_least"] < 100
     assert "NOT silicon" in r["evidence_level"]
 
 
@@ -297,3 +303,52 @@ def test_an_old_bundle_is_refused_with_the_fix(bundles, tmp_path):
     with pytest.raises(ValueError, match="older x2c deploy"):
         RB.replay(tmp_path)
     assert RB.main_replay([str(tmp_path)]) == 1
+
+
+
+# ====================================================================================================
+# x2c tcam: the team's TCAM search on the two X2 blocks
+# ====================================================================================================
+def test_tcam_encoding_by_hand():
+    """Key bit 1 -> cells at (q row, B col) and (q-bar row, A col); query bit 1 drives the q row; don't-care: nothing."""
+    from x2c.commands import tcam as T
+    e = [{"slot": 17, "key": 0b10, "care": 0b11, "chunk_id": 7}]          # slot 17 = block 1, local slot 1 -> columns 2 (A), 3 (B)
+    b1 = T.bank(e, 1)
+    assert T.bank(e, 0).sum() == 0 and b1.sum() == 4
+    assert b1[0, 2] == 1 and b1[1, 3] == 1            # bit 0 = 0: q row 0 -> A, q-bar row 1 -> B
+    assert b1[2, 3] == 1 and b1[3, 2] == 1            # bit 1 = 1: q row 2 -> B, q-bar row 3 -> A
+    assert T.query_rows(0b10, 0b11)[:4] == [0, 1, 1, 0] and sum(T.query_rows(0xFFFF, 0x00F0)) == 4
+    c1 = [int(v) for v in np.asarray(T.query_rows(0b10, 0b11)) @ b1]
+    m = T.matches(e, [0] * 32, c1, 0b10, 0b11)[0]
+    assert (m["hamming_distance"], m["tdc_code"]) == (0, 4)
+    c1 = [int(v) for v in np.asarray(T.query_rows(0b01, 0b11)) @ b1]
+    assert T.matches(e, [0] * 32, c1, 0b01, 0b11)[0]["hamming_distance"] == 2
+
+
+def test_tcam_scenario_on_the_x2_golden():
+    from x2c.commands import tcam as T
+    ents = T.demo_entries()
+    qs = [(q, c) for q, c, _ in T.test_queries(ents)]
+    for b in range(2):
+        sc = T.scenario(b, T.bank(ents, b), qs)
+        assert T.counts(sc.expected(), len(qs)) == sc.numeric_check["expect"]
+
+
+def test_tcam_deploy_matches_the_team_search(tmp_path):
+    pytest.importorskip("BMsemi_Model.bm_models.models.tcam")
+    from x2c.commands import tcam as T
+    assert T.main_tcam(["--query", "0x36C8", "--query", "0x36C9", "--max-hamming", "1", "--out", str(tmp_path)]) == 0
+    r = json.loads((tmp_path / "report.json").read_text())
+    assert r["ok"] and r["checks"] == {"cells_match_team_encoder": True, "x2_counts_equal_rows_times_cells": True,
+                                       "matches_equal_team_search": True}
+    res = json.loads((tmp_path / "results.json").read_text())
+    assert [x["hit"] for x in res] == [True, True] and res[0]["matches"][0]["tdc_code"] == 32
+    assert np.load(tmp_path / "x2_program.npz")["block0__levels"].shape == (32, 32)
+
+
+def test_programming_accuracy_counts_weak_levels():
+    from x2c.chip.x2 import programming_accuracy
+    a = np.array([[0, 14], [15, 15]])
+    pa = programming_accuracy([a], 4)
+    assert (pa["cells"], pa["cells_code14"], pa["cells_code15"], pa["weak_share_percent"]) == (4, 1, 2, 75.0)
+    assert pa["warning"] and programming_accuracy([a], 1) is None

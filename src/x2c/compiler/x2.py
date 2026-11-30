@@ -264,7 +264,8 @@ CALIBRATION = ("cycles = 365 * program commands + 511 * MVMs + 3.1 * input beats
 ASSUMPTIONS = ["both X2 blocks at once: built (x2_engine2.v) and measured on 4 layers within 0.05 % (BM behavioral X2, 1-bit cells); "
                "4-bit cells are timing/size-checked only (the chip's X2 model computes 1-bit)",
                "eFPGA operators between X2 layers and host transfers take 0 cycles (not modelled)",
-               "programming = every weight cell of a tile programmed once: an upper bound (depends on the values)",
+               "programming = every weight cell of a tile programmed once (the behavioral model); silicon_estimate "
+               "multiplies programming by the team's mean verify pulses per 4-bit cell (2.665, max 8)",
                "one inference from a cold start with resident layers already programmed"]
 POLICIES = ("earliest_free", "round_robin", "single_block")
 # single_block = every streamed tile through ONE block (what the built x2_engine, wired to one X2 block, can run; also what the
@@ -364,9 +365,19 @@ def validate_schedule(g, chip, hw, schedule):
     sim = simulate(costs, deps, clean, resident, blocks)
     one_time = sum(c["program"] for L in resident for c in costs[L])
     mhz = x2_facts.value("clock_mhz")
+    silicon = None
+    if hw["x2"]["cell_bits"] > 1:                      # verify-and-pulse: each 4-bit cell takes several pulses on silicon
+        f = x2_facts.value("verify_pulses_per_cell")
+        scaled = {L: [dict(c, program=c["program"] * f) for c in v] for L, v in costs.items()}
+        si = simulate(scaled, deps, clean, resident, blocks)
+        silicon = {"verify_pulses_per_cell": f, "latency_cycles": round(si["latency_cycles"]),
+                   "latency_us": round(si["latency_cycles"] / mhz, 1),
+                   "program_cycles_per_inference": round(si["program_cycles_per_inference_upper"]),
+                   "note": "ESTIMATE: programming x mean verify pulses (team's INT4 study); compute unchanged"}
     metrics = dict(sim, latency_us=round(sim["latency_cycles"] / mhz, 1), clock_mhz=mhz, resident_program_once_upper=one_time, blocks_streaming=sorted(str_blocks),
                    resident_blocks={str(k): list(v) for k, v in sorted(res_blocks.items())}, tiles=len(clean),
-                   blocks_used=len(set(res_blocks) | str_blocks), runs_on_built_x2_engine=len(set(res_blocks) | str_blocks) <= 1)
+                   blocks_used=len(set(res_blocks) | str_blocks), runs_on_built_x2_engine=len(set(res_blocks) | str_blocks) <= 1,
+                   silicon_estimate=silicon)
     return [], metrics
 
 

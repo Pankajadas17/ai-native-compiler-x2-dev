@@ -354,6 +354,9 @@ def main_deploy(argv=None):
         checks["bundle_replays_exactly"] = False
         replay_info = {"error": f"{type(e).__name__}: {e}"}
     sched = a1.get("schedule") or {}
+    from x2c.chip.x2 import programming_accuracy
+    cb = next((pkg.hw["x2"]["cell_bits"] for pkg in programs.values()), None)
+    prog_acc = programming_accuracy([c for pkg in programs.values() for c in pkg.cells], cb)
     evidence = " + ".join([EVIDENCE_4BIT] + ([EVIDENCE_RTL] if sim else [])) + "; NOT the configured fabric, NOT silicon"
     report = {"workload": a.workload, "model": net.name, "ok": all(checks.values()), "checks": checks,
               "bundle_format": BUNDLE_FORMAT, "deploy_args": ["deploy", *argv],
@@ -361,7 +364,9 @@ def main_deploy(argv=None):
               "output": np.asarray(gold[net.output]).tolist() if np.asarray(gold[net.output]).size <= 64 else "see expected.npz",
               "a1": {"final_source": a1.get("final_source"), "schedule_source": sched.get("source"),
                      "latency_us": (sched.get("metrics") or {}).get("latency_us"),
-                     "latency_reduction_vs_today_percent": sched.get("latency_reduction_vs_today_percent")},
+                     "latency_reduction_vs_today_percent": sched.get("latency_reduction_vs_today_percent"),
+                     "silicon_estimate": (sched.get("metrics") or {}).get("silicon_estimate")},
+              "programming_accuracy": prog_acc,
               "engine_bitstream": {"design": ENGINE, "file_in_bundle": bit,
                                    "build": None if bit else "Ubuntu: x2c build --example x2_engine2_4bit, then deploy again",
                                    "status": (chip.get("designs") or {}).get(ENGINE)},
@@ -375,6 +380,14 @@ def main_deploy(argv=None):
     if sched:
         print(f"  A1: {a1.get('final_source')} | schedule {sched.get('source')} | {sched.get('metrics', {}).get('latency_us')} us "
               f"({sched.get('latency_reduction_vs_today_percent')} % below today's)")
+        si = (sched.get("metrics") or {}).get("silicon_estimate")
+        if si:
+            print(f"      silicon ESTIMATE (x{si['verify_pulses_per_cell']} verify pulses per cell): {si['latency_us']} us")
+    if prog_acc:
+        print(f"  programming accuracy (team's INT4 study): {prog_acc['cells']} cells, {prog_acc['cells_code14']} at code 14, "
+              f"{prog_acc['cells_code15']} at code 15; at least {prog_acc['expected_wrong_percent_at_least']} % expected on a wrong level")
+        if prog_acc["warning"]:
+            print(f"      WARNING: {prog_acc['warning']}")
     if sim:
         print(f"  1-bit engine RTL: {sim['layers_simulated']} layers simulated ({sim['layers_skipped']} skipped, --max-tiles), "
               f"{sim['total_cycles_measured']} cycles measured, {sim['total_cycles_predicted']} predicted")

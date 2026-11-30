@@ -298,6 +298,21 @@ x2c deploy --workload mnist
 x2c deploy --workload mobilenetv2 --sim   # Linux (Icarus): every layer also on the 1-bit engine RTL
 ```
 
+The team's TCAM search (BMsemi `models.tcam.search`) is a binary 32×32 matrix-vector product per block, so it runs on
+the two X2 blocks as it is:
+
+```
+uv run --with pillow --with opencv-python-headless x2c tcam          # demo entries, bus.jpg + test queries
+uv run --with pillow --with opencv-python-headless x2c tcam --sim    # Linux: also on the chip repo's Verilog X2
+```
+
+It checks the cells against the team's encoder and every match of every query against the team's own search, and
+writes `deploy/tcam/` (`results.json`, `results.txt`, `report.json`). Install OpenCV as shown: the team's image
+fingerprint gives bus.jpg 0x36C8 (their ZCU106 run) with OpenCV but 0x36CC with its Pillow fallback.
+
+Each 4-bit deploy report also has `programming_accuracy` (cells on levels 14/15, which the team's INT4 programming
+study lands only 36 % / 5 % of the time) and `a1.silicon_estimate` (programming × 2.665 mean verify pulses per cell).
+
 #### What the agents do
 
 | step | who | what |
@@ -466,9 +481,10 @@ The previous file is kept as `hardware_config.compiler_v2.json`.
 | `weights` | signed INT8, 2 sign banks x 2 four-bit banks = 4 cells (16 with 1-bit cells) | BMsemi `deep_gate/Crossbar_array.py` l.29-30, 127, 165 |
 | `efpga` | 2160 LC, 18 MACC, 36 RAM32x4, 4 GBUF, 36 pins | `bel.txt` BEL counts; team: all[0..27] are example pins |
 
-Open question for the team: is the silicon cell 4-bit (as configured, following DeepGate) or 1-bit (as the chip's
-behavioral model computes)? 4-bit plans cannot be checked in the chip's behavioral simulation, which is binary.
-The tests run every chip check with both cell sizes.
+The silicon cell is 4-bit: the team's INT4 ReRAM programming study (BMsemi_Model, TCAM_Search_FPGA README) programs
+16 conductance levels (5-95 uS), about 81 % of cells landing on the requested level (codes 14 and 15: 36 % and 5 %), with
+2.665 verify pulses per cell on average (max 8). The chip's behavioral X2 is binary, so 4-bit plans still cannot be
+checked in its simulation; the tests run every chip check with both cell sizes.
 
 #### How layers map onto the X2
 * taps `(C/groups)*R*S` -> rows; outputs x 16 cells -> columns (bit planes and sign banks are separate columns,

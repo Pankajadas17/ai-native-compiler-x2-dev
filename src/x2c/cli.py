@@ -32,6 +32,7 @@ GROUPS = {
         "replay": ("commands.deploy:main_replay", ANY, "re-run a bundle from its files alone (e.g. x2c replay deploy/mnist)"),
         "package": ("commands.deploy:main_package", ANY, "the chip program: exact bytes per X2 layer for the host (--sim: replay on the engine RTL)"),
         "run": ("commands.deploy:main_run", ANY, "run a deployed model on any input: bytes made per input, sent to the engine (--engine rtl on Linux)"),
+        "tcam": ("commands.tcam:main_tcam", ANY, "the team's TCAM search on the two X2 blocks, checked against their code (--sim on Linux)"),
         "fix": ("commands.deploy:main_fix", ANY, "fix agent: a deploy that is not exact -> X2-path fix on a branch you merge (--demo-bug: free demo)"),
     },
     "Build and prove the chip design": {

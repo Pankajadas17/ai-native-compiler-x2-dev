@@ -778,9 +778,12 @@ index the spec names ("Parsed from CONV_2D op 2"). On the chip (A1, 4-bit cells,
 | eFPGA blocks | engine + requant + add: 1961/2160 cells, 35/36 pins: fits |
 | not costed | 196 nodes: 87 SiLU, 26 SLICE, 23 CONCATENATION, 22 RESHAPE, 19 TRANSPOSE, 4 BATCH_MATMUL, ... |
 
-Programming is an upper bound (every cell once) and transfers between X2 and the fabric are not modelled (41 MB per
-image cross between them if activations are INT8), so the real time depends on the ReRAM programming time and the host
-link, both still open questions.
+Programming counts every cell once (the behavioral model). On silicon each 4-bit cell takes 2.665 program-and-verify
+pulses on average (the team's INT4 study), so the schedule also reports `silicon_estimate` with programming scaled by
+that. Transfers between X2 and the fabric are not modelled (41 MB per image cross between them if activations are INT8);
+the host link is still open (for their ZCU106 board the team found JTAG too slow and plans DMA with a descriptor ring).
+For comparison, the team's ZCU106 YOLO26n run needs 99,168 launches and about 35.8 s per image at 100 MHz; its 2,458
+INT8 weight tiles are about 9,830 tiles at 4 cells per weight, consistent with the 9,710 here.
 
 **Layer 0 on the X2 (`verification/tflite.py`; now covered by `x2c eval yolo-int8`).** The input of YOLO26n is pixel / 255, so
 the pixel byte is the quantised activation (scale 1/255, zero point 0) and layer 0 is an exact INT8 x INT8 layer:

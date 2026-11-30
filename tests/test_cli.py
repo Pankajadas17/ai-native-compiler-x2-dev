@@ -135,4 +135,4 @@ def test_collect_results_summarises_only_what_exists(tmp_path, monkeypatch):
     assert s["formal"]["passed"] == 1 and s["files"]["models"] == 3 and s["pipeline"] is None and s["tests"] is None
     assert (tmp_path / "results/models/deploy/mnist/run/edge_map.png").is_file()
     md = (tmp_path / "results/summary.md").read_text()
-    assert md == summary.read_text() and "TCAM: not part of this project" in md and "yolo" not in s["models"]
+    assert md == summary.read_text() and "FP4LLM" in md and "yolo" not in s["models"]
