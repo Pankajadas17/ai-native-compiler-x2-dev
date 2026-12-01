@@ -45,7 +45,24 @@ module x2_vector_tb;
   logic        ScanInCC = 1'b0, ScanInDL = 1'b0, ScanInDR = 1'b0, TM = 1'b0;
   wire         ScanOutCC;
 
+  // Wishbone side of the X2 IP (950101a+). Direct mode (interface_sel = 0) must ignore it.
+  // +WBNOISE=1 drives random Wishbone traffic every clock: the direct-interface results must not change.
+  logic        wbs_stb_i = 1'b0, wbs_cyc_i = 1'b0, wbs_we_i = 1'b0;
+  logic [3:0]  wbs_sel_i = 4'b0;
+  logic [31:0] wbs_dat_i = 32'b0, wbs_adr_i = 32'b0;
+  wire  [31:0] wbs_dat_o;
+  wire         wbs_ack_o;
+  integer      wb_noise = 0;
+  initial if (!$value$plusargs("WBNOISE=%d", wb_noise)) wb_noise = 0;
+  always @(negedge clk_i) if (wb_noise != 0) begin
+    // mostly well-formed writes to the IP's data address (0x3000_0004): config words, then SET/RESET/COMPUTE packets
+    wbs_stb_i <= ($random & 3) != 0; wbs_cyc_i <= ($random & 3) != 0; wbs_we_i <= ($random & 3) != 0;
+    wbs_sel_i <= (($random & 7) != 0) ? 4'hF : $random;
+    wbs_dat_i <= $random; wbs_adr_i <= (($random & 3) != 0) ? 32'h3000_0004 : $random;
+  end
+
   sky130_bmlabs_reram__cim32x32 dut (
+    .interface_sel(1'b0), .i_Levelsh_enable(1'b0),  // direct interface (X2 IP 950101a+)
     .clk_i(clk_i), .rst_i(rst_i),
     .i_cmd_valid(i_cmd_valid), .o_cmd_ready(o_cmd_ready),
     .i_mode(i_mode), .i_row_index(i_row_index), .i_col_index(i_col_index),
@@ -61,6 +78,7 @@ module x2_vector_tb;
     .o_program_readback_active(o_program_readback_active),
     .o_result_valid(o_result_valid), .i_result_ready(i_result_ready),
     .o_result_data(o_result_data), .o_result_last(o_result_last),
+    .wbs_stb_i(wbs_stb_i), .wbs_cyc_i(wbs_cyc_i), .wbs_we_i(wbs_we_i), .wbs_sel_i(wbs_sel_i), .wbs_dat_i(wbs_dat_i), .wbs_adr_i(wbs_adr_i), .wbs_dat_o(wbs_dat_o), .wbs_ack_o(wbs_ack_o),
     .ScanInCC(ScanInCC), .ScanInDL(ScanInDL), .ScanInDR(ScanInDR),
     .ScanOutCC(ScanOutCC), .TM(TM),
     .Iref(), .Vcc_read(), .Vcomp(), .Bias_comp2(), .Vcc_wl_read(),

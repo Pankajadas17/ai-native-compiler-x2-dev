@@ -3,19 +3,23 @@
   "status": "derived_from_chip_repo",
   "source": {
     "repo": "sky130-reram-fpga",
-    "commit": "e0790eb11a1e95914f2beb8f175396a0924144ed",
+    "commit": "7afd1c3b3b51393a5444c4319ae74d97c1106ab1",
     "submodules": {
-      "ip/fabulous-tiles": "0651993fdbd40d464a5f683881ba1e5c0db7b453",
-      "ip/sky130_bmlabs_reram": "cfa1cb85d5ab9d665dbbcaf79bb80c900fc09976"
+      "ip/fabulous-tiles": "a6274db9fce1ed18ff06e7d3c57265d7cdece483",
+      "ip/sky130_bmlabs_reram": "950101aa208f552ebcc2524230daccc329748701"
     },
     "files": {
       "ip/extra-tiles/primitives/RERAM_CIM_32x32/yosys/primitives/RERAM_CIM_32x32.v": "a86f5cb35c4ed0f46e928e48bc17542c2455945d913cbd591f120f6d76fe08e6",
-      "ip/sky130_bmlabs_reram/verilog/behavioral/sky130_bmlabs_reram__cim32x32.sv": "f182fef54a92e7ab97218df8c03148a4143373658ff70521efa67beae18afe44",
-      "user_designs/fabrics/classic_fabric_reram/constraints.pcf": "8edd16df67213d82bd36bf02541eecda68c346dfa479a0d1fda1d64b3cd89529",
-      "user_designs/fabrics/classic_fabric_reram/macro/sky130A/fabulous/.FABulous/bel.txt": "f2b682f1e3b2af1b637bbe75d6e4efcbfa8c07a5ef598106712ba86f2f03a6b5",
-      "user_designs/fabrics/classic_fabric_reram/macro/sky130A/fabulous/.FABulous/bel.v2.txt": "cf5a81c3bff1cb06ce1e2b4dcebc44a99f3f31694f259f4791db6a2a794ad49b"
+      "ip/sky130_bmlabs_reram/verilog/behavioral/sky130_bmlabs_reram__cim32x32.sv": "68a6b0d0eae1ed8a19d24ad31e50e6f395105405884b9697ccda7e431aedccdd",
+      "user_designs/fabrics/classic_fabric_reram/constraints.pcf": "8334cfcaa7851a25e9da4b3c85e32f445fbb6b13b057c7300e55b3b8f0c384e4",
+      "user_designs/fabrics/classic_fabric_reram/macro/sky130A/fabulous/.FABulous/bel.txt": "041190b8cc25f359ab143bbfd51bf8bd42706d2e0790a622b818bad7056d62c8",
+      "user_designs/fabrics/classic_fabric_reram/macro/sky130A/fabulous/.FABulous/bel.v2.txt": "5f5692660cceab1554eaf16513f847330b6a81baf100284f729e4d98865310d6"
     },
-    "input_digest": "626e26b0d8bfea9fec6744595ea722b03c9acaa5dd3c08dfed8cbaee5bfef877"
+    "input_digest": "713842d18e06d07d79e521b9fde5e81aef9b4bed141bb306b0ca016d6b01dd35",
+    "x2_model": {
+      "source": "chip repo",
+      "path": "ip/sky130_bmlabs_reram/verilog/behavioral/sky130_bmlabs_reram__cim32x32.sv"
+    }
   },
   "fabric": {
     "name": "classic_fabric_reram",
@@ -30,7 +34,8 @@
       "MACC_8x8_20": 18,
       "RAM_32x4_2R_1W": 36,
       "RERAM_CIM_32x32": 2,
-      "SYS_RESET": 1
+      "SYS_RESET": 1,
+      "WARMBOOT": 1
     }
   },
   "io": {
@@ -101,7 +106,15 @@
       "all[24]",
       "all[25]",
       "all[26]",
-      "all[27]"
+      "all[27]",
+      "all[28]",
+      "all[29]",
+      "all[30]",
+      "all[31]",
+      "all[32]",
+      "all[33]",
+      "all[34]",
+      "all[35]"
     ],
     "general_pin_sites": {
       "all[0]": "X0Y1/A",
@@ -111,27 +124,35 @@
       "all[4]": "X0Y3/A",
       "all[5]": "X0Y3/B",
       "all[6]": "X0Y4/A",
-      "all[7]": "X0Y5/B",
-      "all[8]": "X0Y6/A",
-      "all[9]": "X0Y6/B",
-      "all[10]": "X0Y7/A",
-      "all[11]": "X0Y7/B",
-      "all[12]": "X0Y8/A",
-      "all[13]": "X0Y8/B",
-      "all[14]": "X0Y9/A",
-      "all[15]": "X0Y9/B",
-      "all[16]": "X0Y10/A",
-      "all[17]": "X0Y10/B",
-      "all[18]": "X0Y11/A",
-      "all[19]": "X0Y11/B",
-      "all[20]": "X0Y12/A",
-      "all[21]": "X0Y12/B",
-      "all[22]": "X0Y13/A",
-      "all[23]": "X0Y13/B",
-      "all[24]": "X0Y14/A",
-      "all[25]": "X0Y14/B",
-      "all[26]": "X0Y15/A",
-      "all[27]": "X0Y15/B"
+      "all[7]": "X0Y4/B",
+      "all[8]": "X0Y5/A",
+      "all[9]": "X0Y5/B",
+      "all[10]": "X0Y6/A",
+      "all[11]": "X0Y6/B",
+      "all[12]": "X0Y7/A",
+      "all[13]": "X0Y7/B",
+      "all[14]": "X0Y8/A",
+      "all[15]": "X0Y8/B",
+      "all[16]": "X0Y9/A",
+      "all[17]": "X0Y9/B",
+      "all[18]": "X0Y10/A",
+      "all[19]": "X0Y10/B",
+      "all[20]": "X0Y11/A",
+      "all[21]": "X0Y11/B",
+      "all[22]": "X0Y12/A",
+      "all[23]": "X0Y12/B",
+      "all[24]": "X0Y13/A",
+      "all[25]": "X0Y13/B",
+      "all[26]": "X0Y14/A",
+      "all[27]": "X0Y14/B",
+      "all[28]": "X0Y15/A",
+      "all[29]": "X0Y15/B",
+      "all[30]": "X0Y16/A",
+      "all[31]": "X0Y16/B",
+      "all[32]": "X0Y17/A",
+      "all[33]": "X0Y17/B",
+      "all[34]": "X0Y18/A",
+      "all[35]": "X0Y18/B"
     },
     "other_pin_groups": {
       "For general tests": {
@@ -288,6 +309,7 @@
         "READ_DELAY": 160,
         "PROGRAM_DELAY": 360,
         "COMPUTE_DELAY": 450,
+        "ANALOG_STOP_DELAY": 240,
         "INITIAL_CELL_LEVEL": 3619
       },
       "modes": {

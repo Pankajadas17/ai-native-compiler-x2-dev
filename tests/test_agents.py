@@ -2030,6 +2030,8 @@ def _record(tmp_path, summary, log_text="", tools=()):
     ("configured fabric NOT exact", "R 3 17\nDONE 5 8 100", "fabric_results_differ"),
     ("error: ModuleNotFoundError: No module named 'fasm'", "", "build_python_module_missing"),
     ("vvp timed out after 300 s", "", "build_timed_out"),
+    # real log of the old X2 harness on the new X2 IP (950101a): interface_sel left open, no command accepted
+    ("X2 CHECK: FAIL", "F timeout waiting for cmd_ready before beat 0\nF beat 0 not accepted", "x2_interface_not_selected"),
 ])
 def test_build_triage_names_the_cause_of_the_first_failing_stage(tmp_path, summary, log_text, cause):
     from x2c.verification import debug as cd

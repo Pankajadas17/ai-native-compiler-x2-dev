@@ -272,6 +272,7 @@ def wrapper(design, netlist, out=None):
     for tile, inst in X2_TILES.items():
         f = lambda s: f"{inst}_{s}"
         L.append(f"""  sky130_bmlabs_reram__cim32x32 {inst} (
+    .interface_sel(1'b0), .i_Levelsh_enable(1'b0),  // direct interface (X2 IP 950101a+)
     .clk_i({f('CLK')}), .rst_i({f('RST')}), .i_cmd_valid({f('CMD_VALID')}), .o_cmd_ready({f('CMD_READY_m')}),
     .i_mode({f('MODE')}), .i_row_index({f('ROW_INDEX')}), .i_col_index({f('COL_INDEX')}), .i_pwm_data({f('PWM_DATA')}),
     .i_compute_last({f('COMPUTE_LAST')}), .i_compute_all_columns({f('COMPUTE_ALL_COLUMNS')}),
@@ -282,6 +283,7 @@ def wrapper(design, netlist, out=None):
     .o_error({f('err')}), .o_error_valid({f('ERROR_VALID_m')}), .o_operation_done({f('OPERATION_DONE_m')}),
     .o_program_readback_active({f('PROGRAM_READBACK_ACTIVE_m')}), .o_result_valid({f('RESULT_VALID_m')}),
     .i_result_ready({f('RESULT_READY')}), .o_result_data({f('rd')}), .o_result_last({f('RESULT_LAST_m')}),
+    .wbs_stb_i(1'b0), .wbs_cyc_i(1'b0), .wbs_we_i(1'b0), .wbs_sel_i(4'b0), .wbs_dat_i(32'b0), .wbs_adr_i(32'b0), .wbs_dat_o(), .wbs_ack_o(),
     .ScanInCC(1'b0), .ScanInDL(1'b0), .ScanInDR(1'b0), .ScanOutCC(), .TM(1'b0),
     .Iref(), .Vcc_read(), .Vcomp(), .Bias_comp2(), .Vcc_wl_read(), .Vcc_wl_set(), .Vbias(), .Vcc_wl_reset(), .Vcc_set(), .dc_bias());""")
     # The X2 settings must come out of the bitstream with the values the testbench expects.

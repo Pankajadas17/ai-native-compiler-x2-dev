@@ -80,6 +80,7 @@ module RERAM_CIM_32x32 #(
     assign #1 RESULT_DATA20 = rd[20];
     assign #1 ERROR0 = err[0]; assign #1 ERROR1 = err[1];   // the primitive exposes only bits 1:0 of the macro's 3-bit error
     sky130_bmlabs_reram__cim32x32 macro (
+        .interface_sel(1'b0), .i_Levelsh_enable(1'b0),  // direct interface (X2 IP 950101a+)
         .clk_i(CLK), .rst_i(RST),
         .i_cmd_valid(CMD_VALID), .o_cmd_ready(CMD_READY_m),
         .i_mode({MODE1, MODE0}),
@@ -94,6 +95,7 @@ module RERAM_CIM_32x32 #(
         .o_error(err), .o_error_valid(ERROR_VALID_m), .o_operation_done(OPERATION_DONE_m),
         .o_program_readback_active(PROGRAM_READBACK_ACTIVE_m),
         .o_result_valid(RESULT_VALID_m), .i_result_ready(RESULT_READY), .o_result_data(rd), .o_result_last(RESULT_LAST_m),
+        .wbs_stb_i(1'b0), .wbs_cyc_i(1'b0), .wbs_we_i(1'b0), .wbs_sel_i(4'b0), .wbs_dat_i(32'b0), .wbs_adr_i(32'b0), .wbs_dat_o(), .wbs_ack_o(),
         .ScanInCC(1'b0), .ScanInDL(1'b0), .ScanInDR(1'b0), .ScanOutCC(), .TM(1'b0),
         .Iref(), .Vcc_read(), .Vcomp(), .Bias_comp2(), .Vcc_wl_read(), .Vcc_wl_set(), .Vbias(), .Vcc_wl_reset(), .Vcc_set(), .dc_bias()
     );

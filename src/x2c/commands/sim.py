@@ -52,7 +52,7 @@ def simulate(repo, out, scenarios):
     for sc in scenarios:
         t0 = time.time()
         r = subprocess.run(["vvp", "-n", str(vvp), f"+VECTORS={out / (sc.name + '.vec')}",
-                            f"+LOG={out / (sc.name + '.sim.txt')}"], capture_output=True, text=True)
+                            f"+LOG={out / (sc.name + '.sim.txt')}", *getattr(sc, "plusargs", ())], capture_output=True, text=True)
         (out / (sc.name + ".vvp.txt")).write_text(r.stdout + r.stderr)
         timings[sc.name] = round(time.time() - t0, 1)
         print(f"  simulated {sc.name:22s} {timings[sc.name]:6.1f} s")

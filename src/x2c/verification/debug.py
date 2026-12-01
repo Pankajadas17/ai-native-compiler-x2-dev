@@ -772,6 +772,10 @@ BUILD_CAUSES = {
                                     "fix": "uv sync --all-extras, or uv run --with <package> as the stage's command says"},
     "build_input_missing": {"suspect": "an input the stage reads is not there (BMsemi_Model, the chip repo, a bundle or bitstream)",
                             "fix": "run the stage that makes it first, or clone the pinned repositories (config/external_repos.json)"},
+    "x2_interface_not_selected": {"suspect": "the X2 never accepted a command: the X2 IP has new pins (two interfaces since "
+                                             "950101a) and the direct interface is not selected (interface_sel left open)",
+                                  "fix": "connect the X2's new pins as the chip's src/fabric_wrapper.sv does: interface_sel = 0, "
+                                         "i_Levelsh_enable = 0, Wishbone inputs 0; then x2c chip profile and x2c recheck"},
     "build_timed_out": {"suspect": "the stage ran out of time (a simulation that never finished, or a slow machine)",
                         "fix": "read the end of the stage log; a hang in simulation usually means a signal never became defined"},
     "fabric_x2_settings_wrong": {"suspect": "the X2 settings that come out of the fabric's configuration bits differ from the engine's",
@@ -789,6 +793,7 @@ BUILD_RULES = [      # (cause, regular expression on the stage summary + log tai
     ("build_python_module_missing", r"No module named|ModuleNotFoundError|has no \["),
     ("build_tool_missing", r"not on PATH|command not found|missing: (yosys|nextpnr|iverilog|verilator|sby)"),
     ("build_input_missing", r"not found|No such file|clone it|BMsemi_Model \(clone"),
+    ("x2_interface_not_selected", r"waiting for cmd_ready|beat \d+ not accepted|interface_sel"),
     ("build_timed_out", r"timed out|TimeoutExpired|did not finish"),
     ("fabric_results_differ", r"configured fabric NOT exact|CONFIGURED FABRIC NOT EXACT"),
     ("chip_flow_failed", r"flow failed|over_capacity|pin_budget|synth.*error|bitstream audit"),

@@ -8,6 +8,7 @@ configured fabric RTL; nothing on silicon yet ([what is not proven](#not-proven-
 - [At a glance](#at-a-glance)
 - [A real detector, fully INT8: YOLO26n](#a-real-detector-fully-int8-yolo26n)
 - [Three models deployed and run](#three-models-deployed-and-run)
+- [The 1-bit hardware path and the new X2 IP](#the-1-bit-hardware-path-and-the-new-x2-ip)
 - [The engine: two X2 blocks](#the-engine-two-x2-blocks)
 - [The engine's bitstream on the configured fabric](#the-engines-bitstream-on-the-configured-fabric)
 - [Chip builds](#chip-builds)
@@ -24,7 +25,8 @@ configured fabric RTL; nothing on silicon yet ([what is not proven](#not-proven-
 |---|---|---|
 | YOLO26n (fully INT8, 640 x 640) | all 102 convs exact on the X2 path; all 440 ops exact chained; new images: 0 of 1800 output values differ from TFLite | `x2c eval yolo-int8`, `x2c deploy --tflite`, `x2c run` |
 | Deployment | MobileNetV2 17/17 layers exact on the engine RTL; MNIST, DeepGate exact | `x2c deploy --sim` |
-| Engine | 1790/2160 logic cells, 35/36 pins, both X2, 15.3 MHz; two blocks cut latency 43-54 %; cycle model within 0.04 % | `x2c build`, `x2c sim engine2 --sim` |
+| Engine (1-bit, the deployment engine) | 710/2160 logic cells, 35/36 pins, both X2, 17.1 MHz on chip 7afd1c3; two blocks cut latency 43-54 %; cycle model within 0.04 % | `x2c build --example x2_engine2`, `x2c sim engine2 --sim` |
+| 1-bit = 4-bit | every tensor of the 1-bit chip program identical to the 4-bit model on a new input (3 models) | `x2c run --random 1` |
 | Formal | 23/23 proofs and checks | `x2c formal` |
 | Configured fabric | MNIST's whole chip program exact with the engine's real bitstream in the chip's fabric RTL (1568 reads, 515,441 cycles); X2 settings come out of the bitstream; 2/2 wrong bitstreams rejected | `x2c sim fabric --controls` |
 | Pipeline | 12/12 stages | `x2c pipeline` |
@@ -65,6 +67,36 @@ route (the 4-bit replay of the same bundle).
 | MNIST edge filter | 1 | exact | full 28 x 28 exact, 461,564 cycles | exact (RTL, 7 s) | 32.8 ms |
 | DeepGate | 10 | all exact | 2 small layers simulated; 8 stay on the 4-bit path (640 1-bit tiles each) | exact (Python engine) | 13.8 s: the weights cannot stay resident |
 
+## The 1-bit hardware path and the new X2 IP
+
+The chip's X2 stores one bit per cell, so the hardware gets the 1-bit form of every model: 16 cells per INT8 weight
+(two signed banks of 8 binary digits), the engine adding the digit results with their place values. Since G68 the
+pipeline's deployment engine is the 1-bit `x2_engine2`, and every bundle carries its bitstream (`engine/x2_engine2.bit`).
+
+Chip `sky130-reram-fpga` 7afd1c3 with X2 IP `sky130_bmlabs_reram` 950101a (the version the chip uses since 2026-11-26):
+
+| check | result | command |
+|---|---|---|
+| Python X2 golden == the new X2 model | 5/5 scenarios exact, including `wishbone_noise`: direct mode ignores random Wishbone writes to the X2's address (a bench copy that lets the X2 listen for 20 µs changes 24 results) | `x2c sim x2 --sim` |
+| 1-bit engine bitstream | 710/2160 cells, 35/36 pins, both X2, V0 audit 18220/18220, 17.09 MHz (OSS CAD Suite 2026-11-18, as in CI; 17.86 MHz with the 2026-11-28 nightly) | `x2c build --example x2_engine2` |
+| the engine's real bitstream on the new configured fabric | MNIST's whole chip program exact (1568 reads, 515,441 cycles), X2 settings from the bitstream, 2/2 wrong bitstreams rejected | `x2c sim fabric --workload mnist --controls` |
+| 1-bit chip program == 4-bit model | new random input, every tensor identical: MobileNetV2 21/21, MNIST 2/2 (engine RTL), DeepGate 10/10 | `x2c run deploy/<m> --random 1` |
+| deployments | MobileNetV2 17/17 layers exact on the engine RTL; MNIST, DeepGate exact; all bundles replay | `x2c pipeline` |
+
+Latency, A1's plan scheduled over both blocks at 14 MHz (`latency_1bit` in each deploy report):
+
+| model | 1-bit cells (the chip) | 4-bit cells (software setting) |
+|---|---|---|
+| MobileNetV2 | 963 ms | 254 ms |
+| MNIST edge filter | 32.8 ms | 32.8 ms (its weights are already 0/1) |
+| DeepGate | 55.2 s | 13.8 s |
+
+1-bit needs 4x the cells of 4-bit, so programming takes about 4x longer; compute is unchanged.
+
+The new X2 IP has a second interface (Wishbone) chosen by `interface_sel`. The harnesses now tie the new pins as the
+chip's `src/fabric_wrapper.sv` does. Left open, the X2 accepts no command: the old bench on the new model logs
+`F timeout waiting for cmd_ready` on every beat; A3's build triage names it `x2_interface_not_selected`.
+
 ## The engine: two X2 blocks
 
 
@@ -100,16 +132,16 @@ The 4-bit cell mode cannot be run this way: the chip team's X2 model is 1-bit.
 
 | design | logic cells | pins | X2 | Fmax | V0 bitstream audit |
 |---|---|---|---|---|---|
-| `x2_engine2` (1-bit) | 710 / 2160 | 35 / 36 | 2 / 2 | 16.7 MHz | 18177/18177 bits |
-| `x2_engine2_4bit` (the deployment engine) | 1790 / 2160 | 35 / 36 | 2 / 2 | 15.3 MHz | 47451/47451 bits |
+| `x2_engine2` (1-bit, the deployment engine) | 710 / 2160 | 35 / 36 | 2 / 2 | 17.1 MHz (chip 7afd1c3) | 18220/18220 bits |
+| `x2_engine2_4bit` (4-bit software setting) | 1790 / 2160 | 35 / 36 | 2 / 2 | 15.2 MHz (chip 7afd1c3) | 47582/47582 bits |
 | A2's operators (`relu8`, `add8_sat`, `requant_i32_i8`) | per operator | ≤ 36 | — | ≥ 14 MHz | complete; netlist simulation = NumPy |
 
 The first 4-bit engine reached only 7.8 MHz (an accumulator multiplexer and a 32-bit adder in one clock); a registered
 read stage with forwarding fixed it. Source: `x2c build --example x2_engine2_4bit`, [chip.md](internals.md#the-chip-profile-flow-and-bitstream-audit).
 
 Timing depends on the tool build: fmax is nextpnr's estimate, and placement changes between nightly builds. The
-numbers here come from OSS CAD Suite 2026-11-18 (CI pins it). The same 4-bit engine source gives 15.31 MHz with that
-build and 12.66 MHz with the 2026-11-28 nightly, so its margin above 14 MHz is not guaranteed across tool versions.
+numbers here come from OSS CAD Suite 2026-11-18 (CI pins it). The same 4-bit engine source gives 15.17 MHz with that
+build and 12.29 MHz with the 2026-11-28 nightly (chip 7afd1c3), so its margin above 14 MHz is not guaranteed across tool versions.
 
 ## The conv epilogue on the chip
 
@@ -183,8 +215,8 @@ Details: [verification.md](internals.md#verification).
 4. Finishing conv outputs on the chip (requant + SiLU) reaches only the convs whose sum fits one 32-row tile: 16 of
    YOLO26n's 102, 3.8 % of its read-back. More crossbar rows, or partial-sum storage next to the engine, would change
    that.
-5. The 4-bit engine's timing margin depends on the nextpnr build: 15.31 MHz with OSS CAD Suite 2026-11-18, 12.66 MHz
-   with the 2026-11-28 nightly (needs 14). Real silicon timing needs the chip's own timing data.
+5. The 4-bit engine's timing margin depends on the nextpnr build: 15.17 MHz with OSS CAD Suite 2026-11-18, 12.29 MHz
+   with the 2026-11-28 nightly (needs 14). The 1-bit deployment engine keeps its margin with both (17.09 / 17.86 MHz). Real silicon timing needs the chip's own timing data.
 6. Still needed from the team: the 4-bit cell programming commands and cell rule, ReRAM programming time, what drives
    the pins on a real board, and how INT8 values become PWM.
 
@@ -193,6 +225,6 @@ Details: [verification.md](internals.md#verification).
 - the configured fabric with timing (it is simulated without delays), and the operators on the configured fabric;
 - timing-annotated simulation, and timing across nextpnr versions (see the chip builds above);
 - silicon;
-- the 4-bit cell rule, which is assumed (the chip's X2 model is 1-bit; all 1-bit results are computed);
+- the 4-bit cell rule, which is assumed; 4-bit is a software setting (the chip's X2 stores 1 bit; all 1-bit results are computed);
 - the engine beyond 10 clocks in the bounded check;
 - the agents with more than one model, and on designs or bugs from real users.

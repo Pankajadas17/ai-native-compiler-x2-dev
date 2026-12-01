@@ -12,13 +12,18 @@ The deployment engine uses the following primitives of the fabric:
 |    Primitive    | Available | Used |                              Role                              |
 |:---------------:|:---------:|:----:|:--------------------------------------------------------------:|
 | RERAM_CIM_32x32 | 2         | 2    | Matrix-vector products (convolutions, fully connected layers). |
-| FABULOUS_LC     | 2160      | 1790 | Command sequencer, read pipeline, accumulator banks.           |
+| FABULOUS_LC     | 2160      | 710  | Command sequencer, read pipeline, accumulator banks.           |
 | IOBUF           | 36        | 35   | Host interface: clock, reset, command beats, results.          |
 | MACC_8x8_20     | 18        | 0    | Used by the requantization operator.                           |
 | GBUF            | 4         | 1    | Clock.                                                         |
 
 The engine bitstream is the same for every model. A model is deployed by programming the X2 cells and running a host
 program; matrix operations run on the X2, all other operators on the host.
+
+The X2 stores one bit per cell, so the hardware path uses **1-bit cells**: each INT8 weight becomes 16 cells (a positive
+and a negative bank, 8 binary digits each), and the engine adds the digit results with their place values. The compiler
+also keeps a 4-bit cell setting (4 cells per weight) for software studies. The pipeline proves on every run that the
+1-bit chip program produces exactly the same tensors as the 4-bit model.
 
 The compilation flow:
 
@@ -39,7 +44,7 @@ The compilation flow:
 >
 > ```console
 > git clone https://github.com/mole99/sky130-reram-fpga
-> git -C sky130-reram-fpga checkout e0790eb11a1e95914f2beb8f175396a0924144ed
+> git -C sky130-reram-fpga checkout 7afd1c3b3b51393a5444c4319ae74d97c1106ab1
 > git -C sky130-reram-fpga submodule update --init --recursive
 > ```
 
@@ -183,13 +188,15 @@ Every stage is checked against an independent reference:
 | Other `.tflite` models   | MobileNetV2/V3, EfficientNet-B0, MLP, CNNs, 1-D audio: bit-exact.                |
 | TCAM                     | Every search identical to the team's reference implementation.                  |
 | Deployment on the RTL    | MobileNetV2: 17/17 layers bit-exact, 4.30 M cycles, A1 estimate within 0.004 %. |
-| Engine bitstream         | 1790/2160 cells, 35/36 pins, 15.3 MHz, audited bit for bit.                     |
+| Engine bitstream (1-bit) | 710/2160 cells, 35/36 pins, 17.1 MHz, audited bit for bit.                      |
+| 1-bit = 4-bit            | Every tensor of the 1-bit chip program identical to the 4-bit model, new inputs. |
+| X2 interfaces            | Direct mode ignores random Wishbone traffic (the X2 IP's second interface).     |
 | Configured fabric        | MNIST's chip program bit-exact with the engine's bitstream in the chip's fabric RTL. |
 | Formal proofs            | 23/23; found a signed-multiply bug in the stock multiplier techmap.             |
 | Mutation testing         | Injected bugs caught: RTL checkers 107/107, compiler 1395/1395.                  |
 
-Not yet covered: timing-annotated simulation, silicon, and the 4-bit cell mode (assumed; the chip team's X2 model is
-1-bit, so the configured-fabric check runs the 1-bit engine). See [docs/results.md](docs/results.md) for every result and its evidence level.
+Not yet covered: timing-annotated simulation and silicon. The 4-bit cell mode is a software setting only: the chip's X2
+stores 1 bit. See [docs/results.md](docs/results.md) for every result and its evidence level.
 
 ## Agents
 

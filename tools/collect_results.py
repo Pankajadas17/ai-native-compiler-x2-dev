@@ -129,6 +129,9 @@ def models_summary():
         pa = r.get("programming_accuracy") or {}
         if pa:
             m["weak_cells_percent"], m["wrong_cells_percent_at_least"] = pa.get("weak_share_percent"), pa.get("expected_wrong_percent_at_least")
+        l1 = r.get("latency_1bit") or {}
+        if l1.get("latency_us") is not None:
+            m["latency_us_1bit"] = l1["latency_us"]
         si = (r.get("a1") or {}).get("silicon_estimate") or {}
         if si:
             m["latency_us"], m["latency_us_silicon_estimate"] = (r.get("a1") or {}).get("latency_us"), si.get("latency_us")
@@ -322,11 +325,19 @@ def markdown(s):
                      f"MNIST chip program {'exact' if fab.get('ok') else 'NOT exact'} ({fab.get('reads')} reads); "
                      f"X2 settings from the bitstream {'ok' if fab.get('settings') else 'WRONG'}; "
                      f"wrong bitstreams rejected {fab.get('controls')}"))
-    eng = (s["efpga"]["designs"] or {}).get("x2_engine2_4bit")
+    designs = s["efpga"]["designs"] or {}
+    eng = designs.get("x2_engine2")
     if eng:
-        rows.append(("Deployment engine (eFPGA)", _mark(eng.get("status") == "ok"),
-                     f"{eng.get('logic_cells')}/2160 logic cells · {eng.get('pins')}/36 pins · {eng.get('fmax_mhz')} MHz · "
+        rows.append(("Deployment engine (eFPGA, 1-bit cells)", _mark(eng.get("status") == "ok" and eng.get("meets_project_clock") is not False),
+                     f"`x2_engine2`: {eng.get('logic_cells')}/2160 logic cells · {eng.get('pins')}/36 pins · {eng.get('fmax_mhz')} MHz · "
                      f"bitstream audit {eng.get('v0_audit')}"))
+    run = (_json("reports/pipeline/report.json") or {})
+    st_run = next((x for x in run.get("stages", []) if x.get("key") == "run" and x.get("status") == "ran"), None)
+    if st_run and isinstance(st_run.get("facts"), dict):
+        fr = {k: v for k, v in st_run["facts"].items() if isinstance(v, dict) and "steps_exact" in v}
+        if fr:
+            rows.append(("1-bit chip program = 4-bit model", _mark(all(v.get("ok") for v in fr.values())),
+                         "new random input, every tensor: " + ", ".join(f"{k} {v['steps_exact']}" for k, v in fr.items())))
     f = s.get("formal")
     if f:
         rows.append(("Formal proofs + lint", _mark(not f["failed"]), f"{f['passed']}/{f['total']}"))
@@ -355,7 +366,9 @@ def markdown(s):
             if "searches" in m:
                 note.append(f"{m['searches']} searches, {m['hits']} hits" + (", Verilog X2 equal" if m.get("verilog_x2") else ""))
             run = _mark(m.get("run_ok")) + (f" {'; '.join(note)}" if note else "")
-            lat = _us(m.get("latency_us")) + (f" · {_us(m['latency_us_silicon_estimate'])} est." if m.get("latency_us_silicon_estimate") else "")
+            lat = ((f"{_us(m['latency_us_1bit'])} · 4-bit {_us(m.get('latency_us'))}" if m.get("latency_us_1bit") is not None
+                    else _us(m.get("latency_us")))
+                   + (f" · {_us(m['latency_us_silicon_estimate'])} 4-bit est." if m.get("latency_us_silicon_estimate") else ""))
             x2 = (f"{m['x2_ops']} matrix op{'s' if m['x2_ops'] != 1 else ''}" if isinstance(m.get("x2_ops"), int)
                   else (m.get("x2_ops") or NA))
             if m.get("host_by_tflite"):
@@ -364,7 +377,8 @@ def markdown(s):
             outs = ", ".join(f"`{o}`" for o in m.get("outputs") or []) or NA
             L.append(f"| **{n}** | {_mark(m.get('deployed_ok'))} | {run} | {kind} | {x2} | {m.get('reference', NA)} | {lat} | {outs} |")
         weak = [f"{n} {m['weak_cells_percent']} %" for n, m in ms.items() if m.get("weak_cells_percent")]
-        L += ["", "\\* A1's schedule at the chip clock; *est.* = programming × 2.665 verify pulses per 4-bit cell (team's INT4 study)."
+        L += ["", "\\* A1's schedule at the chip clock with 1-bit cells (the chip's X2), then the 4-bit software setting; "
+              "*est.* = 4-bit programming × 2.665 verify pulses per cell (team's INT4 study)."
               + (f" Cells on the unreliable levels 14/15: {', '.join(weak)}." if weak else "")]
         if s.get("not_in_project"):
             L += ["Not deployed by x2c: " + "; ".join(s["not_in_project"].values()) + "."]

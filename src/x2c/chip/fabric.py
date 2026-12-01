@@ -384,8 +384,9 @@ FROZEN = {
     "repo": "mole99/sky130-reram-fpga",
     "pdk": "sky130A",
     "resources": {"logic_cells": 2160, "pins": 36, "ram32x4": 36, "macc": 18, "x2_blocks": 2, "gbuf": 4, "sys_reset": 1},
-    "pin_note": "constraints.pcf all[0]..all[27] are example pin assignments: not the I/O capacity (36 IOBUF sites) "
-                "and not a 28-bit data bus. Clock, reset, control and data lines all use I/O sites.",
+    "pin_note": "constraints.pcf all[...] are example pin assignments (all[0]..all[35] since chip 7afd1c3, all[0]..all[27] "
+                "before): the capacity is the 36 IOBUF sites, and they are not a data bus. Clock, reset, control and data "
+                "lines all use I/O sites.",
     "source": "team spec 2026-11-26; numbers re-derived from the chip repo by x2c chip profile (check_profile)",
 }
 

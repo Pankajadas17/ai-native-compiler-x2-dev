@@ -100,7 +100,7 @@ def test_sim_stand_in_wires_the_macro_like_the_chip(repo):
     want = _connections(chip, "sky130_bmlabs_reram__cim32x32 reram_0 (")
     stand_in = (ROOT / "hardware" / "verify" / "RERAM_CIM_32x32_sim.v").read_text()
     got = _connections(stand_in, "sky130_bmlabs_reram__cim32x32 macro (")
-    assert got == want and len(want) == 44
+    assert got == want and len(want) == 54          # 44 + interface_sel, i_Levelsh_enable, 8 Wishbone (X2 IP 950101a)
 
 
 def test_primitive_exposes_two_of_three_error_bits(repo):
@@ -1241,6 +1241,23 @@ def test_synthetic_chains(tmp_path, workload):
     assert rc == 0 and r["ok"] and "SYNTHETIC" in r["model"]
 
 
+def test_deploy_reports_the_1bit_latency_and_bundles_the_1bit_engine(tmp_path):
+    rc, out, r = deploy(tmp_path, "deepgate", "--synthetic")
+    assert D.ENGINE == "x2_engine2" and r["engine_bitstream"]["design"] == "x2_engine2"   # the chip's cells: 1 bit
+    l1 = r["latency_1bit"]
+    assert l1["latency_us"] > 0 and l1["latency_cycles"] > 0, l1
+    assert l1["latency_us"] >= r["a1"]["latency_us"]      # 16 cells per weight instead of 4: never faster than 4-bit
+
+
+def test_wishbone_noise_scenario_is_the_random_commands_with_noise_on():
+    from x2c.chip.x2 import scenario_random, scenario_wishbone_noise
+    w = scenario_wishbone_noise()
+    assert w.plusargs == ("+WBNOISE=1",) and w.beats == scenario_random(11).beats
+    assert w.expected() == scenario_random(11).expected()   # direct mode: the same results as without the noise
+    assert "WBNOISE" in (ROOT / "hardware" / "verify" / "x2_vector_tb.sv").read_text()
+    assert ".interface_sel(1'b0)" in (ROOT / "hardware" / "verify" / "x2_vector_tb.sv").read_text()
+
+
 def test_engine_bitstream_is_bundled_when_built(tmp_path):
     rc, out, r = deploy(tmp_path, "mnist", "--synthetic")
     built = (D.ROOT / "chip_build" / D.ENGINE / f"{D.ENGINE}.bit").is_file()
@@ -1248,7 +1265,7 @@ def test_engine_bitstream_is_bundled_when_built(tmp_path):
     if built:
         assert (out / "engine" / "design.pcf").is_file()                     # the pin map travels with the bitstream
     else:
-        assert "x2c build --example x2_engine2_4bit" in r["engine_bitstream"]["build"]
+        assert "x2c build --example x2_engine2" in r["engine_bitstream"]["build"]
 
 
 def chip_repo_present():

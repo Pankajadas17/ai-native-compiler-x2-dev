@@ -1148,14 +1148,15 @@ def test_real_profile_numbers(real):
     _, p, _, _ = real
     assert p["fabric"]["grid"] == {"columns": 21, "rows": 20}
     assert p["fabric"]["resources"] == {"FABULOUS_LC": 2160, "GBUF": 4, "IOBUF": 36, "MACC_8x8_20": 18,
-                                        "RAM_32x4_2R_1W": 36, "RERAM_CIM_32x32": 2, "SYS_RESET": 1}
+                                        "RAM_32x4_2R_1W": 36, "RERAM_CIM_32x32": 2, "SYS_RESET": 1,
+                                        "WARMBOOT": 1}       # chip 7afd1c3 added the WARMBOOT primitive
     x2 = p["x2"]
     assert (x2["count"], x2["rows"], x2["cols"]) == (2, 32, 32)
     assert x2["sites"] == ["X20Y6/A", "X20Y14/A"]
     assert (x2["pwm_bits"], x2["result_bits"], x2["config_bits_per_block"]) == (8, 21, 93)
     assert [f["width"] for f in x2["behavioral_model"]["result_format_msb_first"]] == [2, 5, 14]
     assert x2["behavioral_model"]["modes"] == {"RESET": 0, "READ": 1, "COMPUTE": 2, "SET": 3}
-    assert p["io"]["general_pins"] == [f"all[{i}]" for i in range(28)]
+    assert p["io"]["general_pins"] == [f"all[{i}]" for i in range(36)]   # chip 7afd1c3: every IOBUF site has an example pin
 
 
 def test_real_run_leaves_repo_untouched(real):
@@ -1949,9 +1950,10 @@ def test_the_frozen_budget_is_what_the_chip_repo_gives():
     assert any("macc" in e for e in fb.check_profile(changed))
 
 
-def test_the_28_example_pins_are_not_the_capacity():
+def test_example_pins_and_the_pin_capacity():
+    """The capacity is the 36 IOBUF sites; constraints.pcf's all[...] entries are examples (28 before chip 7afd1c3, now 36)."""
     profile = json.loads((ROOT / "config" / "chip_profile.json").read_text())
-    assert len(profile["io"]["general_pins"]) == 28 and profile["io"]["iobuf_sites"] == 36
+    assert len(profile["io"]["general_pins"]) == 36 and profile["io"]["iobuf_sites"] == 36
     assert fb.FROZEN["resources"]["pins"] == 36
 
 

@@ -46,7 +46,7 @@ It models what the block returns (mode, column, count, last), not cycle timing.
    `reram_cim_32x32` example design) the ceiling is 255.
 
 #### Check
-`x2c sim x2 --sim` (Linux) writes 4 scenarios to `chip_build/x2_check/`, simulates the
+`x2c sim x2 --sim` (Linux) writes 5 scenarios to `chip_build/x2_check/`, simulates the
 behavioral model with `hardware/verify/x2_vector_tb.sv`, and compares every result with the golden model.
 
 | Scenario | Covers |
@@ -55,6 +55,9 @@ behavioral model with `hardware/verify/x2_vector_tb.sv`, and compares every resu
 | binary_matmul_32x32 | full array, 0/1 weights, `y = x @ W` for 4 vectors (also checked with plain Python) |
 | zero_parameters | all parameters 0: ceiling 255, saturation |
 | random_mixed | 120 random operations with random parameters (53 saturated results) |
+| wishbone_noise | 120 random operations while random, mostly well-formed Wishbone writes hit the X2's data address (`+WBNOISE=1`). Since IP 950101a the X2 has two interfaces; in direct mode (`interface_sel = 0`) the results must not change. A copy of the bench that lets the X2 listen to Wishbone for 20 µs changes 24 results, so the check can fail |
+
+The X2 IP 950101a (chip 7afd1c3) added `interface_sel`, `i_Levelsh_enable`, a Wishbone port and `VCC_SNEAK`. Every harness that instantiates the X2 (`x2_vector_tb.sv`, `RERAM_CIM_32x32_sim.v`, the configured-fabric wrapper) ties them as the chip's `src/fabric_wrapper.sv` does: direct mode, level shifters enabled, Wishbone inputs 0. With `interface_sel` left open the X2 accepts no command (`F timeout waiting for cmd_ready`); A3's build triage names this cause (`x2_interface_not_selected`).
 
 `tests/test_x2.py` replays bundled simulator logs (`x2_check/` in `tests/fixtures.zip`) so it runs
 without Icarus, and plants 9 bugs in the golden model to show the logs catch each of them.
@@ -257,8 +260,8 @@ so the old `slice` pin is gone.
 
 | design | logic cells | X2 | Fmax (nextpnr, 12 MHz target) | V0 audit |
 |---|---|---|---|---|
-| x2_engine2 (1-bit) | 710 / 2160 | 2 / 2 | 16.7 MHz | 18177/18177 |
-| x2_engine2_4bit | 1790 / 2160 | 2 / 2 | 15.3 MHz | 47451/47451 |
+| x2_engine2 (1-bit, the deployment engine) | 710 / 2160 | 2 / 2 | 16.7 MHz (chip e0790eb); 17.1 MHz (chip 7afd1c3) | 18177/18177; 18220/18220 |
+| x2_engine2_4bit (software setting) | 1790 / 2160 | 2 / 2 | 15.3 MHz (chip e0790eb); 15.2 MHz (chip 7afd1c3) | 47451/47451; 47582/47582 |
 
 The first version failed 4-bit timing at 7.8 MHz: an accumulator multiplexer and a 32-bit adder in one clock. The read
 stage with forwarding fixed it. 4-bit is size- and timing-checked only, because the chip's X2 model computes 1-bit cells.
@@ -488,7 +491,7 @@ repo's own recipe (`user_designs/makefile.include`, unchanged), in `chip_build/<
 #### Steps
 1. Copy the RTL to `chip_build/<name>/rtl/`, write a Makefile that includes the repo recipe.
 2. `make synth`, then read the top module's ports from the netlist.
-3. **Pin budget**: one IOBUF site per port bit; the fabric has **36**. (The 28 `all[...]` names in
+3. **Pin budget**: one IOBUF site per port bit; the fabric has **36**. (The `all[...]` names (36 since chip 7afd1c3, 28 before) in
    the repo's `constraints.pcf` are example assignments only, as the team confirmed.) Over budget
    -> stop with `pin_budget_exceeded`: the operator needs a narrower transfer protocol
    (serialised or multiplexed), which costs extra transfers.
@@ -738,8 +741,8 @@ Every A1 plan carries `plan["efpga"]`, and `validate_partition` recomputes it an
   measured per block on real chip builds and summed (an estimate until the combined design is built).
 - **pins by role:** parsed from the Verilog of the design that holds the blocks. The engine alone
   (`x2_engine2_4bit.v`): clock 1, reset 1, control 7, select 6, data in 12, data out 8 = 35 of 36. The engine with
-  the operators (`x2_engine2_ops.v`, below): + `op_sel` = **36 of 36**. The 28 `all[...]` entries in
-  `constraints.pcf` are example assignments, not the capacity. Operators without the engine keep their own measured
+  the operators (`x2_engine2_ops.v`, below): + `op_sel` = **36 of 36**. The `all[...]` entries in
+  `constraints.pcf` (36 since chip 7afd1c3, 28 before) are example assignments; the capacity is the 36 IOBUF sites. Operators without the engine keep their own measured
   pins, so they add up (ReLU 17 + add 25 = 42: does not fit).
 - **how data crosses the pins:** commands are **serialized** (22 bits in 2 beats over the 12-bit `cmd_data`); results
   are **multiplexed** (`acc_sel` + `byte_sel` pick one of 64 byte positions on the 8-bit `acc_byte`). The widths are

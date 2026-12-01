@@ -27,14 +27,14 @@ import x2c.verification.tflite as T
 # ====================================================================================================
 # x2c deploy
 # ====================================================================================================
-_DOC_deploy = "Deploy an AI model onto the BM Labs chip (sky130-reram-fpga: X2 crossbars + FABulous eFPGA) and verify the deployment.\n\n    x2c deploy --workload mobilenetv2                 # VS Code terminal: plan + 4-bit X2 path + bundle\n    x2c deploy --workload deepgate                    #   (real INT8 weights and requantization from BMsemi_Model)\n    x2c deploy --workload mnist\n    x2c deploy --workload mobilenetv2 --sim          # Ubuntu terminal: also every layer on the 1-bit two-block engine\n    x2c deploy --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --synthetic   # without BMsemi_Model\n    x2c deploy --tflite model.tflite                  # ANY fully INT8 .tflite (YOLO26n...): commands/deploy.py\n\nWhat it does (the agents' roles in brackets):\n  1. IR of the model (BMsemi compiler graph / chain workload, or --ir JSON)\n  2. [A1] partition (matrix ops -> X2, the rest -> eFPGA/host) + the X2 tile schedule over both blocks\n  3. INT8 network: module kinds inferred, BN folded, ReLU6 -> clamp, residual adds, pool (compiler/int8_net.py)\n  4. run on the X2 path, every tensor compared with an independent golden model:\n       4-bit cells (the project's setting) in Python, ASSUMED cell rule sum(pwm*level);  --sim: 1-bit on the two-block\n       engine in Icarus (the chip repo's X2 model), cycles measured\n  5. [A4] chip status: the engine bitstream (x2_engine2_4bit: 35/36 pins, both X2, audited) and what is still missing\n  6. bundle deploy/<workload>/: plan.json, host_program.json, x2_program.npz (cell levels per tile), expected.npz,\n     report.json, and the engine bitstream when it has been built (Ubuntu: x2c build --example x2_engine2_4bit)\nThe engine bitstream is the same for every model; a model is deployed by programming the X2 cells and running the host program.\nEvidence: Python X2 model (4-bit) + RTL simulation with the BM behavioral X2 (1-bit); NOT the configured fabric, NOT silicon."
+_DOC_deploy = "Deploy an AI model onto the BM Labs chip (sky130-reram-fpga: X2 crossbars + FABulous eFPGA) and verify the deployment.\n\n    x2c deploy --workload mobilenetv2                 # VS Code terminal: plan + 4-bit X2 path + bundle\n    x2c deploy --workload deepgate                    #   (real INT8 weights and requantization from BMsemi_Model)\n    x2c deploy --workload mnist\n    x2c deploy --workload mobilenetv2 --sim          # Ubuntu terminal: also every layer on the 1-bit two-block engine\n    x2c deploy --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --synthetic   # without BMsemi_Model\n    x2c deploy --tflite model.tflite                  # ANY fully INT8 .tflite (YOLO26n...): commands/deploy.py\n\nWhat it does (the agents' roles in brackets):\n  1. IR of the model (BMsemi compiler graph / chain workload, or --ir JSON)\n  2. [A1] partition (matrix ops -> X2, the rest -> eFPGA/host) + the X2 tile schedule over both blocks\n  3. INT8 network: module kinds inferred, BN folded, ReLU6 -> clamp, residual adds, pool (compiler/int8_net.py)\n  4. run on the X2 path, every tensor compared with an independent golden model:\n       4-bit cells (the project's setting) in Python, ASSUMED cell rule sum(pwm*level);  --sim: 1-bit on the two-block\n       engine in Icarus (the chip repo's X2 model), cycles measured\n  5. [A4] chip status: the engine bitstream (x2_engine2, 1-bit cells: 35/36 pins, both X2, audited) and what is still missing\n  6. bundle deploy/<workload>/: plan.json, host_program.json, x2_program.npz (cell levels per tile), expected.npz,\n     report.json, and the engine bitstream when it has been built (Ubuntu: x2c build --example x2_engine2)\nThe engine bitstream is the same for every model; a model is deployed by programming the X2 cells and running the host program.\nEvidence: Python X2 model (4-bit) + RTL simulation with the BM behavioral X2 (1-bit); NOT the configured fabric, NOT silicon."
 
 ROOT = paths.ROOT
 
 
 WORKLOADS = ("mobilenetv2", "deepgate", "mnist")
 BUNDLE_FORMAT = 2                   # 2: the bundle records the arguments that made it (deploy_args), for repairs
-ENGINE = "x2_engine2_4bit"
+ENGINE = "x2_engine2"          # the deployment engine: 1-bit cells (the cells the chip programs)
 EVIDENCE_4BIT = "Python X2 model, 4-bit cells (ASSUMED cell rule sum(pwm*level): x2_facts cell_compute_4bit is missing)"
 EVIDENCE_RTL = "RTL simulation of the two-block engine with the chip repo's behavioral X2 (1-bit cells)"
 
@@ -74,6 +74,22 @@ def plan(g, hw, llm_name, log):
         from x2c.agents.llm import GroqLLM
         llm = GroqLLM()
     return run_mapping_agent(llm, g, hw, log_path=str(log))
+
+
+def latency_1bit(g, hw1, a1):
+    """A1's final plan scheduled with 1-bit cells (16 cells per weight instead of 4): code's best schedule over both blocks.
+    The chip's X2 stores 1 bit, so this is the latency of the hardware; the 4-bit figure is the software setting."""
+    try:
+        from x2c.compiler.partition import chip_view
+        chip1 = chip_view(g, hw1, a1["final_plan"]["assignments"], [])
+        _, m, _ = xp.best_schedule(g, chip1, hw1)
+        if not m:
+            return {"error": "no legal 1-bit schedule"}
+        return {"latency_us": m["latency_us"], "latency_cycles": m["latency_cycles"], "clock_mhz": m.get("clock_mhz"),
+                "tiles": chip1["totals"].get("tiles") if isinstance(chip1.get("totals"), dict) else None,
+                "note": "A1's plan with 1-bit cells, code's best schedule; programming = SET/RESET commands (no verify loop)"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
 
 
 # ---------------------------------------------------------------- 3. the INT8 network and its input
@@ -307,6 +323,7 @@ def main_deploy(argv=None):
     except Exception as e:  # noqa: BLE001
         fabric = {"error": f"{type(e).__name__}: {e}"}
     a1["fabric_estimate"] = fabric
+    a1["latency_1bit"] = latency_1bit(g, hw1, a1)
     bit = write_bundle(out, net, x, gold, programs, a1, chip, rows4, info)
     try:
         rep = replay(out)
@@ -328,9 +345,10 @@ def main_deploy(argv=None):
                      "latency_us": (sched.get("metrics") or {}).get("latency_us"),
                      "latency_reduction_vs_today_percent": sched.get("latency_reduction_vs_today_percent"),
                      "silicon_estimate": (sched.get("metrics") or {}).get("silicon_estimate")},
+              "latency_1bit": a1.get("latency_1bit"),
               "programming_accuracy": prog_acc,
               "engine_bitstream": {"design": ENGINE, "file_in_bundle": bit,
-                                   "build": None if bit else "Ubuntu: x2c build --example x2_engine2_4bit, then deploy again",
+                                   "build": None if bit else "Ubuntu: x2c build --example x2_engine2, then deploy again",
                                    "status": (chip.get("designs") or {}).get(ENGINE)},
               "x2_facts_missing": chip.get("x2_facts_missing"), "fabric": fabric, "weights": info.get("weights"), "checkpoint_check": info.get("checkpoint_check"), "bundle_replay": replay_info, "simulation_1bit": sim, "notes": net.notes,
               "input": info.get("input"), "module_kinds_inferred": info.get("module_kinds_inferred"), "a3": a3,
@@ -342,6 +360,9 @@ def main_deploy(argv=None):
     if sched:
         print(f"  A1: {a1.get('final_source')} | schedule {sched.get('source')} | {sched.get('metrics', {}).get('latency_us')} us "
               f"({sched.get('latency_reduction_vs_today_percent')} % below today's)")
+        l1 = a1.get("latency_1bit") or {}
+        if l1.get("latency_us") is not None:
+            print(f"      1-bit cells (the chip's X2): {l1['latency_us']} us")
         si = (sched.get("metrics") or {}).get("silicon_estimate")
         if si:
             print(f"      silicon ESTIMATE (x{si['verify_pulses_per_cell']} verify pulses per cell): {si['latency_us']} us")

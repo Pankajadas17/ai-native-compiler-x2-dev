@@ -334,6 +334,7 @@ class Scenario:
     cfg: X2Config
     beats: List[Beat]
     numeric_check: dict = None  # optional: {"W": ..., "xs": [...], "expect": [...]}
+    plusargs: tuple = ()        # extra testbench arguments, e.g. ("+WBNOISE=1",)
 
     def expected(self, golden_cls=X2Golden):
         g = golden_cls(self.cfg)
@@ -424,8 +425,17 @@ def scenario_random(seed=7, n_ops=120):
                     "(ceiling, targets, dead time)", cfg, b)
 
 
+def scenario_wishbone_noise(seed=11, n_ops=120):
+    """The X2 IP has two interfaces (950101a+). In direct mode (interface_sel = 0) random Wishbone traffic, including
+    writes to the IP's address, must not change any direct-interface result: same commands, same golden results."""
+    sc = scenario_random(seed, n_ops)
+    return Scenario("wishbone_noise", "direct mode ignores random Wishbone traffic", sc.cfg, sc.beats,
+                    plusargs=("+WBNOISE=1",))
+
+
 def all_scenarios():
-    return [scenario_directed(), scenario_binary_matmul(), scenario_zero_params(), scenario_random()]
+    return [scenario_directed(), scenario_binary_matmul(), scenario_zero_params(), scenario_random(),
+            scenario_wishbone_noise()]
 
 
 # ---------------------------------------------------------------- files

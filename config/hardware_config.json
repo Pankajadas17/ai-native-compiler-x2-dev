@@ -1,6 +1,6 @@
 {
   "version": "1.0-chip",
-  "status": "chip numbers derived from sky130-reram-fpga via chip_profile.json (input digest 626e26b0d8bfea9f); weights.magnitude_bits and weights.sign_factor follow BMsemi_Model DeepGate and are not stated by the chip repo",
+  "status": "chip numbers derived from sky130-reram-fpga via chip_profile.json (input digest 713842d18e06d07d); weights.magnitude_bits and weights.sign_factor follow BMsemi_Model DeepGate and are not stated by the chip repo",
   "x2": {
     "rows": 32,
     "cols": 32,

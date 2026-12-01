@@ -30,7 +30,7 @@ Linux, or WSL on Windows. Commands marked *chip tools* need the [OSS CAD Suite](
 ```console
 git clone git@github.com:Pankajadas17/ai-native-compiler-x2-dev.git && cd ai-native-compiler-x2-dev
 git clone https://github.com/mole99/sky130-reram-fpga                      # the chip: only read, never modified
-git -C sky130-reram-fpga checkout e0790eb11a1e95914f2beb8f175396a0924144ed
+git -C sky130-reram-fpga checkout 7afd1c3b3b51393a5444c4319ae74d97c1106ab1
 git -C sky130-reram-fpga submodule update --init --recursive
 uv sync --all-extras
 ```
@@ -217,14 +217,14 @@ Runs on Linux (or WSL), because stages 2–6 need the chip tools.
 | 1 | `environment` | tool versions, chip repo (fingerprint taken), BMsemi_Model, X2 model in use | everything the later stages need is present |
 | 2 | `operators` | `x2c chain --op all --target chip --runner native` | relu8, add8_sat and requant all PASS: Yosys vs NumPy, chip flow, bitstream, V0 audit, netlist simulation, timing ≥ 14 MHz. On a failure, A3's rule diagnosis appears in the row |
 | 3 | `formal` | `x2c formal` | 23/23: operators proved for all inputs, chip netlists equivalent, lint clean, engine bounded check, broken copies caught |
-| 4 | `engine` | reuses `chip_build/x2_engine2_4bit` if its source is unchanged (the `FORMAL` block is ignored), else `x2c build --example x2_engine2_4bit` | flow ok, V0 audit complete, fmax ≥ 14 MHz |
+| 4 | `engine` | reuses `chip_build/x2_engine2` (the 1-bit deployment engine) if its source is unchanged (the `FORMAL` block is ignored), else `x2c build --example x2_engine2` | flow ok, V0 audit complete, fmax ≥ 14 MHz |
 | 5 | `x2-model` | `x2c sim x2 --sim` | Python X2 golden == the X2 developer's Verilog model |
 | 6 | `engine-sim` | `x2c sim engine2 --sim` | two-block engine exact on all layer kinds; cost-model error reported |
 | 7 | `deploy` | `x2c deploy --workload <m> --sim` for mobilenetv2, mnist, deepgate | every tensor exact (4-bit path + engine RTL), bundle replays, golden == repo results |
 | 8 | `replay` | `x2c replay deploy/*` | each bundle reproduces every tensor from its files alone |
 | 9 | `package` | `x2c package --workload <m>` for the 3 models (`--sim` for MNIST and MobileNetV2, 2 positions per layer) | the exact host bytes per X2 layer: every READ equals the packer's model, the rebuild equals NumPy; on the engine RTL too |
 | 10 | `fabric` | `x2c sim fabric --workload mnist --controls` | MNIST's whole chip program, replayed through the engine's pins on the chip's fabric RTL configured with the engine's real bitstream (`chip_build/x2_engine2`), equals the packer's expected values; the X2 settings that come out of the configuration bits equal the engine's; two wrong bitstreams (empty, another design's) are rejected |
-| 11 | `run` | `x2c run deploy/<m> --random N` | each model on a NEW input, bytes made for it at run time, equal to the independent 4-bit replay (MNIST on the engine RTL) |
+| 11 | `run` | `x2c run deploy/<m> --random N` | **1-bit chip program = 4-bit model**: each model on a NEW input, its 1-bit bytes made at run time and run on the engine, every tensor identical to the independent 4-bit replay (MNIST on the engine RTL) |
 | 12 | `status` | A4's `chip_status()` + the chip repo fingerprint again | chip repo unchanged; missing X2 facts listed |
 | (13) | `tests` | `pytest -q` (only with `--with-tests`) | all pass |
 
@@ -382,8 +382,8 @@ How a model reaches the X2: the X2 takes only uint8 inputs. A signed tensor goes
 | `host_program.json` | the ordered steps: X2 layers (input tensor, offsets, epilogue bias/shift/clamp or the repo's requant), adds, pool |
 | `x2_program.npz` | per layer and tile: the 32×32 cell levels (0..15) and the placement |
 | `expected.npz` | every intermediate tensor from the golden model (input → output) |
-| `engine/` | `x2_engine2_4bit.bit` + `design.pcf` (pin map) + audit. The **same bitstream for every model**; a model is deployed by programming the cells and running the host program |
-| `report.json` | checks, A1 schedule, 1-bit cycles, missing facts, evidence level |
+| `engine/` | `x2_engine2.bit` (1-bit cells, the chip's X2) + `design.pcf` (pin map) + audit. The **same bitstream for every model**; a model is deployed by programming the cells and running the host program |
+| `report.json` | checks, A1 schedule (4-bit) and `latency_1bit` (the same plan with 1-bit cells, the hardware), 1-bit cycles, missing facts, evidence level |
 
 #### Results
 

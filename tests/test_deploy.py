@@ -414,6 +414,14 @@ def test_an_exact_deploy_needs_no_fix(clone):
 # ====================================================================================================
 # test_pipeline.py: x2c pipeline: the stage order, one summary report, partial runs labelled as partial, failures counted.
 # ====================================================================================================
+def test_pipeline_engine_is_the_1bit_design_and_run_compares_1bit_with_4bit():
+    import x2c.commands.pipeline as P
+    assert P.ENGINE_DESIGN == "x2_engine2"
+    assert all("x2_engine2_4bit" not in f for f in P.STAGE_FILES["engine"])
+    title = next(s[1] for s in P.STAGES if s[0] == "run")
+    assert "1-bit" in title and "4-bit" in title
+
+
 def test_stage_order_is_the_pipeline_order():
     assert [k for k, *_ in P__pipeline.STAGES] == ["environment", "operators", "formal", "engine", "x2-model", "engine-sim",
                                           "deploy", "replay", "package", "fabric", "run", "status", "tests"]

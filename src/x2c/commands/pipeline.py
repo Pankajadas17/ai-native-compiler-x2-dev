@@ -13,7 +13,7 @@ Stages (all must pass for PASS; a failing stage does not stop the rest, the repo
   2 operators    A2's eFPGA operators through the chip chain (Yosys vs NumPy, chip flow, bitstream, V0 audit, netlist sim);
                  a run that does not pass gets A3 + up to 2 mechanical repairs (x2c chain --repair 2)
   3 formal       proofs for all inputs (operators, chip netlist), Verilator lint, bounded engine check
-  4 engine       the deployment engine bitstream (x2_engine2_4bit): reused if its source is unchanged, else rebuilt
+  4 engine       the deployment engine bitstream (x2_engine2, 1-bit cells): reused if its source is unchanged, else rebuilt
   5 x2-model     the Python X2 golden == the X2 developer's Verilog model
   6 engine-sim   the two-block engine in simulation, exact, cycles vs the A1 cost model
   7 deploy       A1 plan + schedule, INT8 network, every tensor exact: MobileNetV2 + MNIST on the engine RTL, DeepGate
@@ -146,25 +146,29 @@ def st_formal(ctx):
         f"{facts['checks']} as expected (operators proved for all inputs, chip netlists equivalent, lint clean, engine bounded to {rep.get('engine_depth')} clocks)"
 
 
+ENGINE_DESIGN = "x2_engine2"          # the deployment engine: 1-bit cells, the cells the chip's X2 commands program
+
+
 def st_engine(ctx):
-    d = ROOT / "chip_build" / "x2_engine2_4bit"
-    srcs = {"x2_engine2.v": ROOT / "hardware/rtl/x2_engine2.v", "x2_engine2_4bit.v": ROOT / "hardware/rtl/x2_engine2_4bit.v"}
-    rep = _json("chip_build/x2_engine2_4bit/flow_report.json") or {}
+    d = ROOT / "chip_build" / ENGINE_DESIGN
+    srcs = {"x2_engine2.v": ROOT / "hardware/rtl/x2_engine2.v"}
+    rep = _json(f"chip_build/{ENGINE_DESIGN}/flow_report.json") or {}
     same = rep.get("status") == "ok" and all((d / "rtl" / n).is_file() and _strip_formal((d / "rtl" / n).read_text()) ==
                                              _strip_formal(p.read_text()) for n, p in srcs.items())
     action = "reused (source unchanged since the build)"
     if ctx["rebuild"] or not same:
-        rc, sec = _run("engine", [PY, "-m", "x2c", "build", "--example", "x2_engine2_4bit"], ctx["log"])
-        rep = _json("chip_build/x2_engine2_4bit/flow_report.json") or {}
+        rc, sec = _run("engine", [PY, "-m", "x2c", "build", "--example", ENGINE_DESIGN], ctx["log"])
+        rep = _json(f"chip_build/{ENGINE_DESIGN}/flow_report.json") or {}
         action = "rebuilt"
     from x2c.verification.agent_tools import chip_status__chip_tools as chip_status
-    s = (chip_status().get("designs") or {}).get("x2_engine2_4bit", {})
-    facts = {"action": action, **{k: s.get(k) for k in ("logic_cells", "pins", "x2_blocks", "v0_audit", "fmax_mhz", "meets_project_clock")},
+    s = (chip_status().get("designs") or {}).get(ENGINE_DESIGN, {})
+    facts = {"design": ENGINE_DESIGN, "cell_bits": 1, "action": action,
+             **{k: s.get(k) for k in ("logic_cells", "pins", "x2_blocks", "v0_audit", "fmax_mhz", "meets_project_clock")},
              "bitstream_bytes": rep.get("bitstream_bytes")}
     ok = rep.get("status") == "ok" and s.get("meets_project_clock") is True and s.get("v0_audit") and \
         s["v0_audit"].split("/")[0] == s["v0_audit"].split("/")[1]
-    return bool(ok), facts, (f"{action}: {s.get('logic_cells')}/2160 cells, {s.get('pins')}/36 pins, both X2, "
-                             f"V0 audit {s.get('v0_audit')}, {s.get('fmax_mhz')} MHz >= 14")
+    return bool(ok), facts, (f"{action} ({ENGINE_DESIGN}, 1-bit cells): {s.get('logic_cells')}/2160 cells, {s.get('pins')}/36 pins, "
+                             f"both X2, V0 audit {s.get('v0_audit')}, {s.get('fmax_mhz')} MHz >= {s.get('project_clock_mhz') or 14}")
 
 
 def st_x2_model(ctx):
@@ -280,12 +284,15 @@ def st_run(ctx):
         steps = r.get("steps", [])
         facts[wl] = {"ok": r.get("ok"), "engine": r.get("engine"), "input": r.get("input"),
                      "steps_exact": f"{sum(1 for x in steps if x.get('exact'))}/{len(steps)}",
+                     "positions_1bit": sum(int(x.get("positions") or 0) for x in steps if x.get("kind") == "x2_layer"),
+                     "compared_with": r.get("checked_against"),
                      "bytes": (r.get("totals") or {}).get("bytes"), "seconds": sec}
         ok &= rc == 0 and r.get("ok") is True
         if rc != 0:
             facts[wl]["error"] = ([l for l in log.read_text().splitlines() if l.strip()] or ["?"])[-1][:160]
-    return ok, facts, "new random input | " + " | ".join(
-        f"{wl} {'EXACT' if f['ok'] else 'FAILED'} ({f['steps_exact']} steps, {f['engine']} engine)" for wl, f in facts.items())
+    return ok, facts, "new random input, every tensor of the 1-bit chip program vs the 4-bit model | " + " | ".join(
+        f"{wl} {'IDENTICAL' if f['ok'] else 'DIFFERENT'} ({f['steps_exact']} tensors, {f['positions_1bit']} X2 positions, "
+        f"{f['engine']} engine)" for wl, f in facts.items())
 
 
 def st_status(ctx):
@@ -450,7 +457,7 @@ STAGES = [
     ("replay", "Bundles replayed from their files", "x2c replay", st_replay),
     ("package", "Chip program: host bytes per X2 layer", "x2c package + engine RTL replay", st_package),
     ("fabric", "Engine bitstream on the configured fabric", "FABulous tiles + Yosys + Icarus", st_fabric),
-    ("run", "Deployed models on a new input", "x2c run (host runner)", st_run),
+    ("run", "1-bit chip program = 4-bit model, on a new input", "x2c run (host runner)", st_run),
     ("status", "Chip status and read-only check", "A4 tools", st_status),
     ("tests", "Full test suite", "pytest", st_tests),
 ]
@@ -462,12 +469,12 @@ STAGE_FILES = {      # stage -> the files it saves its results in (globs, relati
         f"reports/chip_jobs/{op}/chip_check.json", f"reports/chip_jobs/{op}/sim.log")],
     "formal": ["reports/formal/report.json", "chip_build/formal/netlist/repo_map/prove/yosys.log",
                "chip_build/formal/engine/bit4/sby_console.log", "chip_build/formal/engine/mutant_no_forwarding/check/engine_0/trace*.vcd"],
-    "engine": [f"chip_build/x2_engine2_4bit/{f}" for f in ("flow_report.json", "bitstream_audit.json", "x2_engine2_4bit.bit",
+    "engine": [f"chip_build/x2_engine2/{f}" for f in ("flow_report.json", "bitstream_audit.json", "x2_engine2.bit",
                                                           "design.pcf", "pnr.log")],
     "x2-model": ["chip_build/x2_check/report.json"],
     "engine-sim": ["chip_build/x2_engine2_sim/report.json", "chip_build/x2_engine2_sim/engine2_*_alternate.log"],
     "deploy": [f"deploy/{wl}/{f}" for wl in WORKLOADS for f in ("report.json", "plan.json", "host_program.json", "x2_program.npz",
-                                                               "expected.npz")] + ["deploy/mobilenetv2/engine/x2_engine2_4bit.bit"],
+                                                               "expected.npz")] + ["deploy/mobilenetv2/engine/x2_engine2.bit"],
     "replay": [f"deploy/{wl}/replay_report.json" for wl in WORKLOADS],
     "package": [f"deploy/{wl}/chip_program/{f}" for wl in WORKLOADS for f in ("manifest.json", "check.npz", "cells.npz")],
     "run": [f"deploy/{wl}/run/{f}" for wl in WORKLOADS for f in ("run_report.json", "output.npy")],
