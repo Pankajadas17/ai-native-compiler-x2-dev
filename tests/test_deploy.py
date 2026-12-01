@@ -1106,3 +1106,20 @@ def test_team_mobilenet_checkpoint_is_read_right():
         gold = N.golden(net, x)
         _, rows = N.run(net, x, D.x2_4bit(hw, {}), gold)
         assert all(r["exact"] for r in rows)
+
+
+def test_team_workflow_full_runs_every_part_in_order():
+    """team.yml: run = full (the default) runs the pipeline, the demo steps, the model step, the agents and the tests, in
+    that order, each even if an earlier part failed, with the other fields as chosen; the collector expects every part."""
+    yaml = pytest.importorskip("yaml")
+    from tools import collect_results as C
+    wf = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/team.yml").read_text())
+    run = wf[True]["workflow_dispatch"]["inputs"]["run"]
+    assert run["default"] == "full" and "full" in run["options"]
+    steps = [s for s in wf["jobs"]["run"]["steps"] if "full" in str(s.get("if", ""))]
+    names = [s["name"] for s in steps]
+    assert names[0].startswith("OSS CAD Suite") and names[1] == "Pipeline"
+    assert names[-3:] == ["Model (one model, or all of them)", "Agents", "Tests"]
+    assert sum(n.startswith("Demo:") for n in names) == 6
+    assert all("failure()" in s["if"] for s in steps[2:])                  # later parts run after a failure
+    assert set(C.MANDATORY["demo"] + C.MANDATORY["agents"] + C.MANDATORY["tests"]) <= set(C.MANDATORY["full"])

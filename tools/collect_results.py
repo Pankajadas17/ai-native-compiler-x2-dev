@@ -50,6 +50,7 @@ MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo26n/report.json", "depl
                                              "deploy/mnist/run/edge_map.png", "reports/fix_report.json",
                                              "deploy/tcam/report.json", "deploy/tcam/results.json",
                                              "deploy/keras_mobilenet_v2/report.json", "deploy/keras_mobilenet_v2/run/top5.json"]
+MANDATORY["full"] = MANDATORY["demo"] + MANDATORY["agents"] + MANDATORY["tests"]     # everything in one run
 NOT_IN_PROJECT = {"fp4llm": "FP4LLM (Qwen), the team's language-model research track"}
 
 
@@ -391,7 +392,7 @@ def markdown(s):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", required=True, help="the workflow's choice: tests, pipeline, demo or agents")
+    ap.add_argument("--run", required=True, help="the workflow's choice: full, tests, pipeline, demo, agents or model")
     ap.add_argument("--out", default="results")
     ap.add_argument("--expect", default="", help="more mandatory outputs, comma separated (the workflow's model run)")
     a = ap.parse_args(argv)

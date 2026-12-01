@@ -581,6 +581,7 @@ One workflow, `.github/workflows/team.yml`, run by hand: **Actions → team → 
 
 | choice | what it runs |
 |---|---|
+| `full` (default) | **everything in one run**, in order, with the other fields as chosen: the pipeline, the demo steps, the `model` step (**model** / **model_file** / **input** / **calib**, as below), the agents (`x2c eval agents` with **llm**: `mock` free, `openrouter` paid; **llm_model**), then the whole test suite; **bmsemi** applies to all of it. Each part runs even if an earlier one failed; one summary and one `results-full-<n>` download cover it all (about 45–60 min with `model` = `all`) |
 | `tests` | the whole test suite |
 | `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18): the 11 stages with the real team models |
 | `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`), TCAM on the two X2 blocks, a MobileNetV2 test model end to end and the fix agent's free demo; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
@@ -592,7 +593,7 @@ BMsemi_Model is fetched read-only at the commit pinned in `config/external_repos
 results from `pinned` runs. To make a good `latest` commit the pinned one: `x2c bmsemi pin latest`, commit, push
 (`x2c bmsemi status` compares the two). A nightly `latest` run is ready in `team.yml` as a commented `schedule:`. Only
 one run at a time.
-The secret `OPENROUTER_API_KEY` (Settings → Secrets and variables → Actions) is needed only for `agents` with
+The secret `OPENROUTER_API_KEY` (Settings → Secrets and variables → Actions) is needed only for `agents` or `full` with
 `openrouter`; use a key with a small spending limit.
 
 GitHub never shows a secret again and hides it in the logs, but anyone with **write** access to the repository can run

@@ -1,4 +1,8 @@
 # The project's GitHub workflow. Actions tab -> team -> Run workflow, then choose what to run:
+#   full      EVERYTHING in one run, in order, using the other fields as chosen: the pipeline (11 stages), the demo
+#             steps, the model step (model / model_file / input / calib), the agents (llm / llm_model: mock is free,
+#             openrouter is paid), then the whole test suite; bmsemi applies to all of it. One summary, one download.
+#             The default.
 #   tests     the whole test suite
 #   pipeline  x2c pipeline --rebuild with the OSS CAD Suite (the 11 stages, real team models)
 #   demo      the pipeline, YOLO26n on the team's bus.jpg (result.png), MNIST on its sample digit (edge_map.png),
@@ -21,23 +25,23 @@ on:
       run:
         description: "what to run"
         type: choice
-        options: [tests, pipeline, demo, agents, model]
-        default: tests
+        options: [full, tests, pipeline, demo, agents, model]
+        default: full
       model:
-        description: "run = model: which model (file = the path in model_file)"
+        description: "model and full: which model (file = the path in model_file)"
         type: choice
         options: [all, yolo26n, mobilenetv2, deepgate, mnist, tcam, file]
         default: all
       model_file:
-        description: "run = model, model = file: a .tflite, .onnx or .keras path in this repository"
+        description: "model and full, model = file: a .tflite, .onnx or .keras path in this repository"
         type: string
         default: ""
       input:
-        description: "run = model: a picture or .npy path (empty: the team's bus.jpg / sample digit, or random data)"
+        description: "model and full: a picture or .npy path (empty: the team's bus.jpg / sample digit, or random data)"
         type: string
         default: ""
       calib:
-        description: "run = model, .onnx/.keras file: calibration data for the INT8 conversion, a pictures folder or .npy path (empty: random values, a poor INT8 model)"
+        description: "model and full, .onnx/.keras file: calibration data for the INT8 conversion, a pictures folder or .npy path (empty: random values, a poor INT8 model)"
         type: string
         default: ""
       bmsemi:
@@ -46,12 +50,12 @@ on:
         options: [pinned, latest]
         default: pinned
       llm:
-        description: "agents only: mock (free) or openrouter (paid, uses the OPENROUTER_API_KEY secret)"
+        description: "agents and full: mock (free) or openrouter (paid, uses the OPENROUTER_API_KEY secret)"
         type: choice
         options: [mock, openrouter]
         default: mock
       llm_model:
-        description: "agents only: OpenRouter model name (empty = qwen/qwen3-coder)"
+        description: "agents and full: OpenRouter model name (empty = qwen/qwen3-coder)"
         type: string
         default: ""
   # Every night on the team's newest weights (uses GitHub Actions minutes; off until you remove the # signs):
@@ -95,71 +99,52 @@ jobs:
           git init -q BMsemi_Model
           git -C BMsemi_Model fetch -q --depth 1 "$REMOTE" "$COMMIT"
           git -C BMsemi_Model checkout -q FETCH_HEAD
-      - name: OSS CAD Suite (pipeline and demo)
-        if: env.RUN == 'pipeline' || env.RUN == 'demo'
+      - name: OSS CAD Suite (pipeline, demo and full)
+        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
         uses: YosysHQ/setup-oss-cad-suite@v3
         with:
           version: "2026-11-18"          # pinned: the engine's fmax depends on the nextpnr build (15.31 MHz with this one)
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Python environment (uv)
         run: uv sync --locked --all-extras
-      - name: Tests
-        if: env.RUN == 'tests'
-        run: |
-          mkdir -p reports/tests
-          set -o pipefail
-          uv run --with pillow --with yowasp-yosys --with ai-edge-litert==2.4.1 pytest -q --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
       - name: Pipeline
-        if: env.RUN == 'pipeline' || env.RUN == 'demo'
+        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
         run: |
           mkdir -p demo_logs
           set -o pipefail; uv run x2c pipeline --rebuild 2>&1 | tee demo_logs/01_pipeline.txt
       - name: "Demo: YOLO26n deployed from the team's .tflite"
-        if: env.RUN == 'demo' && (success() || failure())
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
         run: |
           set -o pipefail
           uv run --with ai-edge-litert==2.4.1 x2c deploy yolo26n 2>&1 | tee demo_logs/02_yolo_deploy.txt
       - name: "Demo: YOLO26n on a photo (the team's bus.jpg)"
-        if: env.RUN == 'demo' && (success() || failure())
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
         run: |
           set -o pipefail
           uv run --with ai-edge-litert==2.4.1 --with pillow x2c run deploy/yolo26n --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/03_yolo_run.txt
       - name: "Demo: MNIST on the team's sample digit"
-        if: env.RUN == 'demo' && (success() || failure())
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
         run: |
           set -o pipefail
           uv run --with pillow x2c run deploy/mnist --image BMsemi_Model/projects/2_building_blocks/Neuromorphic_compiler_V2/artifacts/sample_digit.png 2>&1 | tee demo_logs/04_mnist_run.txt
       - name: "Demo: TCAM search on the two X2 blocks (the team's bus.jpg)"
-        if: env.RUN == 'demo' && (success() || failure())
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
         run: |
           uv run --with pillow --with opencv-python-headless x2c tcam --sim 2>&1 | tee demo_logs/05_tcam.txt
       - name: "Demo: any INT8 .tflite model (a Keras MobileNetV2 test model) end to end"
-        if: env.RUN == 'demo' && (success() || failure())
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
         run: |
           set -o pipefail
           F=$(uv run python -c "from tests.helpers import FIXTURES; print(FIXTURES)")
           uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model "$F/tflite/keras_mobilenet_v2.tflite" --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/06_any_model.txt
       - name: "Demo: fix agent on a planted bug (free)"
-        if: env.RUN == 'demo' && (success() || failure())
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
         run: |
           set -o pipefail
           uv run --with pillow x2c fix --workload deepgate --demo-bug sign 2>&1 | tee demo_logs/07_fix.txt
           grep -q "RESULT: fixed_demo" demo_logs/07_fix.txt
-      - name: Agents
-        if: env.RUN == 'agents'
-        env:
-          OPENROUTER_API_KEY: ${{ inputs.llm == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
-        run: |
-          if [ "$LLM" = openrouter ] && [ -z "$OPENROUTER_API_KEY" ]; then
-            echo "::error::llm = openrouter needs the OPENROUTER_API_KEY secret"; exit 1
-          fi
-          args=(--llm "$LLM")
-          if [ -n "$LLM_MODEL" ]; then args+=(--model "$LLM_MODEL"); fi
-          mkdir -p demo_logs
-          set -o pipefail
-          uv run --with yowasp-yosys x2c eval agents "${args[@]}" 2>&1 | tee demo_logs/agents.txt
       - name: Model (one model, or all of them)
-        if: env.RUN == 'model'
+        if: env.RUN == 'model' || (env.RUN == 'full' && (success() || failure()))
         run: |
           mkdir -p demo_logs
           BUS=BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg
@@ -188,6 +173,25 @@ jobs:
           done
           echo "EXPECT=${EXPECT#,}" >> "$GITHUB_ENV"
           exit $fail
+      - name: Agents
+        if: env.RUN == 'agents' || (env.RUN == 'full' && (success() || failure()))
+        env:
+          OPENROUTER_API_KEY: ${{ inputs.llm == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+        run: |
+          if [ "$LLM" = openrouter ] && [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::llm = openrouter needs the OPENROUTER_API_KEY secret"; exit 1
+          fi
+          args=(--llm "$LLM")
+          if [ -n "$LLM_MODEL" ]; then args+=(--model "$LLM_MODEL"); fi
+          mkdir -p demo_logs
+          set -o pipefail
+          uv run --with yowasp-yosys x2c eval agents "${args[@]}" 2>&1 | tee demo_logs/agents.txt
+      - name: Tests
+        if: env.RUN == 'tests' || (env.RUN == 'full' && (success() || failure()))
+        run: |
+          mkdir -p reports/tests
+          set -o pipefail
+          uv run --with pillow --with yowasp-yosys --with ai-edge-litert==2.4.1 --with pyyaml pytest -q --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
       - name: Collect results (summary.md, summary.json, files by area)
         if: always()
         run: python3 tools/collect_results.py --run "$RUN" --out results --expect "${EXPECT:-}"
