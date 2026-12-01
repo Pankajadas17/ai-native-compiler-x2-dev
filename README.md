@@ -139,44 +139,26 @@ All of the above runs in GitHub Actions without a local setup. Go to **Actions �
 Set `bmsemi` to `latest` to use the team's newest model weights instead of the pinned commit. The results appear on
 the run's summary page and in the `results-…` artifact.
 
-### Reusing a run's results
+### Artifacts
 
-A passing `full` run is the reference for later work: keep its `results-full-<n>` download (GitHub deletes artifacts
-after 90 days). Paths below are inside the download; in a local run, drop the first folder (`models/deploy/…` is
-`deploy/…`, `efpga/chip_build/…` is `chip_build/…`).
+Each run uploads `results-<run>-<n>`: `summary.md` (the report shown on the run's page), `summary.json` (the same in
+machine-readable form) and every output, grouped by area. Paths inside the artifact mirror the repository with an area
+prefix: `models/deploy/…` corresponds to `deploy/…`, and `efpga/chip_build/…` to `chip_build/…`. After the run summary,
+the table follows the order in which the pipeline produces the artifacts.
 
-**For the hardware team**
+|      Artifact       |                              Path                               |                                    Purpose                                    |
+|:-------------------:|:---------------------------------------------------------------:|:-----------------------------------------------------------------------------:|
+| Run summary         | `summary.json`                                                  | Verdicts, metrics and tool versions; compare runs to detect regressions.      |
+| Operator bitstreams | `efpga/chip_build/chain_<op>/<op>_chip.bit`                     | Verified eFPGA operators (`relu8`, `add8_sat`, `requant_i32_i8`).             |
+| Engine bitstream    | `efpga/chip_build/x2_engine2/x2_engine2.bit`                    | Loaded once onto the eFPGA (1-bit cells); `bitstream_audit.json` beside it records the bit-level audit. |
+| X2 test vectors     | `x2/chip_build/x2_check/`                                       | Directed and matrix vectors with expected results for the X2 model.           |
+| Deployment bundle   | `models/deploy/<model>/`                                        | Plan, X2 cell program and host program; re-runnable with `x2c replay`.        |
+| Reference outputs   | `models/deploy/<model>/expected.npz`                            | Expected per-layer results, for testing on hardware.                          |
+| Chip program        | `models/deploy/<model>/chip_program/`                           | Per-layer host byte streams (`.bin`), cell layout (`cells.npz`), expected reads (`check.npz`) and a `manifest.json`. |
+| Configured fabric   | `fabric/chip_build/fabric_sim/x2_engine2/configured_fabric.v`   | The fabric RTL with the engine bitstream applied, for further simulation.     |
 
-| What | Where | Use |
-|---|---|---|
-| Engine bitstreams | `efpga/chip_build/x2_engine2_4bit/x2_engine2_4bit.bit` (4-bit), `efpga/chip_build/x2_engine2/x2_engine2.bit` (1-bit) | load onto the chip's eFPGA; `bitstream_audit.json` beside each is the proof |
-| Chip programs | `models/deploy/<model>/chip_program/` (one `.bin` per X2 layer + `manifest.json`) | the exact bytes the host sends to the chip |
-| Expected answers | `models/deploy/<model>/expected.npz` | what the chip must output per layer, for future hardware tests |
-| eFPGA operators | `efpga/chip_build/chain_<op>/<op>_chip.bit` | A2's verified `relu8`, `add8_sat`, `requant_i32_i8` |
-
-**Baseline when the chip repo or the X2 model changes**
-
-| What | Where | Use |
-|---|---|---|
-| All numbers and verdicts | `summary.json` | compare after a re-pin: verdicts, cells, MHz, latency |
-| X2 check vectors | `x2/chip_build/x2_check/` (`*.vec`, `*.expected.txt`) | rerun against a new X2 model to see what changed |
-| Build records | `efpga/chip_build/x2_engine2*/flow_report.json`, `pnr.log` | compare when a build fails on a new fabric |
-| Tool versions | "Tools used" in `summary.md` | the setup known to work |
-
-**Inputs for the next steps**
-
-| Next step | Reuse | Where |
-|---|---|---|
-| 4-bit = 1-bit check | the 4-bit answers | `models/deploy/<model>/expected.npz` |
-| 1-bit deliverable | the 1-bit engine | `efpga/chip_build/x2_engine2/` |
-| A4 tests for a new X2 | today's X2 vectors | `x2/chip_build/x2_check/` |
-| A3 on real failures, real-model agent run | the current agent scores ("before") | `agents/reports/agents/summary.json`, `REPORT.md`, `history/` |
-| Faster configured-fabric runs | the fabric baked with the bitstream | `fabric/chip_build/fabric_sim/x2_engine2/configured_fabric.v` |
-
-**Findings for the team** (listed in `summary.md`): the share of 4-bit cells on the unreliable levels 14/15 per
-model; latency estimates per model; the X2 facts still missing (Status stage); and for YOLO26n, the full-integer
-`.tflite` packs boxes, scores and classes into one INT8 output (scale 0.306), so its boxes are coarse even though
-x2c matches TFLite exactly (the team's float-output `yolo26n_int8.tflite` avoids this).
+A passing `full` run on the pinned commits is the regression baseline for changes to the chip repository, the X2 model
+or the toolchain. GitHub keeps artifacts for 90 days.
 
 ## Verification
 
@@ -196,7 +178,9 @@ Every stage is checked against an independent reference:
 | Mutation testing         | Injected bugs caught: RTL checkers 107/107, compiler 1395/1395.                  |
 
 Not yet covered: timing-annotated simulation and silicon. The 4-bit cell mode is a software setting only: the chip's X2
-stores 1 bit. See [docs/results.md](docs/results.md) for every result and its evidence level.
+stores 1 bit. YOLO26n's full-integer `.tflite` stores boxes, scores and class indices in one INT8 output
+(scale 0.306), so its boxes are coarse; x2c reproduces TFLite exactly, and the float-output `yolo26n_int8.tflite`
+does not have this limitation. See [docs/results.md](docs/results.md) for every result and its evidence level.
 
 ## Agents
 
