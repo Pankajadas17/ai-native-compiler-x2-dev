@@ -1,10 +1,10 @@
 # The project's GitHub workflow. Actions tab -> team -> Run workflow, then choose what to run:
-#   full      EVERYTHING in one run, in order, using the other fields as chosen: the pipeline (11 stages), the demo
+#   full      EVERYTHING in one run, in order, using the other fields as chosen: the pipeline (12 stages), the demo
 #             steps, the model step (model / model_file / input / calib), the agents (llm / llm_model: mock is free,
 #             openrouter is paid), then the whole test suite; bmsemi applies to all of it. One summary, one download.
 #             The default.
 #   tests     the whole test suite
-#   pipeline  x2c pipeline --rebuild with the OSS CAD Suite (the 11 stages, real team models)
+#   pipeline  x2c pipeline --rebuild with the OSS CAD Suite and FABulous (the 12 stages, real team models)
 #   demo      the pipeline, YOLO26n on the team's bus.jpg (result.png), MNIST on its sample digit (edge_map.png),
 #             TCAM search on the two X2 blocks (also on the Verilog X2), any INT8 model end to end (a MobileNetV2 test
 #             model), the fix agent's free demo
@@ -107,6 +107,13 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Python environment (uv)
         run: uv sync --locked --all-extras
+      - name: FABulous (tile Verilog for the configured-fabric stage)
+        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
+        run: |
+          PKG=$(uv run python -c "from x2c.verification.fabric_sim import FABULOUS_PIP; print(FABULOUS_PIP)")
+          python3 -m venv /tmp/fabenv
+          /tmp/fabenv/bin/pip install -q "$PKG"
+          echo "X2C_FABULOUS_PYTHON=/tmp/fabenv/bin/python" >> "$GITHUB_ENV"
       - name: Pipeline
         if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
         run: |

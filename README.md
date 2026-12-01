@@ -27,7 +27,8 @@ The compilation flow:
 3. **Partition (A1)**: matrix operators are assigned to the X2 and tiles are scheduled across both crossbars.
 4. **Pack**: weights are encoded into 32x32 X2 tiles; inputs are applied bit-serially.
 5. **Generate**: the host program and the engine command stream are emitted per layer.
-6. **Verify**: the X2 path is executed on the engine model (and engine RTL) and compared element-wise with the reference.
+6. **Verify**: the X2 path is executed on the engine model, the engine RTL, and the engine's real bitstream loaded into
+   the chip's fabric RTL, and compared element-wise with the reference.
 7. **Deploy**: everything is written to a self-contained bundle in `deploy/<model>/`.
 8. **Run**: the bundle executes on new inputs, verified again; failures are diagnosed by A3 and repaired.
 
@@ -99,13 +100,23 @@ uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model model.tfl
 ```
 
 To run the complete system (operators, formal proofs, engine bitstream, simulation, three model deployments,
-replay, inference and status), run:
+replay, the configured fabric, inference and status), run:
 
 ```console
 uv run x2c pipeline
 ```
 
-The summary is written to `reports/pipeline/REPORT.md`.
+The summary is written to `reports/pipeline/REPORT.md`. `reports/pipeline/build.json` records the same run for
+automation: every tool probed (command, version, exit code), every stage with its log, and the sha256 of every file it
+saved. `x2c agent a3 --build` reads it and names the cause of the first failing stage.
+
+The configured-fabric stage needs FABulous, in its own environment, to generate the fabric's tile Verilog once:
+
+```console
+python3 -m venv ~/.fabenv
+~/.fabenv/bin/pip install "git+https://github.com/FPGA-Research/FABulous@9e2c46bfbd211f5492d71ab286cc89216f4e5697"
+export X2C_FABULOUS_PYTHON=~/.fabenv/bin/python
+```
 
 ## Run on GitHub
 
@@ -133,11 +144,12 @@ Every stage is checked against an independent reference:
 | TCAM                     | Every search identical to the team's reference implementation.                  |
 | Deployment on the RTL    | MobileNetV2: 17/17 layers bit-exact, 4.30 M cycles, A1 estimate within 0.004 %. |
 | Engine bitstream         | 1790/2160 cells, 35/36 pins, 15.3 MHz, audited bit for bit.                     |
+| Configured fabric        | MNIST's chip program bit-exact with the engine's bitstream in the chip's fabric RTL. |
 | Formal proofs            | 23/23; found a signed-multiply bug in the stock multiplier techmap.             |
 | Mutation testing         | Injected bugs caught: RTL checkers 107/107, compiler 1395/1395.                  |
 
-Not yet covered: simulation of the configured fabric, timing-annotated simulation, silicon, and the 4-bit cell mode
-(assumed; the X2 model is 1-bit). See [docs/results.md](docs/results.md) for every result and its evidence level.
+Not yet covered: timing-annotated simulation, silicon, and the 4-bit cell mode (assumed; the chip team's X2 model is
+1-bit, so the configured-fabric check runs the 1-bit engine). See [docs/results.md](docs/results.md) for every result and its evidence level.
 
 ## Agents
 

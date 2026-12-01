@@ -1917,3 +1917,23 @@ def test_parallel_and_one_at_a_time_give_the_same_rows(specs):
     one = pm.run__pymutation(specs, entry="tests.stubs.pe:simulate", max_mutants=12, jobs=1)["rows"]
     many = pm.run__pymutation(specs, entry="tests.stubs.pe:simulate", max_mutants=12, jobs=4)["rows"]
     assert [(r["id"], r["cls"]) for r in one] == [(r["id"], r["cls"]) for r in many]
+
+
+# ====================================================================================================
+# A4: the maximum-accumulator boundary class (G67)
+# ====================================================================================================
+
+def test_a4_max_accumulator_boundary_class():
+    import numpy as np
+    from x2c.verification import agent_tools as T
+    assert "max_accumulator" in T.ALL_CLASSES and "all_min" in T.PATTERNS
+    spec, err = T.validate_spec({"name": "max_acc", "m": 2, "k": 12, "n": 2, "a_pattern": "all_min",
+                                 "b_pattern": "all_min", "lo": -128})
+    assert err is None
+    A, B = T.materialize(spec)
+    assert (A == -128).all() and (B == -128).all()
+    assert "max_accumulator" in T.classify(A, B)
+    assert int((A @ B).max()) == 12 * 128 * 128                     # the largest sum a 12-long INT8 product reaches
+    assert "max_accumulator" not in T.classify(np.full((2, 2), -128.0), np.full((2, 2), 127.0))
+    if "max_accumulator" in T.coverage_gaps__test_planner()["missing"]:
+        assert any("max_acc" in s["name"] for s in T.baseline_plan())

@@ -239,6 +239,35 @@ def st_package(ctx):
         + (f", RTL {f['rtl_exact']} exact" if f.get("rtl_exact") else ", Python check") + ")" for wl, f in facts.items())
 
 
+def st_fabric(ctx):
+    """The engine's real bitstream on the chip's configured fabric RTL: MNIST's whole chip program must be exact, and two
+    wrong bitstreams (an empty one, another design's) must fail."""
+    log = ctx["log"]
+    bit = ROOT / "chip_build" / "x2_engine2" / "x2_engine2.bit"
+    if ctx.get("rebuild") or not bit.is_file():
+        rc, _ = _run("build x2_engine2", [PY, "-m", "x2c", "build", "--example", "x2_engine2"], log.with_name("fabric_build.log"))
+        if rc != 0 or not bit.is_file():
+            return False, {"error": "the 1-bit engine bitstream did not build"}, "x2c build --example x2_engine2 failed"
+    rc, sec = _run("sim fabric", [PY, "-m", "x2c", "sim", "fabric", "--workload", "mnist", "--controls"], log)
+    rep = _json("reports/fabric_sim.json") or {}
+    cb = rep.get("correct_bitstream") or {}
+    controls = rep.get("controls") or []
+    reads = sum(l.get("reads") or 0 for l in cb.get("layers", []))
+    cycles = sum(l.get("cycles") or 0 for l in cb.get("layers", []))
+    exact = bool(cb.get("ok")) and bool(cb.get("x2_settings_from_bitstream"))
+    fooled = [c["bitstream"] for c in controls if not c.get("failed_as_it_must")]
+    ok = rc == 0 and exact and bool(controls) and not fooled
+    facts = {"mnist_exact": cb.get("ok"), "reads": reads, "cycles": cycles,
+             "x2_settings_from_bitstream": cb.get("x2_settings_from_bitstream"), "controls": controls,
+             "seconds": sec, "evidence": rep.get("evidence_level")}
+    if not exact:
+        return False, facts, "configured fabric NOT exact: " + _tail(log)
+    if not ok:
+        return False, facts, ("a wrong bitstream was NOT rejected: " + ", ".join(fooled)) if fooled else _tail(log)
+    return True, facts, (f"MNIST chip program exact on the configured fabric ({reads} reads, {cycles} cycles, X2 "
+                         f"settings from the bitstream) | wrong bitstreams rejected: {len(controls)}/{len(controls)}")
+
+
 RUN_ENGINE = {"mnist": "rtl", "mobilenetv2": "python", "deepgate": "python"}
 
 
@@ -420,6 +449,7 @@ STAGES = [
     ("deploy", "Model deployment (3 models)", "A1 + compiler + X2 path + engine RTL", st_deploy),
     ("replay", "Bundles replayed from their files", "x2c replay", st_replay),
     ("package", "Chip program: host bytes per X2 layer", "x2c package + engine RTL replay", st_package),
+    ("fabric", "Engine bitstream on the configured fabric", "FABulous tiles + Yosys + Icarus", st_fabric),
     ("run", "Deployed models on a new input", "x2c run (host runner)", st_run),
     ("status", "Chip status and read-only check", "A4 tools", st_status),
     ("tests", "Full test suite", "pytest", st_tests),
@@ -441,9 +471,101 @@ STAGE_FILES = {      # stage -> the files it saves its results in (globs, relati
     "replay": [f"deploy/{wl}/replay_report.json" for wl in WORKLOADS],
     "package": [f"deploy/{wl}/chip_program/{f}" for wl in WORKLOADS for f in ("manifest.json", "check.npz", "cells.npz")],
     "run": [f"deploy/{wl}/run/{f}" for wl in WORKLOADS for f in ("run_report.json", "output.npy")],
+    "fabric": ["reports/fabric_sim.json", "chip_build/x2_engine2/x2_engine2.bit",
+               "chip_build/fabric_sim/x2_engine2/configured_fabric.v", "chip_build/fabric_sim/x2_engine2/x2_engine2_on_fabric.v"],
     "status": ["reports/pipeline/chip_status.json"],
-    "tests": ["reports/pipeline/12_tests.log"],
+    "tests": ["reports/pipeline/*_tests.log"],
 }
+
+
+def _sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+TOOL_PROBES = [("yosys", ["yosys", "-V"]), ("nextpnr-generic", ["nextpnr-generic", "--version"]),
+               ("iverilog", ["iverilog", "-V"]), ("vvp", ["vvp", "-V"]), ("verilator", ["verilator", "--version"]),
+               ("sby", ["sby", "--help"]), ("python", [sys.executable, "--version"]), ("git", ["git", "--version"])]
+
+
+def probe_tools():
+    """Every tool the flow uses: the exact command, its first output line, exit code and time. A missing tool is
+    recorded as missing (exit_code None), never as a pass."""
+    import x2c.chip.flow as cf
+    env = cf.tool_env()
+    rows = []
+    for name, cmd in TOOL_PROBES:
+        path = shutil.which(cmd[0], path=env["PATH"])
+        if not path:
+            rows.append({"tool": name, "command": " ".join(cmd), "path": None, "exit_code": None, "version": "MISSING"})
+            continue
+        t = time.time()
+        try:
+            r = subprocess.run([path, *cmd[1:]], capture_output=True, text=True, timeout=60, env=env)
+            first = next((l.strip() for l in (r.stdout + r.stderr).splitlines() if l.strip()), "")
+            rows.append({"tool": name, "command": " ".join(cmd), "path": path, "exit_code": r.returncode,
+                         "version": first[:120], "seconds": round(time.time() - t, 2)})
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rows.append({"tool": name, "command": " ".join(cmd), "path": path, "exit_code": -1, "version": str(e)[:120]})
+    from x2c.verification import fabric_sim
+    cmd = "python -c 'import importlib.metadata as m; print(m.version(\"FABulous-FPGA\"))'"
+    try:
+        exe = fabric_sim.fabulous_python()
+        r = subprocess.run([exe, "-c", "import importlib.metadata as m; print(m.version('FABulous-FPGA'))"],
+                           capture_output=True, text=True, timeout=60)
+        rows.append({"tool": "FABulous", "command": cmd, "path": exe, "exit_code": r.returncode,
+                     "version": (r.stdout.strip() or r.stderr.strip())[:120] + f" (rev {fabric_sim.FABULOUS_REV[:10]})"})
+    except SystemExit:
+        rows.append({"tool": "FABulous", "command": cmd, "path": None, "exit_code": None, "version": "MISSING"})
+    return rows
+
+
+def _git(args):
+    try:
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=30).stdout.strip() or None
+    except OSError:
+        return None
+
+
+def build_record(rows, verdict, total, command):
+    """reports/pipeline/build.json: one machine-readable record of the run, for automation (a CI page or the team's
+    build service): every stage with its status, time, log and the sha256 of each file it saved; every tool probed."""
+    from x2c.chip.flow import ChipRepo
+    pinned = _json("config/external_repos.json") or {}
+    stages = []
+    for r in rows:
+        log = ROOT / r["log"] if r.get("log") else None
+        first_error = None
+        if r["status"] == "ran" and not r["ok"]:
+            first_error = r.get("summary")
+        stages.append({"key": r["key"], "title": r["title"], "done_by": r["who"], "status": r["status"],
+                       "passed": r["ok"], "seconds": r.get("seconds"), "summary": r.get("summary"),
+                       "first_error": first_error, "log": r.get("log") or None,
+                       "log_sha256": _sha256(log) if log and log.is_file() else None,
+                       "artifacts": [f for f in r.get("files", []) if f.get("sha256")],
+                       "expected_but_missing": [f["file"] for f in r.get("files", []) if f.get("state") == "not found"]})
+    failed = [s for s in stages if s["status"] == "ran" and not s["passed"]]
+    rec = {"schema": "x2c-build/1", "command": command, "verdict": verdict,
+           "generated": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "seconds": total,
+           "source": {"repository_commit": _git(["rev-parse", "HEAD"]),
+                      "uncommitted_changes": bool(_git(["status", "--porcelain"]))},
+           "inputs": {"chip_repo_commit": ChipRepo().commit(),
+                      "pinned": {k: (v or {}).get("commit") for k, v in pinned.items() if isinstance(v, dict)}},
+           "tools": probe_tools(), "stages": stages,
+           "first_failing_stage": failed[0]["key"] if failed else None, "not_proven": NOT_PROVEN}
+    (OUT / "build.json").write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
+    md = OUT / "REPORT.md"
+    if md.is_file():
+        L = ["", "## Tools used (probed in this run)", "", "| tool | command | version | exit |", "|---|---|---|---|"]
+        L += [f"| {t['tool']} | `{t['command']}` | {str(t['version']).replace('|', '·')} | {t['exit_code']} |"
+              for t in rec["tools"]]
+        L += ["", f"Machine-readable record with the sha256 of every saved file: `{(OUT / 'build.json').relative_to(ROOT).as_posix()}`"]
+        md.write_text(md.read_text(encoding="utf-8") + "\n".join(L) + "\n", encoding="utf-8")
+    return rec
 
 
 def stage_files(key, since):
@@ -456,13 +578,13 @@ def stage_files(key, since):
                 out.append({"file": pat, "state": "not found"})
                 continue
             st = h.stat()
-            out.append({"file": h.relative_to(ROOT).as_posix(), "bytes": st.st_size,
+            out.append({"file": h.relative_to(ROOT).as_posix(), "bytes": st.st_size, "sha256": _sha256(h),
                         "state": "saved" if st.st_mtime >= since - 1 else "reused from " + time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))})
     return out
 
 
-NOT_PROVEN = ["the configured fabric (the chip's tile RTL loaded with the bitstream) in simulation",
-              "timing-annotated simulation (fmax is nextpnr's model)", "silicon",
+NOT_PROVEN = ["timing-annotated simulation (fmax is nextpnr's model); the configured fabric is simulated without delays",
+              "the 4-bit engine on the configured fabric (the chip team's X2 model is 1-bit)", "silicon",
               "the 4-bit cell rule (ASSUMED sum(pwm*level); the chip repo's X2 model is 1-bit)",
               "MobileNetV2 with the team's trained weights (its checkpoint, read without PyTorch)",
               "the engine beyond 10 clocks after reset (bounded check)"]
@@ -555,6 +677,7 @@ def main(argv=None):
                 break
         rows.append(row)
     data = write_report(rows, ctx, round(time.time() - t0, 1))
+    build_record(rows, data["verdict"], data["seconds"], "x2c pipeline " + " ".join(argv if argv is not None else sys.argv[1:]))
     print(f"\nPIPELINE {data['verdict']}: {data['stages_passed']} stages in {data['seconds'] / 60:.1f} min")
     print(f"summary saved here: {(OUT / 'REPORT.md').relative_to(ROOT).as_posix()}  (+ report.json, one log per stage)")
     print("not proven: " + "; ".join(NOT_PROVEN[:3]) + " ... (see REPORT.md)")
@@ -605,6 +728,8 @@ def model_main(a):
                                  "ok": None, "summary": "not run", "facts": {}})
                 break
         data = write_report(rows, ctx, round(time.time() - t0, 1))
+        build_record(rows, data["verdict"], data["seconds"], f"x2c pipeline --model {a.model}"
+                     + (f" --image {a.image}" if a.image else ""))
         print(f"\nPIPELINE {a.model}: {data['verdict']} ({data['stages_passed']} stages, {data['seconds'] / 60:.1f} min)")
         print(f"summary saved here: {(OUT / 'REPORT.md').relative_to(ROOT).as_posix()}")
         return 0 if data["verdict"] == "PASS" else 1

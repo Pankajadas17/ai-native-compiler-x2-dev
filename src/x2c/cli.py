@@ -49,6 +49,7 @@ GROUPS = {
         "sim recombine": ("commands.sim:main_recombine", LINUX, "recombiner Verilog"),
         "sim engine2": ("commands.sim:main_engine2", LINUX, "engine with two X2 blocks (the deployment engine)"),
         "sim layers": ("commands.sim:main_layers", LINUX, "every real MobileNetV2 layer shape"),
+        "sim fabric": ("commands.sim:main_fabric", LINUX, "the engine's real bitstream on the chip's configured fabric RTL"),
     },
     "Describe the chip": {
         "chip profile": ("commands.chip:main_profile", ANY, "chip resources read from sky130-reram-fpga -> config/chip_profile.json"),

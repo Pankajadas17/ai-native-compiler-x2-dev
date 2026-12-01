@@ -756,3 +756,63 @@ def diagnose(net, gold, t, rows, matmul, llm=None, path=None):
 
 def _fix(cause):
     return (CAUSES.get(cause) or {}).get("fix")
+
+
+# ====================================================================================================
+# build_triage: A3 on a whole build record (reports/pipeline/build.json): the first failing stage, its log, a cause
+# ====================================================================================================
+
+BUILD_RECORD = Path("reports/pipeline/build.json")
+BUILD_CAUSES = {
+    "build_tool_missing": {"suspect": "a tool the stage needs is not installed (the tool probe recorded it as MISSING)",
+                           "fix": "install the OSS CAD Suite release the project pins and put its bin/ first on PATH; run again"},
+    "build_fabulous_missing": {"suspect": "FABulous is not installed, so the fabric's tile Verilog cannot be generated",
+                               "fix": "uv pip install the FABulous revision named in verification/fabric_sim.py (FABULOUS_PIP)"},
+    "build_python_module_missing": {"suspect": "a Python package is missing in the environment that ran the stage",
+                                    "fix": "uv sync --all-extras, or uv run --with <package> as the stage's command says"},
+    "build_input_missing": {"suspect": "an input the stage reads is not there (BMsemi_Model, the chip repo, a bundle or bitstream)",
+                            "fix": "run the stage that makes it first, or clone the pinned repositories (config/external_repos.json)"},
+    "build_timed_out": {"suspect": "the stage ran out of time (a simulation that never finished, or a slow machine)",
+                        "fix": "read the end of the stage log; a hang in simulation usually means a signal never became defined"},
+    "fabric_x2_settings_wrong": {"suspect": "the X2 settings that come out of the fabric's configuration bits differ from the engine's",
+                                 "fix": "rebuild the engine bitstream (x2c build --example x2_engine2) and compare its X2 parameters"},
+    "fabric_results_differ": {"suspect": "the engine's bitstream on the configured fabric computes different values than the engine RTL",
+                              "fix": "replay the same layer with --engine rtl: exact there means the bitstream or the fabric, not the program"},
+    "values_not_exact": {"suspect": "a check compared values and found a difference (the X2 path, the bytes or the reference)",
+                         "fix": "x2c agent a3 on that model's deploy names the first wrong layer and the pattern (sign, offset, scale)"},
+    "chip_flow_failed": {"suspect": "the chip flow (Yosys, nextpnr, bit_gen) failed for a design",
+                         "fix": "x2c agent a3 --target chip reads that design's flow report and names the cause"},
+}
+BUILD_RULES = [      # (cause, regular expression on the stage summary + log tail), most specific first
+    ("build_fabulous_missing", r"FABulous is not installed"),
+    ("fabric_x2_settings_wrong", r"FABRIC_X2_SETTINGS_MISMATCH|X2 settings from the bitstream WRONG"),
+    ("build_python_module_missing", r"No module named|ModuleNotFoundError|has no \["),
+    ("build_tool_missing", r"not on PATH|command not found|missing: (yosys|nextpnr|iverilog|verilator|sby)"),
+    ("build_input_missing", r"not found|No such file|clone it|BMsemi_Model \(clone"),
+    ("build_timed_out", r"timed out|TimeoutExpired|did not finish"),
+    ("fabric_results_differ", r"configured fabric NOT exact|CONFIGURED FABRIC NOT EXACT"),
+    ("chip_flow_failed", r"flow failed|over_capacity|pin_budget|synth.*error|bitstream audit"),
+    ("values_not_exact", r"NOT VERIFIED|WRONG|not exact|mismatch"),
+]
+
+
+def build_triage(record_path=BUILD_RECORD, log_lines=40):
+    """Rules only (no model): the first failing stage of a build record, the evidence, and the cause the rules support.
+    Returns {"verdict", "first_failing_stage", "cause", "suspect", "fix", "evidence"}."""
+    rec = json.loads(Path(record_path).read_text(encoding="utf-8"))
+    stage = next((s for s in rec.get("stages", []) if s.get("status") == "ran" and s.get("passed") is False), None)
+    if stage is None:
+        return {"verdict": rec.get("verdict"), "first_failing_stage": None, "cause": None,
+                "suspect": "no stage failed", "fix": None, "evidence": {}}
+    log = Path(stage["log"]) if stage.get("log") else None
+    tail = (_read(log) or "").splitlines()[-log_lines:] if log else []
+    missing_tools = [t["tool"] for t in rec.get("tools", []) if t.get("exit_code") is None]
+    text = "\n".join([str(stage.get("summary") or ""), *tail])
+    cause = next((c for c, rx in BUILD_RULES if re.search(rx, text, re.I)), None)
+    if cause is None and missing_tools:
+        cause = "build_tool_missing"
+    info = BUILD_CAUSES.get(cause, {"suspect": "no rule recognises this failure", "fix": "read the stage log"})
+    return {"verdict": rec.get("verdict"), "first_failing_stage": stage["key"], "stage_title": stage.get("title"),
+            "cause": cause or "unknown", "suspect": info["suspect"], "fix": info["fix"],
+            "evidence": {"summary": stage.get("summary"), "log": stage.get("log"), "log_tail": tail[-8:],
+                         "tools_missing": missing_tools, "expected_but_missing": stage.get("expected_but_missing")}}

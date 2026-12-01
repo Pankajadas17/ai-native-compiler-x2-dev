@@ -30,20 +30,24 @@ AREAS = {
     "efpga": ("FABulous eFPGA on the chip: synthesis, place and route, bitstreams, V0 audits, operator chain and netlist simulation",
               ["chip_build/**/*", "reports/chip_chain_report.json", "reports/chip_jobs/**/*"]),
     "formal": ("formal proofs (Yosys SAT, SymbiYosys) and Verilator lint", ["reports/formal/**/*", "chip_build/formal/**/*"]),
+    "fabric": ("the engine's bitstream on the configured fabric RTL: results, corrupted-bitstream checks, the baked netlist",
+               ["reports/fabric_sim.json", "chip_build/fabric_sim/x2_engine2/configured_fabric.v",
+                "chip_build/fabric_sim/x2_engine2/x2_engine2_on_fabric.v", "chip_build/fabric_sim/x2_engine2/bake_stat.txt",
+                "chip_build/fabric_sim/*/manifest.json"]),
     "agents": ("agents: A1-A4 runs, debugging, evaluations, the fix agent, mutation testing",
                ["reports/agents/**/*", "reports/*agent*", "reports/*chain_debug*", "reports/deploy_debug*", "reports/fix_report.json",
                 "reports/eval_a3_summary.json", "reports/eval_a4_summary.json", "reports/mapping_plan.json", "reports/a4_mutation_report.*",
                 "reports/code_mutants/**/*"]),
     "logs": ("the workflow's own step logs", ["demo_logs/*"]),
 }
-EXCLUDE_FROM_EFPGA = ("chip_build/x2_check/", "chip_build/x2_engine2_sim/")    # these belong to x2
+EXCLUDE_FROM_EFPGA = ("chip_build/x2_check/", "chip_build/x2_engine2_sim/", "chip_build/fabric_sim/")  # in x2 / fabric
 
 # what each run choice must produce (relative to the project folder)
 MANDATORY = {
     "tests": ["reports/tests/junit.xml"],
     "pipeline": ["reports/pipeline/report.json", "reports/pipeline/REPORT.md", "reports/formal/report.json",
                  "reports/chip_chain_report.json", "deploy/mobilenetv2/report.json", "deploy/mnist/report.json",
-                 "deploy/deepgate/report.json"],
+                 "deploy/deepgate/report.json", "reports/fabric_sim.json", "reports/pipeline/build.json"],
     "agents": ["reports/agents/summary.json"],
 }
 MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo26n/report.json", "deploy/yolo26n/run/result.png",
@@ -193,6 +197,22 @@ def agents_summary():
     return out
 
 
+def fabric_summary():
+    f = _json("reports/fabric_sim.json")
+    if not f:
+        return None
+    cb = f.get("correct_bitstream") or {}
+    controls = f.get("controls") or []
+    return {"ok": f.get("ok"), "settings": cb.get("x2_settings_from_bitstream"),
+            "reads": sum(l.get("reads") or 0 for l in cb.get("layers", [])),
+            "controls": f"{sum(1 for c in controls if c.get('failed_as_it_must'))}/{len(controls)}"}
+
+
+def tools_summary():
+    b = _json("reports/pipeline/build.json")
+    return (b or {}).get("tools")
+
+
 def pipeline_summary():
     p = _json("reports/pipeline/report.json")
     if not p:
@@ -275,8 +295,8 @@ def markdown(s):
             if b.get("commit") else "not used")
     L = [f"# {OK if passed else BAD} x2c · `{s['run']}` run{' #' + num if num else ''} · {'PASSED' if passed else 'FAILED'}", "",
          f"**Code** `{s['commit']}` · **Team models (BMsemi_Model)** {team} · **When** {s['generated']}", "",
-         "> Evidence: exact simulation (Python models, RTL with the chip's X2 model) and the real FABulous chip flow. "
-         "Not the configured fabric on silicon.", ""]
+         "> Evidence: exact simulation (Python models, RTL with the chip's X2 model, and the engine's real bitstream on the "
+         "configured fabric RTL when the pipeline ran) and the real FABulous chip flow. Not timing-annotated, not silicon.", ""]
     if bad:
         L += ["## " + BAD + " What failed", ""] + [f"- {x}" for x in bad] + [""]
 
@@ -296,6 +316,12 @@ def markdown(s):
     if ms:
         good = sum(1 for m in ms.values() if m.get("deployed_ok") and m.get("run_ok") is not False)
         rows.append(("Models on the chip path", _mark(good == len(ms)), f"{good}/{len(ms)} verified: {', '.join(ms)}"))
+    fab = s.get("fabric")
+    if fab:
+        rows.append(("Engine on the configured fabric", _mark(fab.get("ok")),
+                     f"MNIST chip program {'exact' if fab.get('ok') else 'NOT exact'} ({fab.get('reads')} reads); "
+                     f"X2 settings from the bitstream {'ok' if fab.get('settings') else 'WRONG'}; "
+                     f"wrong bitstreams rejected {fab.get('controls')}"))
     eng = (s["efpga"]["designs"] or {}).get("x2_engine2_4bit")
     if eng:
         rows.append(("Deployment engine (eFPGA)", _mark(eng.get("status") == "ok"),
@@ -374,6 +400,12 @@ def markdown(s):
         L += [f"| {x['stage']} | {_mark({'PASS': True, 'FAIL': False}.get(x['status']))} | {x['summary'].replace('|', '/')} |"
               for x in p["stages"]]
         L += ["", "</details>", ""]
+    if isinstance(s.get("tools"), list):
+        L += ["<details><summary><b>Tools used</b> (probed in this run; a missing tool is a failure)</summary>", "",
+              "| Tool | Command | Version | Exit |", "|---|---|---|:-:|"]
+        L += [f"| {t.get('tool')} | `{t.get('command')}` | {str(t.get('version')).replace('|', '/')} | {t.get('exit_code')} |"
+              for t in s["tools"]]
+        L += ["", "</details>", ""]
     if s.get("errors"):
         L += ["## Could not be summarised", ""] + [f"- {x}" for x in s["errors"]] + [""]
 
@@ -403,7 +435,7 @@ def main(argv=None):
     copied, skipped = collect(out)
     s = {"run": a.run, "commit": _commit(), "bmsemi": _bmsemi(), "generated": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
          "missing_mandatory": [m for m in MANDATORY.get(a.run, []) if not (ROOT / m).is_file()],
-         "pipeline": safe(pipeline_summary), "tests": safe(tests_summary), "models": safe(models_summary),
+         "pipeline": safe(pipeline_summary), "fabric": safe(fabric_summary), "tools": safe(tools_summary), "tests": safe(tests_summary), "models": safe(models_summary),
          "efpga": safe(efpga_summary), "formal": safe(formal_summary), "agents": safe(agents_summary), "not_in_project": NOT_IN_PROJECT,
          "files": {k: len(v) for k, v in copied.items()}, "not_copied": skipped}
     (out / "summary.json").write_text(json.dumps(s, indent=1, default=str) + "\n")

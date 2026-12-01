@@ -2005,3 +2005,43 @@ def test_a_toy_module_end_to_end(tmp_path, monkeypatch):
     assert status["Gt_to_GtE@7 | if a > 0:"] == "survived"                   # f(0, b) is never tested
     assert r["survived"] == len(r["survivors"]) and r["caught"] + r["explained"] + r["survived"] == r["mutants"]
     assert (tmp_path / "src" / "toy.py").read_text(encoding="utf-8") == TOY  # the real file is never touched
+
+
+# ====================================================================================================
+# A3 build triage: the first failing stage of a build record (G67)
+# ====================================================================================================
+
+def _record(tmp_path, summary, log_text="", tools=()):
+    log = tmp_path / "stage.log"
+    log.write_text(log_text)
+    rec = {"verdict": "FAIL", "tools": list(tools),
+           "stages": [{"key": "environment", "status": "ran", "passed": True, "summary": "ok", "log": None},
+                      {"key": "fabric", "title": "Engine bitstream on the configured fabric", "status": "ran",
+                       "passed": False, "summary": summary, "log": str(log)},
+                      {"key": "run", "status": "ran", "passed": False, "summary": "later failure", "log": None}]}
+    p = tmp_path / "build.json"
+    p.write_text(json.dumps(rec))
+    return p
+
+
+@pytest.mark.parametrize("summary,log_text,cause", [
+    ("error", "FABulous is not installed (needed once ...)", "build_fabulous_missing"),
+    ("configured fabric NOT exact", "FABRIC_X2_SETTINGS_MISMATCH", "fabric_x2_settings_wrong"),
+    ("configured fabric NOT exact", "R 3 17\nDONE 5 8 100", "fabric_results_differ"),
+    ("error: ModuleNotFoundError: No module named 'fasm'", "", "build_python_module_missing"),
+    ("vvp timed out after 300 s", "", "build_timed_out"),
+])
+def test_build_triage_names_the_cause_of_the_first_failing_stage(tmp_path, summary, log_text, cause):
+    from x2c.verification import debug as cd
+    t = cd.build_triage(_record(tmp_path, summary, log_text))
+    assert t["first_failing_stage"] == "fabric" and t["cause"] == cause and t["fix"]
+
+
+def test_build_triage_unknown_and_nothing_failed(tmp_path):
+    from x2c.verification import debug as cd
+    assert cd.build_triage(_record(tmp_path, "something odd", "zz"))["cause"] == "unknown"
+    p = tmp_path / "ok.json"
+    p.write_text(json.dumps({"verdict": "PASS", "stages": [{"key": "a", "status": "ran", "passed": True}]}))
+    assert cd.build_triage(p)["first_failing_stage"] is None
+    tools = [{"tool": "yosys", "exit_code": None}]
+    assert cd.build_triage(_record(tmp_path, "stopped", "", tools))["cause"] == "build_tool_missing"

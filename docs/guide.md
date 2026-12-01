@@ -139,13 +139,14 @@ float32 SOFTMAX, by 1, at a rounding edge) the report says so and counts it.
 | `x2c run` on a bundle | `x2c run <bundle> --repair 2` (on by default: 2) | mechanical causes are fixed automatically: package missing, bundle incomplete, the model file changed, an unfinished simulation; anything else stops with the exact next step |
 | a chain run on the chip | `x2c chain --op all --target chip --runner native --repair 2` | A3 names the cause from the logs; a mechanical fix runs, at most 2 |
 | a deploy that is not exact | `x2c fix --workload deepgate --demo-bug sign` (free demo) | A3 finds the cause, the fix agent repairs a throw-away copy; with `--llm openrouter` (paid) it fixes the X2 path on a branch you review |
+| any pipeline stage | `x2c agent a3 --build` | A3 reads `reports/pipeline/build.json`: the first failing stage, the end of its log, the missing tools, and the cause the rules support (`reports/build_triage.json`) |
 
 A3 always shows its evidence. A cause it cannot back with a log line is not accepted.
 
 ### 7. Check the whole system
 
 ```console
-uv run x2c pipeline                                       # chip tools: all 11 stages, about 10 minutes
+uv run x2c pipeline                                       # chip tools + FABulous: all 12 stages, about 25 minutes
 uv run x2c formal                                         # chip tools: proofs for all inputs, lint, engine check
 uv run --with pillow --with yowasp-yosys pytest -q        # the test suite, about 6 minutes
 uv run --with yowasp-yosys x2c eval mutation              # planted bugs vs the RTL checkers' tests
@@ -158,7 +159,8 @@ the team's `bus.jpg`, MNIST on its sample digit and the fix agent's demo (free, 
 shows the results and `demo-results` holds `result.png`, `edge_map.png` and the reports.
 
 All of these are free. The pipeline stages: environment, eFPGA operators on the chip, formal, engine bitstream, X2 model
-vs the X2 developer's model, engine simulation, deploy (3 models), replay, chip program, run on a new input, chip status
+vs the X2 developer's model, engine simulation, deploy (3 models), replay, chip program, the engine bitstream on the
+configured fabric, run on a new input, chip status
 ([pipeline.md](guide.md#the-pipeline-and-the-deployment-bundle)).
 
 ### 8. The agents with a real model (paid)
@@ -191,9 +193,10 @@ A PASS means the chip path equals an independent reference on every value checke
 (with the chip repo's behavioral X2) against NumPy or TFLite, the bitstream audited bit for bit, the operators proved
 for all inputs. It is **not** yet:
 
-- the configured fabric (the chip's tile RTL loaded with our bitstream) in simulation, or timing-annotated simulation;
+- timing-annotated simulation (the configured fabric is simulated without delays);
 - silicon;
-- the 4-bit cell rule, which is assumed (the chip's X2 model is 1-bit; every 1-bit result is computed, not assumed).
+- the 4-bit cell rule, which is assumed (the chip's X2 model is 1-bit; every 1-bit result is computed, not assumed), so
+  the configured-fabric check runs the 1-bit engine.
 
 Every report carries its evidence level in words, so a result cannot be read as more than it is.
 
@@ -220,9 +223,10 @@ Runs on Linux (or WSL), because stages 2–6 need the chip tools.
 | 7 | `deploy` | `x2c deploy --workload <m> --sim` for mobilenetv2, mnist, deepgate | every tensor exact (4-bit path + engine RTL), bundle replays, golden == repo results |
 | 8 | `replay` | `x2c replay deploy/*` | each bundle reproduces every tensor from its files alone |
 | 9 | `package` | `x2c package --workload <m>` for the 3 models (`--sim` for MNIST and MobileNetV2, 2 positions per layer) | the exact host bytes per X2 layer: every READ equals the packer's model, the rebuild equals NumPy; on the engine RTL too |
-| 10 | `run` | `x2c run deploy/<m> --random N` | each model on a NEW input, bytes made for it at run time, equal to the independent 4-bit replay (MNIST on the engine RTL) |
-| 11 | `status` | A4's `chip_status()` + the chip repo fingerprint again | chip repo unchanged; missing X2 facts listed |
-| (12) | `tests` | `pytest -q` (only with `--with-tests`) | all pass |
+| 10 | `fabric` | `x2c sim fabric --workload mnist --controls` | MNIST's whole chip program, replayed through the engine's pins on the chip's fabric RTL configured with the engine's real bitstream (`chip_build/x2_engine2`), equals the packer's expected values; the X2 settings that come out of the configuration bits equal the engine's; two wrong bitstreams (empty, another design's) are rejected |
+| 11 | `run` | `x2c run deploy/<m> --random N` | each model on a NEW input, bytes made for it at run time, equal to the independent 4-bit replay (MNIST on the engine RTL) |
+| 12 | `status` | A4's `chip_status()` + the chip repo fingerprint again | chip repo unchanged; missing X2 facts listed |
+| (13) | `tests` | `pytest -q` (only with `--with-tests`) | all pass |
 
 Options: `--rebuild` rebuilds the engine bitstream, `--with-tests` adds the test suite, and `--only`/`--skip` take a
 comma list of stage keys (for example `--only environment,operators`).
@@ -241,6 +245,44 @@ The summary goes to `reports/pipeline/REPORT.md`:
 
 `report.json` holds the same data for machines. A failed stage does not stop the rest. The verdict is PASS, FAIL, or
 PARTIAL when `--only` or `--skip` was used.
+
+**Build record for automation** (`reports/pipeline/build.json`, also written by `x2c pipeline --model M`): what a
+build service or CI page needs, in one file (schema `x2c-build/1`):
+
+| field | holds |
+|---|---|
+| `command`, `verdict`, `seconds`, `generated` | the run |
+| `source` | this repository's commit and whether it had uncommitted changes |
+| `inputs` | the chip repository's commit and the pinned commits (BMsemi_Model, chip repo) |
+| `tools` | every tool probed: the exact command, version line, exit code, path; a missing tool is `MISSING`, never a pass |
+| `stages` | per stage: status, passed, seconds, summary, first error, log and its sha256, every saved file with its sha256, files expected but missing |
+| `first_failing_stage` | where to look first; `x2c agent a3 --build` reads it and names the cause |
+
+### The configured fabric: `x2c sim fabric`
+
+Every other engine check runs the engine's Verilog. This one runs what the chip becomes after configuration:
+
+1. **tiles**: the fabric's tile Verilog (switch matrices, configuration memory, tiles) is generated with FABulous, with
+   the same calls and revision as the chip's own build plugin (`verification/fabric_sim.py`, once, into
+   `chip_build/fabric_sim/src/`; the chip repository is only read).
+2. **bake**: Yosys reads the fabric with the engine bitstream's emulation header (`chip_build/x2_engine2/x2_engine2.vh`,
+   written by the chip's bitstream generator), so every configuration bit is a constant, and optimises each tile.
+3. **wrap**: a module with the engine's 35 pins, each the fabric pad `design.pcf` names; both X2 tiles are wired to the
+   chip team's behavioral X2 macro exactly as `src/fabric_wrapper.sv` wires the real ones.
+4. **run**: the same replay testbench as `x2c package --sim` drives the model's chip program through the pins.
+
+```console
+uv run x2c sim fabric --workload mnist                 # MNIST's whole chip program
+uv run x2c sim fabric --workload mnist --controls      # + two wrong bitstreams that must be rejected
+uv run x2c package --workload deepgate --sim --engine fabric --positions 8
+```
+
+PASS: every READ equals the packer's expected value and the X2 settings from the configuration bits equal the
+engine's. `--controls` also runs two bitstreams that must be rejected, an empty configuration and another design's
+(the relu8 operator), so a check that passes everything would show up. `--faults K` (optional, slow) turns one
+configured bit off in K copies; each flipped bit is named from the chip's bitstream specification. A bit in logic the
+program never uses cannot change a result, so this measures how much of the configuration a program exercises, not
+whether the check works. Report: `reports/fabric_sim.json`.
 
 ### One model end to end: `x2c pipeline --model M`
 
@@ -583,7 +625,7 @@ One workflow, `.github/workflows/team.yml`, run by hand: **Actions → team → 
 |---|---|
 | `full` (default) | **everything in one run**, in order, with the other fields as chosen: the pipeline, the demo steps, the `model` step (**model** / **model_file** / **input** / **calib**, as below), the agents (`x2c eval agents` with **llm**: `mock` free, `openrouter` paid; **llm_model**), then the whole test suite; **bmsemi** applies to all of it. Each part runs even if an earlier one failed; one summary and one `results-full-<n>` download cover it all (about 45–60 min with `model` = `all`) |
 | `tests` | the whole test suite |
-| `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18): the 11 stages with the real team models |
+| `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18) and FABulous: the 12 stages with the real team models |
 | `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`), TCAM on the two X2 blocks, a MobileNetV2 test model end to end and the fix agent's free demo; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
 | `agents` | `x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `llm_model` |
 | `model` | `x2c pipeline --model M` for the **model** chosen: `all` (yolo26n, mobilenetv2, deepgate, mnist, tcam), one of them, or `file` with **model_file** (a `.tflite`, `.onnx` or `.keras` path in the repository; ONNX/Keras are converted first); **input**: a picture or `.npy` (empty: the team's `bus.jpg` or sample digit, else random data); **calib**: for an `.onnx`/`.keras` file, calibration pictures (folder) or `.npy` for the INT8 conversion (empty: random values, a poor INT8 model) |

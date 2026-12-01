@@ -2363,3 +2363,71 @@ def test_the_chain_stops_on_a_cause_that_needs_a_person(work, capsys):
 def test_without_repair_nothing_changes(work):
     assert chain__repair.main_chain(["--op", "relu8"], exec_fn=FakeUbuntu("relu8", flow_ok=False)) == 1
     assert "repair" not in json.loads(cc.REPORT.read_text())["results"][0]
+
+
+# ====================================================================================================
+# fabric_sim: the engine's bitstream on the configured fabric (G67)
+# ====================================================================================================
+
+def test_flip_config_bits_turns_one_set_bit_off():
+    from x2c.verification import fabric_sim as FS
+    vh = "// X0Y0\n`define Tile_X0Y0_Emulate_Bitstream 8'b00000000\n`define Tile_X1Y0_Emulate_Bitstream 8'b10100001\n"
+    text, flipped = FS.flip_config_bits(vh, 1, seed=3)
+    assert flipped and flipped[0][0] == "Tile_X1Y0"
+    before = vh.splitlines()[2].split("'b")[1]
+    after = text.splitlines()[2].split("'b")[1]
+    assert sum(a != b for a, b in zip(before, after)) == 1 and after.count("1") == before.count("1") - 1
+    assert FS.flip_config_bits(vh, 1, seed=3) == (text, flipped)          # same seed, same corruption
+
+
+def test_fabric_wrapper_maps_pads_and_x2_ports(tmp_path, monkeypatch):
+    from x2c.verification import fabric_sim as FS
+    ports = []
+    for (n, d, w) in FS.ENGINE_PORTS:
+        ports += [(n, i) for i in range(w)]
+    pads = {p: f"Tile_X0Y{1 + i // 2}_{'AB'[i % 2]}" for i, p in enumerate(ports)}
+    design = tmp_path / "chip_build" / "eng"
+    design.mkdir(parents=True)
+    (design / "design.pcf").write_text("\n".join(
+        f"set_io {n}{f'[{i}]' if dict((a, c) for a, b, c in FS.ENGINE_PORTS)[n] > 1 else ''} "
+        f"{pad.split('_')[1]}/{pad[-1]}" for (n, i), pad in pads.items()))
+    names = [f"{pad}_{u}_top" for pad in pads.values() for u in ("OUT", "IN", "EN")]
+    for tile in FS.X2_TILES:
+        names += [f"{tile}_EXT_{s}" for s in FS.X2_IN] + [f"{tile}_EXT_RESULT_DATA{i}" for i in range(21)]
+        names += [f"{tile}_EXT_ERROR{i}" for i in range(3)]
+        names += [f"{tile}_EXT_{f}{i if w > 1 else ''}" for f, w in FS.X2_OUT for i in range(w)]
+    outputs = {n for n in names if n.endswith(("_IN_top", "_EN_top")) or any(f"_EXT_{f}" in n for f, _ in FS.X2_OUT)}
+    decl = "\n".join(f"  {'output' if n in outputs else 'input'} {n};" for n in names)
+    net = tmp_path / "net.v"
+    net.write_text(f"module {FS.FABRIC}({', '.join(names)});\n{decl}\nendmodule\n")
+    monkeypatch.setattr(FS, "ROOT", tmp_path)
+    v = FS.wrapper("eng", net, out=tmp_path).read_text()
+    assert "module x2_engine2" in v and v.count("sky130_bmlabs_reram__cim32x32 ") == 2
+    assert f".{pads[('clk', 0)]}_OUT_top(clk)" in v                       # an input pin drives the pad's OUT_top
+    assert f".{pads[('acc_byte', 7)]}_IN_top({pads[('acc_byte', 7)]}_IN_top_w)" in v
+    assert ".Tile_X20Y6_EXT_TARGET_SET115(reram_0_TARGET_SET1[15])" in v  # X2 settings come from the fabric
+    assert "FABRIC_X2_SETTINGS_OK" in v
+
+
+def _fabric_ready():
+    import shutil as sh
+    from x2c.verification import fabric_sim as FS
+    if not all(sh.which(t) for t in ("yosys", "iverilog", "vvp")):
+        return False
+    if not (ROOT / "chip_build" / "x2_engine2" / "x2_engine2.bit").is_file():
+        return False
+    try:
+        FS.fabulous_python()
+        return True
+    except SystemExit:
+        return False
+
+
+@pytest.mark.skipif(not _fabric_ready(), reason="needs Yosys, Icarus, FABulous and chip_build/x2_engine2 (x2c build)")
+def test_live_engine_bitstream_on_configured_fabric(tmp_path):
+    from x2c.commands import sim
+    out = tmp_path / "fabric.json"
+    sim.main_fabric(["--workload", "mnist", "--positions", "2", "--out", str(out)])
+    rep = json.loads(out.read_text())
+    assert rep["ok"] and rep["correct_bitstream"]["x2_settings_from_bitstream"] is True
+    assert all(l["exact"] for l in rep["correct_bitstream"]["layers"])

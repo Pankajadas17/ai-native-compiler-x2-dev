@@ -286,10 +286,12 @@ STAGE_STATUS = [
              "bitstream spec (chip examples and chain operators)"),
      "where": ["src/x2c/chip/flow.py", "src/x2c/verification/bitstream_audit.py", "src/x2c/commands/chip.py"]},
     {"id": "S11", "name": "configured fabric + X2 verification", "status": "partial",
-     "how": ("X2 behavioural model checked against our golden; X2 bridge and engine RTL simulated with the BM X2 model "
-             "(exact vs NumPy); synthesized netlists simulated with the repo's primitive models"),
-     "missing": "the configured fabric (tile RTL loaded with the bitstream) is not simulated; no timing-annotated simulation",
-     "where": ["src/x2c/chip/x2.py", "src/x2c/commands/sim.py", "src/x2c/verification/chain.py"]},
+     "how": ("X2 behavioural model checked against our golden; engine RTL simulated with the BM X2 model (exact vs "
+             "NumPy); synthesized netlists simulated with the repo's primitive models; the 1-bit engine's real bitstream "
+             "simulated on the configured fabric RTL with the BM X2 macros (x2c sim fabric)"),
+     "missing": ("no timing-annotated simulation; the 4-bit engine on the configured fabric needs a 4-bit X2 model"),
+     "where": ["src/x2c/chip/x2.py", "src/x2c/commands/sim.py", "src/x2c/verification/chain.py",
+               "src/x2c/verification/fabric_sim.py"]},
     {"id": "S12", "name": "silicon validation", "status": "not_implemented", "how": "future; no hardware",
      "missing": "hardware"},
 ]

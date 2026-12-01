@@ -224,7 +224,25 @@ def main_agent_a3(argv=None, llm_factory=make_llm):
     ap.add_argument("--model", default=None)
     ap.add_argument("--blind", action="store_true", help="hide the rules' candidates from the LLM (measures the LLM itself)")
     ap.add_argument("--target", choices=["chip"], default="chip", help="the chain report of the BM Labs chip (the only target)")
+    ap.add_argument("--build", nargs="?", const=str(cd.BUILD_RECORD), default=None,
+                    help="instead: triage a pipeline build record (default reports/pipeline/build.json): the first failing "
+                         "stage, its log, the cause the rules support")
     a = ap.parse_args(argv)
+    if a.build:
+        if not Path(a.build).is_file():
+            sys.exit(f"{a.build} not found: run  x2c pipeline  (or  x2c pipeline --model M) first")
+        t = cd.build_triage(a.build)
+        print(f"BUILD TRIAGE ({a.build}): verdict {t['verdict']}")
+        if t["first_failing_stage"] is None:
+            print("  no stage failed: nothing to diagnose")
+            return 0
+        print(f"  first failing stage: {t['first_failing_stage']} ({t.get('stage_title')})")
+        print(f"  cause (rules): {t['cause']}: {t['suspect']}\n  fix: {t['fix']}")
+        for l in t["evidence"]["log_tail"]:
+            print(f"    | {l[:160]}")
+        Path("reports").mkdir(exist_ok=True)
+        Path("reports/build_triage.json").write_text(json.dumps(t, indent=1), encoding="utf-8")
+        return 0
     chip = a.target == "chip"
     report, out_path = (cd.CHIP_REPORT, CHIP_OUT) if chip else (cd.REPORT, OUT)
     if not report.exists():

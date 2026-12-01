@@ -688,26 +688,38 @@ def layer_inputs(net, x, gold):
 class Replay:
     """The engine RTL + the chip repo's behavioral X2, compiled once, replaying one program file per run."""
 
-    def __init__(self, out, cfg):
+    def __init__(self, out, cfg, engine="rtl", say=print, fabric_sources=None):
         from x2c.chip.flow import INPUT_FILES, ChipRepo
         for tool in ("iverilog", "vvp"):
             if not shutil.which(tool):
                 raise SystemExit(f"--sim: {tool} not on PATH (Ubuntu terminal, chip toolchain)")
         self.out = out
+        self.engine = engine
         self.vvp = out / "replay.vvp"
         params = [f"-Px2_engine2_replay_tb.{n}={v}" for n, v in zip(X2_PARAMS, cfg.as_list())]
+        if engine == "fabric":          # the engine's real bitstream on the chip's real fabric RTL
+            from x2c.verification import fabric_sim
+            design = fabric_sources or fabric_sim.prepare(cp.ENGINE_DESIGN, say=say)
+            sources = [*design, SOURCES[-1]]
+        else:
+            sources = SOURCES
         r = subprocess.run(["iverilog", "-g2012", "-o", str(self.vvp), *params,
-                            str(ChipRepo().path(INPUT_FILES["x2_behavioral"])), *map(str, SOURCES)],
+                            str(ChipRepo().path(INPUT_FILES["x2_behavioral"])), *map(str, sources)],
                            capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("iverilog failed:\n" + r.stderr[-2000:])
+        self.settings_ok = None
 
-    def run(self, tag, ops):
+    def run(self, tag, ops, timeout=7200):
         hexf, log = self.out / f"{tag}.hex", self.out / f"{tag}.log"
         hexf.write_text(cp.to_hex(ops))
         log.unlink(missing_ok=True)
-        subprocess.run(["vvp", "-n", str(self.vvp), f"+OPS={hexf}", f"+LOG={log}"], capture_output=True, text=True,
-                       timeout=7200)
+        r = subprocess.run(["vvp", "-n", str(self.vvp), f"+OPS={hexf}", f"+LOG={log}"], capture_output=True, text=True,
+                           timeout=timeout)
+        if "FABRIC_X2_SETTINGS_OK" in r.stdout:
+            self.settings_ok = True
+        elif "FABRIC_X2_SETTINGS_MISMATCH" in r.stdout:
+            self.settings_ok = False
         text = log.read_text() if log.is_file() else ""
         vals = [int(l.split()[2]) for l in text.splitlines() if l.startswith("R ")]
         done = next((l.split()[1:] for l in text.splitlines() if l.startswith("DONE ")), None)
@@ -719,14 +731,16 @@ def _say(s):
     print(s, flush=True)
 
 
-def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, say=_say):
+def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, say=_say, engine="rtl"):
     hw1 = copy.deepcopy(load_hardware())
     hw1["x2"]["cell_bits"] = 1
     cfg = engine_x2_config()
     out.mkdir(parents=True, exist_ok=True)
     for old in out.glob("*.bin"):
         old.unlink()
-    replay = Replay(out / "sim", cfg) if sim and (out / "sim").mkdir(exist_ok=True) is None else None
+    sim_dir = out / ("sim" if engine == "rtl" else "sim_fabric")
+    replay = (Replay(sim_dir, cfg, engine=engine, say=say)
+              if sim and sim_dir.mkdir(parents=True, exist_ok=True) is None else None)
     arrays, cells, layers = {}, {}, []
     for i, (L, P) in enumerate(layer_inputs(net, x, gold)):
         X = P if positions is None else P[:positions]
@@ -791,7 +805,14 @@ def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, s
         "host_protocol": cp.HOST_PROTOCOL,
         "host_steps": "not in the bytes: host_program.json of the deploy bundle (epilogue, adds, pool)",
         "layers": layers, "ok": bool(layers) and all(l["ok"] for l in layers),
-        "evidence_level": EVIDENCE.format(" + RTL replay with the BM behavioral X2" if sim else "")}
+        "engine_sim": engine if sim else None,
+        "fabric_x2_settings_from_bitstream": None if replay is None or engine != "fabric" else replay.settings_ok,
+        "evidence_level": (EVIDENCE.format(" + RTL replay with the BM behavioral X2") if sim and engine == "rtl" else
+                           "Python model of the bytes + replay on the CONFIGURED FABRIC: the engine's real bitstream in "
+                           "the chip's fabric RTL with the BM behavioral X2; not timing-annotated, not silicon"
+                           if sim else EVIDENCE.format(""))}
+    if replay is not None and engine == "fabric" and replay.settings_ok is False:
+        manifest["ok"] = False
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
     return manifest
 
@@ -805,6 +826,9 @@ def main_package(argv=None):
     ap.add_argument("--positions", type=int, help="only the first N output positions of each layer (default: all)")
     ap.add_argument("--sim", action="store_true", help="also replay the bytes on the engine RTL (Ubuntu, Icarus)")
     ap.add_argument("--max-sim-ops", type=int, default=300_000)
+    ap.add_argument("--engine", choices=["rtl", "fabric"], default="rtl",
+                    help="with --sim: replay on the engine's Verilog (rtl), or on the chip's fabric RTL configured with "
+                         "the engine's real bitstream (fabric: needs FABulous once, see verification/fabric_sim.py)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
     t0 = time.time()
@@ -815,7 +839,7 @@ def main_package(argv=None):
         N.calibrate(net, x)
     gold = N.golden(net, x)
     print(f"CHIP PROGRAM {a.workload} ({net.name}): engine {cp.ENGINE_DESIGN}, 1-bit cells")
-    m = package(net, x, gold, out, a.positions, a.sim, a.max_sim_ops)
+    m = package(net, x, gold, out, a.positions, a.sim, a.max_sim_ops, engine=a.engine)
     m["package_args"] = ["package", *(sys.argv[1:] if argv is None else argv)]           # for repairs (agents/bundle_repair)
     (out / "manifest.json").write_text(json.dumps(m, indent=1, default=str))
     total = sum(l.get("counts", {}).get("bytes", 0) for l in m["layers"])
@@ -954,7 +978,7 @@ class PythonEngine:
     def __init__(self, hw, cfg, **_):
         self.hw, self.cfg = hw, cfg
 
-    def run(self, tag, ops):
+    def run(self, tag, ops, timeout=7200):
         return cp.execute(ops, self.hw, self.cfg)
 
 
@@ -966,7 +990,7 @@ class RTLEngine:
         (out / "sim").mkdir(parents=True, exist_ok=True)
         self.sim = Replay(out / "sim", cfg)
 
-    def run(self, tag, ops):
+    def run(self, tag, ops, timeout=7200):
         vals, cycles, bad = self.sim.run(tag, ops)
         if bad or cycles is None:
             raise RuntimeError(f"{tag}: the engine simulation did not finish ({bad or 'no DONE line'})")

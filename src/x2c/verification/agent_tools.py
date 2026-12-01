@@ -380,7 +380,8 @@ def run_chip_layers__chip_tools(positions=2, out=LAYERS_PY_REPORT):
 # test_planner: A4 test-generation core. An LLM (or the deterministic baseline planner) proposes TEST SPECS; code validates them,
 # ====================================================================================================
 
-PATTERNS = ["random", "zeros", "ones", "identity_like", "sparse", "max_magnitude", "alternating_sign", "single_nonzero"]
+PATTERNS = ["random", "zeros", "ones", "identity_like", "sparse", "max_magnitude", "alternating_sign", "single_nonzero",
+            "all_min"]
 ALLOWED_KEYS = {"name", "m", "k", "n", "a_pattern", "b_pattern", "lo", "hi", "seed"}
 MAX_DIM, MAX_SPECS = 12, 40
 INT8_MIN, INT8_MAX = -128, 127
@@ -392,7 +393,7 @@ SPEC_HELP = {"name": "short id: letters, digits, underscore (<= 40 chars)", "m":
 
 SHAPE_CLASSES = ["single_row_A", "single_col_out", "square", "non_square", "long_k", "tall_m"]
 VALUE_CLASSES = ["all_zero_operand", "all_ones_operand", "identity_like", "sparse_operand", "extreme_values",
-                 "int8_min", "alternating_sign", "single_nonzero"]
+                 "int8_min", "alternating_sign", "single_nonzero", "max_accumulator"]
 ALL_CLASSES = SHAPE_CLASSES + VALUE_CLASSES
 
 
@@ -434,6 +435,8 @@ def _make(pattern, rows, cols, lo, hi, rng):
     if pattern == "alternating_sign":
         sign = np__test_planner.where((np__test_planner.add.outer(np__test_planner.arange(rows), np__test_planner.arange(cols)) % 2) == 0, 1, -1)
         return sign * float(max(abs(lo), abs(hi), 1) if hi >= -lo else max(abs(hi), 1))
+    if pattern == "all_min":                     # every entry = lo: with lo = -128 on both sides, the largest sum
+        return np__test_planner.full((rows, cols), float(lo))
     if pattern == "max_magnitude":
         x = rng.choice([lo, hi], size=(rows, cols)).astype(float); x[0, 0] = lo; return x   # always includes the minimum
     if pattern == "sparse":
@@ -468,6 +471,8 @@ def classify(A, B):
         if nz == 1: c.add("single_nonzero")
         vals = np__test_planner.abs(X[X != 0])
         if vals.size > 1 and np__test_planner.all(vals == vals[0]) and (X > 0).any() and (X < 0).any(): c.add("alternating_sign")
+    if (A == -128).all() and (B == -128).all():    # boundary: the largest accumulator a k-long INT8 product can reach
+        c.add("max_accumulator")
     return c
 
 
@@ -507,6 +512,7 @@ def baseline_plan():
     if "single_nonzero" in miss: add(tag="single_nz", m=4, k=4, n=4, a_pattern="single_nonzero", b_pattern="random")
     if "alternating_sign" in miss: add(tag="alt_sign", m=4, k=4, n=4, a_pattern="alternating_sign", b_pattern="alternating_sign")
     if {"extreme_values", "int8_min"} & miss: add(tag="extremes", m=3, k=3, n=3, a_pattern="max_magnitude", b_pattern="max_magnitude")
+    if "max_accumulator" in miss: add(tag="max_acc", m=2, k=12, n=2, a_pattern="all_min", b_pattern="all_min", lo=-128)
     add(tag="extremes_long_k", m=3, k=12, n=3, a_pattern="max_magnitude", b_pattern="max_magnitude")
     add(tag="extremes_tall", m=10, k=4, n=2, a_pattern="max_magnitude", b_pattern="max_magnitude")
     return plan

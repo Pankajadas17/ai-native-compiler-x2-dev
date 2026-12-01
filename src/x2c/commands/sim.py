@@ -5,6 +5,7 @@ import json
 import numpy as np
 import shutil
 import subprocess
+import re
 import time
 import zlib
 from pathlib import Path
@@ -717,3 +718,164 @@ def main_layers(argv=None):
     (out / "report.json").write_text(json.dumps({"all_exact": ok, "rows": rows}, indent=2, default=str) + "\n")
     print(f"X2 LAYER END-TO-END: {'PASS' if ok else 'FAIL'}   (4-bit: Python, ASSUMED cell rule; 1-bit: RTL sim, BM X2; NOT silicon)")
     return 0 if ok else 1
+
+
+# ====================================================================================================
+# fabric: the engine's real bitstream on the chip's real fabric RTL (configured-fabric simulation)
+# ====================================================================================================
+
+_DOC_fabric = """The deployment engine as the CHIP would run it: its real bitstream loaded into the chip's real fabric RTL.
+
+    x2c sim fabric --workload mnist                    # Ubuntu terminal: chip program replayed on the configured fabric
+    x2c sim fabric --workload deepgate --positions 8 --faults 20
+
+Steps: x2c package --sim --engine fabric (the model's chip program, replayed through the engine's 35 pins on
+classic_fabric_reram configured with chip_build/x2_engine2/x2_engine2.bit, the chip team's behavioral X2 macros wired as
+in src/fabric_wrapper.sv). Every READ must equal the packer's expected value, and the X2 settings that come out of the
+fabric's configuration bits must equal the engine's.
+--faults K: K corrupted copies of the bitstream (one configured bit turned off each); the same program must FAIL on
+each, or the corruption is listed as not caught. This shows the check can tell a wrong bitstream from the right one.
+Needs (once): FABulous for the tile Verilog (see verification/fabric_sim.py). Writes reports/fabric_sim.json.
+Evidence: configured-fabric RTL simulation with the BM behavioral X2; not timing-annotated, not silicon."""
+
+
+def main_fabric(argv=None):
+    import argparse
+    import json
+    import time
+    import numpy as np
+    from x2c.commands import deploy as D
+    from x2c.verification import fabric_sim as FS
+    from x2c.compiler import program as cp
+    ap = argparse.ArgumentParser(description=_DOC_fabric, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--workload", choices=["mnist", "deepgate", "mobilenetv2"], default="mnist")
+    ap.add_argument("--positions", type=int, default=None, help="only the first N output positions of each layer")
+    ap.add_argument("--faults", type=int, default=0, help="corrupted bitstreams to try (one bit each)")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--controls", action="store_true",
+                    help="also two bitstreams that must be rejected: an empty configuration and another design's (relu8)")
+    ap.add_argument("--out", default="reports/fabric_sim.json")
+    a = ap.parse_args(argv)
+    t0 = time.time()
+    out = ROOT / "chip_build" / "fabric_sim" / a.workload
+    argv_pkg = ["--workload", a.workload, "--sim", "--engine", "fabric", "--out", str(out)]
+    if a.positions:
+        argv_pkg += ["--positions", str(a.positions)]
+    try:
+        D.main_package(argv_pkg)
+    except SystemExit as e:
+        if e.code not in (0, None):
+            print(f"(package ended with {e.code})")
+    m = json.loads((out / "manifest.json").read_text())
+    layers = [l for l in m["layers"] if l.get("file")]
+    clean = {"ok": bool(m["ok"]), "x2_settings_from_bitstream": m.get("fabric_x2_settings_from_bitstream"),
+             "layers": [{"name": l["name"], "reads": (l.get("rtl") or {}).get("reads"),
+                         "exact": (l.get("rtl") or {}).get("reads_match"), "cycles": (l.get("rtl") or {}).get("cycles")}
+                        for l in layers]}
+    print(f"configured fabric, correct bitstream: {'EXACT' if clean['ok'] else 'NOT EXACT'}  "
+          f"({sum(1 for l in clean['layers'] if l['exact'])}/{len(clean['layers'])} layers, X2 settings from the "
+          f"bitstream {'ok' if clean['x2_settings_from_bitstream'] else 'WRONG'})")
+    faults = []
+    if a.faults:
+        check = np.load(out / "check.npz")
+        progs = [(l["name"], cp.from_bytes((out / l["file"]).read_bytes()), list(check[f"{l['name']}__expected_reads"]))
+                 for l in layers]
+        vh = FS.emulation_header(ROOT / "chip_build" / cp.ENGINE_DESIGN).read_text()
+        names = FS.bit_names()
+
+        def what(flipped):
+            tile, bit = flipped[0]
+            n = names.get((tile.removeprefix("Tile_"), bit), [])
+            return FS.bit_kind(n), n[:3]
+        cfg = D.engine_x2_config()
+        for i in range(a.faults):
+            text, flipped = FS.flip_config_bits(vh, 1, a.seed + i)
+            fdir = FS.WORK / "faults" / f"f{i:02d}"
+            fdir.mkdir(parents=True, exist_ok=True)
+            (fdir / "corrupted.vh").write_text(text)
+            srcs = FS.prepare(cp.ENGINE_DESIGN, vh=fdir / "corrupted.vh", out=fdir, say=lambda s: None)
+            if srcs[0].read_bytes() == (FS.WORK / cp.ENGINE_DESIGN / "configured_fabric.v").read_bytes():
+                for big in ("configured_fabric.v", "bake.log", "x2_engine2_on_fabric.v"):
+                    (fdir / big).unlink(missing_ok=True)
+                kind, feats = what(flipped)
+                faults.append({"flipped": [list(f) for f in flipped], "kind": kind, "features": feats, "caught": None,
+                               "how": "no effect: the configured circuit is identical after optimisation"})
+                print(f"  fault {i + 1:2d}: bit {flipped[0][1]:4d} of {flipped[0][0]:12s} -> no effect on the circuit")
+                continue
+            rep = D.Replay(fdir / "sim", cfg, engine="fabric", fabric_sources=srcs) if (fdir / "sim").mkdir(
+                exist_ok=True) is None else None
+            how = None
+            for name, ops, exp in progs:
+                try:
+                    vals, cyc, bad = rep.run(name, ops, timeout=300)
+                except subprocess.TimeoutExpired:
+                    how = "hung (no answer)"
+                    break
+                if vals != exp:
+                    how = f"wrong reads in {name}" if vals else f"no reads in {name}"
+                    break
+            if how is None and rep.settings_ok is False:
+                how = "X2 settings wrong"
+            kind, feats = what(flipped)
+            faults.append({"flipped": [list(f) for f in flipped], "kind": kind, "features": feats,
+                           "caught": how is not None, "how": how})
+            for big in ("configured_fabric.v", "bake.log", "x2_engine2_on_fabric.v"):     # keep the corrupted header only
+                (fdir / big).unlink(missing_ok=True)
+            shutil.rmtree(fdir / "sim", ignore_errors=True)
+            print(f"  fault {i + 1:2d}: bit {flipped[0][1]:4d} of {flipped[0][0]:12s} ({kind}: {', '.join(feats[:1])}) -> "
+                  f"{'caught: ' + how if how else 'NOT caught (same results)'}")
+    controls = []
+    if a.controls:
+        check = np.load(out / "check.npz")
+        progs = [(l["name"], cp.from_bytes((out / l["file"]).read_bytes()), list(check[f"{l['name']}__expected_reads"]))
+                 for l in layers]
+        vh = FS.emulation_header(ROOT / "chip_build" / cp.ENGINE_DESIGN).read_text()
+        empty = re.sub(r"'b[01]+", lambda m: "'b" + "0" * (len(m.group(0)) - 2), vh)
+        cands = [("empty configuration (all bits 0)", empty)]
+        other = ROOT / "chip_build" / "chain_relu8"
+        if other.is_dir() and list(other.glob("*.vh")):
+            cands.append(("another design's bitstream (the relu8 operator)", FS.emulation_header(other).read_text()))
+        for i, (label, text) in enumerate(cands):
+            cdir = FS.WORK / "controls" / f"c{i}"
+            cdir.mkdir(parents=True, exist_ok=True)
+            (cdir / "control.vh").write_text(text)
+            srcs = FS.prepare(cp.ENGINE_DESIGN, vh=cdir / "control.vh", out=cdir, say=lambda s: None)
+            rep_c = D.Replay(cdir / "sim", D.engine_x2_config(), engine="fabric", fabric_sources=srcs) if (
+                cdir / "sim").mkdir(exist_ok=True) is None else None
+            how = None
+            for name, ops, exp in progs:
+                try:
+                    vals, cyc, bad = rep_c.run(name, ops, timeout=120)
+                except subprocess.TimeoutExpired:
+                    how = "hung (no answer)"
+                    break
+                if vals != exp:
+                    how = f"wrong reads in {name}" if vals else f"no reads in {name}"
+                    break
+            if how is None and rep_c.settings_ok is False:
+                how = "X2 settings wrong"
+            controls.append({"bitstream": label, "failed_as_it_must": how is not None, "how": how})
+            print(f"  control: {label} -> {'fails as it must: ' + how if how else 'DID NOT FAIL'}")
+            for big in ("configured_fabric.v", "bake.log", "x2_engine2_on_fabric.v"):
+                (cdir / big).unlink(missing_ok=True)
+            shutil.rmtree(cdir / "sim", ignore_errors=True)
+    caught = sum(1 for f in faults if f["caught"])
+    effective = [f for f in faults if f["caught"] is not None]
+    by_kind = {}
+    for f in effective:
+        k = by_kind.setdefault(f["kind"], {"tried": 0, "caught": 0})
+        k["tried"] += 1
+        k["caught"] += bool(f["caught"])
+    rep = {"workload": a.workload, "design": cp.ENGINE_DESIGN, "evidence_level": FS.EVIDENCE,
+           "correct_bitstream": clean, "controls": controls, "faults": {"tried": len(faults), "changed_the_circuit": len(effective),
+                                                   "caught": caught, "by_kind": by_kind, "list": faults},
+           "ok": clean["ok"] and all(c["failed_as_it_must"] for c in controls), "seconds": round(time.time() - t0, 1)}
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(a.out).write_text(json.dumps(rep, indent=1))
+    if faults:
+        print(f"corrupted bitstreams: {len(faults)} tried, {len(effective)} changed the configured circuit, "
+              f"{caught} caught by the replay")
+        for k, v in sorted(by_kind.items()):
+            print(f"  {k:22s} caught {v['caught']}/{v['tried']}")
+    print(f"{'CONFIGURED FABRIC EXACT' if clean['ok'] else 'CONFIGURED FABRIC NOT EXACT'}   [{FS.EVIDENCE}]   -> {a.out}")
+    return 0 if rep["ok"] else 1

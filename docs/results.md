@@ -2,13 +2,14 @@
 
 Every number on this page comes from a run of a command in this repository; the command is named so the number can be
 reproduced. "Exact" means every value equal, not close. Each result also states how far its evidence goes: the X2 is
-the chip repo's behavioral model and the engine runs as RTL in simulation, not yet as the configured fabric or silicon
-([what is not proven](#not-proven-yet)).
+the chip repo's behavioral model; the engine runs as RTL in simulation and, for MNIST, as its real bitstream on the
+configured fabric RTL; nothing on silicon yet ([what is not proven](#not-proven-yet)).
 
 - [At a glance](#at-a-glance)
 - [A real detector, fully INT8: YOLO26n](#a-real-detector-fully-int8-yolo26n)
 - [Three models deployed and run](#three-models-deployed-and-run)
 - [The engine: two X2 blocks](#the-engine-two-x2-blocks)
+- [The engine's bitstream on the configured fabric](#the-engines-bitstream-on-the-configured-fabric)
 - [Chip builds](#chip-builds)
 - [The conv epilogue on the chip](#the-conv-epilogue-on-the-chip)
 - [Formal proofs](#formal-proofs)
@@ -25,7 +26,8 @@ the chip repo's behavioral model and the engine runs as RTL in simulation, not y
 | Deployment | MobileNetV2 17/17 layers exact on the engine RTL; MNIST, DeepGate exact | `x2c deploy --sim` |
 | Engine | 1790/2160 logic cells, 35/36 pins, both X2, 15.3 MHz; two blocks cut latency 43-54 %; cycle model within 0.04 % | `x2c build`, `x2c sim engine2 --sim` |
 | Formal | 23/23 proofs and checks | `x2c formal` |
-| Pipeline | 11/11 stages | `x2c pipeline` |
+| Configured fabric | MNIST's whole chip program exact with the engine's real bitstream in the chip's fabric RTL (1568 reads, 515,441 cycles); X2 settings come out of the bitstream; 2/2 wrong bitstreams rejected | `x2c sim fabric --controls` |
+| Pipeline | 12/12 stages | `x2c pipeline` |
 | Test strength | planted bugs: RTL checkers 107/107 caught, compiler Python 1395/1395 caught (harmless ones explained) | `x2c eval mutation`, `x2c eval code-mutants` |
 
 ## A real detector, fully INT8: YOLO26n
@@ -75,6 +77,24 @@ route (the 4-bit replay of the same bundle).
 
 One block programs while the other computes. A1 assumed this; the RTL measurement confirms it, and A1's cost model
 predicts every cut. Source: `x2c sim engine2 --sim` (BM behavioral X2, 1-bit cells).
+
+## The engine's bitstream on the configured fabric
+
+`x2c sim fabric --workload mnist --controls` (pipeline stage 10). The chip's fabric RTL (`classic_fabric_reram`: its
+tiles generated with the same FABulous revision as the chip's build plugin) is configured with the 1-bit engine's real
+bitstream (`chip_build/x2_engine2`, 710/2160 logic cells, 35 pins) and wired to the chip team's behavioral X2 macro as
+`src/fabric_wrapper.sv` wires the real one. MNIST's chip program is replayed through the 35 pins.
+
+| check | result |
+|---|---|
+| MNIST edge filter, whole image | exact: 1568 of 1568 reads equal the packer's expected values; 515,441 cycles (estimate 492,596) |
+| X2 settings (TARGET_SET/RESET, cycles, TDC) | come out of the fabric's configuration bits equal to the engine's |
+| empty configuration | rejected (the engine never answers) |
+| another design's bitstream (relu8 operator) | rejected (the engine never answers) |
+| baked fabric size | 11,906 cells after the configuration constants are propagated; small enough for Icarus, where loading the bitstream into the full fabric needs more than 6 GB |
+
+Evidence: configured-fabric RTL simulation with the chip team's behavioral X2; not timing-annotated, not silicon.
+The 4-bit cell mode cannot be run this way: the chip team's X2 model is 1-bit.
 
 ## Chip builds
 
@@ -170,7 +190,7 @@ Details: [verification.md](internals.md#verification).
 
 ## Not proven yet
 
-- the configured fabric (the chip's tile RTL loaded with the bitstream) in simulation;
+- the configured fabric with timing (it is simulated without delays), and the operators on the configured fabric;
 - timing-annotated simulation, and timing across nextpnr versions (see the chip builds above);
 - silicon;
 - the 4-bit cell rule, which is assumed (the chip's X2 model is 1-bit; all 1-bit results are computed);

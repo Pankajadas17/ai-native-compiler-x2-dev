@@ -416,7 +416,7 @@ def test_an_exact_deploy_needs_no_fix(clone):
 # ====================================================================================================
 def test_stage_order_is_the_pipeline_order():
     assert [k for k, *_ in P__pipeline.STAGES] == ["environment", "operators", "formal", "engine", "x2-model", "engine-sim",
-                                          "deploy", "replay", "package", "run", "status", "tests"]
+                                          "deploy", "replay", "package", "fabric", "run", "status", "tests"]
 
 
 def _fake(monkeypatch, tmp_path, results):
@@ -432,17 +432,22 @@ def test_all_pass_gives_one_report(monkeypatch, tmp_path):
     _fake(monkeypatch, tmp_path, {})
     assert P__pipeline.main([]) == 0
     ev = json.loads((tmp_path / "report.json").read_text())
-    assert ev["verdict"] == "PASS" and ev["stages_passed"] == "11/11" and ev["not_proven"]
+    assert ev["verdict"] == "PASS" and ev["stages_passed"] == "12/12" and ev["not_proven"]
     md = (tmp_path / "REPORT.md").read_text()
-    assert md.startswith("# Pipeline report: PASS (11/11 stages)") and "What this does NOT prove" in md
+    assert md.startswith("# Pipeline report: PASS (12/12 stages)") and "What this does NOT prove" in md
+    assert "## Tools used" in md
+    rec = json.loads((tmp_path / "build.json").read_text())
+    assert rec["schema"] == "x2c-build/1" and rec["verdict"] == "PASS" and rec["first_failing_stage"] is None
+    assert len(rec["stages"]) == 13 and {t["tool"] for t in rec["tools"]} >= {"yosys", "iverilog", "FABulous"}
 
 
 def test_a_failing_stage_fails_the_pipeline_but_the_rest_still_runs(monkeypatch, tmp_path):
     _fake(monkeypatch, tmp_path, {"formal": False})
     assert P__pipeline.main([]) == 1
     ev = json.loads((tmp_path / "report.json").read_text())
-    assert ev["verdict"] == "FAIL" and ev["stages_passed"] == "10/11"
-    assert [s["status"] for s in ev["stages"]][:11] == ["ran"] * 11
+    assert ev["verdict"] == "FAIL" and ev["stages_passed"] == "11/12"
+    assert [s["status"] for s in ev["stages"]][:12] == ["ran"] * 12
+    assert json.loads((tmp_path / "build.json").read_text())["first_failing_stage"] == "formal"
 
 
 def test_partial_runs_are_labelled(monkeypatch, tmp_path):
@@ -1123,3 +1128,46 @@ def test_team_workflow_full_runs_every_part_in_order():
     assert sum(n.startswith("Demo:") for n in names) == 6
     assert all("failure()" in s["if"] for s in steps[2:])                  # later parts run after a failure
     assert set(C.MANDATORY["demo"] + C.MANDATORY["agents"] + C.MANDATORY["tests"]) <= set(C.MANDATORY["full"])
+# build record: tool probes, file hashes, first failing stage (G67)
+# ====================================================================================================
+
+def test_build_record_has_hashes_probes_and_first_failure(tmp_path, monkeypatch):
+    import hashlib
+    from x2c.commands import pipeline as P
+    monkeypatch.setattr(P, "ROOT", tmp_path)
+    monkeypatch.setattr(P, "OUT", tmp_path / "reports" / "pipeline")
+    (tmp_path / "reports" / "pipeline").mkdir(parents=True)
+    art = tmp_path / "a.bin"
+    art.write_bytes(b"chip bytes")
+    log = tmp_path / "reports" / "pipeline" / "02_b.log"
+    log.write_text("boom\n")
+    monkeypatch.setattr(P, "STAGE_FILES", {"a": ["a.bin", "missing.json"], "b": []})
+    rows = [{"key": "a", "title": "A", "who": "x", "log": "", "status": "ran", "ok": True, "summary": "fine",
+             "seconds": 1.0, "files": P.stage_files("a", 0)},
+            {"key": "b", "title": "B", "who": "y", "log": "reports/pipeline/02_b.log", "status": "ran", "ok": False,
+             "summary": "configured fabric NOT exact", "seconds": 2.0, "files": []}]
+    monkeypatch.setattr(P, "probe_tools", lambda: [{"tool": "yosys", "command": "yosys -V", "exit_code": None,
+                                                     "version": "MISSING"}])
+    rec = P.build_record(rows, "FAIL", 3.0, "x2c pipeline")
+    saved = json.loads((tmp_path / "reports" / "pipeline" / "build.json").read_text())
+    assert saved == json.loads(json.dumps(rec, default=str))
+    a = saved["stages"][0]
+    assert a["artifacts"][0]["sha256"] == hashlib.sha256(b"chip bytes").hexdigest()
+    assert a["expected_but_missing"] == ["missing.json"]
+    assert saved["first_failing_stage"] == "b" and saved["stages"][1]["first_error"] == "configured fabric NOT exact"
+    assert saved["stages"][1]["log_sha256"] == hashlib.sha256(b"boom\n").hexdigest()
+    assert saved["tools"][0]["version"] == "MISSING"             # a missing tool is recorded, never a pass
+
+
+def test_probe_tools_reports_missing_tool(monkeypatch):
+    from x2c.commands import pipeline as P
+    monkeypatch.setattr(P, "TOOL_PROBES", [("nothere", ["x2c-no-such-tool-xyz", "--version"])])
+    rows = P.probe_tools()
+    assert rows[0]["tool"] == "nothere" and rows[0]["exit_code"] is None and rows[0]["version"] == "MISSING"
+
+
+def test_pipeline_has_the_configured_fabric_stage():
+    from x2c.commands import pipeline as P
+    keys = [k for k, *_ in P.STAGES]
+    assert keys.index("fabric") == keys.index("package") + 1
+    assert not any("configured fabric (the chip's tile RTL" in n for n in P.NOT_PROVEN)
