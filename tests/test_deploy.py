@@ -1123,10 +1123,12 @@ def test_team_workflow_full_runs_every_part_in_order():
     assert run["default"] == "full" and "full" in run["options"]
     steps = [s for s in wf["jobs"]["run"]["steps"] if "full" in str(s.get("if", ""))]
     names = [s["name"] for s in steps]
-    assert names[0].startswith("OSS CAD Suite") and names[1] == "Pipeline"
-    assert names[-3:] == ["Model (one model, or all of them)", "Agents", "Tests"]
+    # the parts, in this order (setup steps such as the chip tools may come before the pipeline)
+    parts = ["Pipeline", "Demo:", "Model (one model", "Agents", "Tests"]
+    first = [next(i for i, n in enumerate(names) if n.startswith(p)) for p in parts]
+    assert first == sorted(first), names
     assert sum(n.startswith("Demo:") for n in names) == 6
-    assert all("failure()" in s["if"] for s in steps[2:])                  # later parts run after a failure
+    assert all("failure()" in s["if"] for s in steps[first[1]:])          # every part after the pipeline runs after a failure
     assert set(C.MANDATORY["demo"] + C.MANDATORY["agents"] + C.MANDATORY["tests"]) <= set(C.MANDATORY["full"])
 # build record: tool probes, file hashes, first failing stage (G67)
 # ====================================================================================================
