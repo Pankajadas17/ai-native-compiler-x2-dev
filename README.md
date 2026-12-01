@@ -153,15 +153,56 @@ Not yet covered: timing-annotated simulation, silicon, and the 4-bit cell mode (
 
 ## Agents
 
-| Agent |                    Task                    |                 Accepted by                  |
-|:-----:|:------------------------------------------:|:--------------------------------------------:|
-| A1    | Partition the model and schedule X2 tiles. | Plan validator and calibrated cycle model.   |
-| A2    | Write eFPGA operators in Verilog.          | NumPy equivalence, chip build, formal proof. |
-| A3    | Diagnose and repair failed runs.           | Rule base and log evidence.                  |
-| A4    | Generate tests and report the chip status. | Python reference model.                      |
+Four agents take part in the flow. Each one is a language model with a fixed set of tools, and each one has a
+deterministic checker that decides whether its output is accepted. **The model proposes; code decides.** A wrong answer
+from the model is rejected and never reaches the chip or the results.
 
-The agents use the OpenAI Agents SDK with models through OpenRouter, or free deterministic stand-ins. The complete
-flow works with the stand-ins.
+| Agent | Role in the flow | Input | Output | Accepted by | Without a model |
+|:-----:|---|---|---|---|---|
+| A1 | Mapping and schedule | the model's IR, `config/hardware_config.json` | `plan.json`: which operators run on the X2, which tiles stay resident, which block runs each tile | `validate_partition` and `validate_schedule` (legality, fabric budget, 36 pins); kept only if at least as fast as code's best schedule | baseline plan + code's best schedule |
+| A2 | Hardware operators | an operator spec (`add8_sat`, `relu8`, `requant_i32_i8`, ...) | Verilog for the eFPGA | Yosys netlist vs NumPy on every input, then the chip build and a formal proof | operator marked NOT VERIFIED |
+| A3 | Failure diagnosis | logs and reports of a failed run (`--build`: `reports/pipeline/build.json`) | one cause from a fixed menu, with its evidence | the cause must be supported by the log evidence (rule base) | rule base alone |
+| A4 | Verification | the chip reports and the X2 simulator | generated tests and the chip status | the Python reference model (oracle) and a replay against planted bugs | facts from the reports |
+
+**Repair.** When A3 names a cause, the repair loop re-runs the failed stage with the fix for that cause (at most two
+attempts, never the same fix twice). For a deployment that is not exact, `x2c fix` hands A3's cause to the fix agent,
+which may edit only the X2 path (`compiler/x2.py`, `verification/x2_checks.py`) on a branch for review.
+
+### How the agents run
+
+| Part | Implementation |
+|---|---|
+| Agent loop | OpenAI Agents SDK; models through OpenRouter (`qwen/qwen3-coder` by default). `src/x2c/agents/llm.py` is the only file that imports the SDK. |
+| Tools | each agent sees only its own tools (JSON schemas), e.g. A2's `test_verilog` to try a draft before submitting. |
+| End-of-turn check | an agent may stop only when code agrees (A3 read the evidence and chose from the menu; A2 passed the checker; A1's plan is legal). Otherwise it gets the reason and continues, with a few send-backs at most. |
+| Fallbacks | next OpenRouter model on 429/5xx (`BM_LLM_FALLBACKS`), then Groq (`GROQ_API_KEY`), then the agent's code alone. |
+| Cost control | a spending cap per task (`BM_LLM_MAX_USD`, default US$1.00), checked after every call; tokens and cost printed per run. |
+| Free stand-ins | `--llm mock`: rule-based, no key, no network. Used by the pipeline and the tests; labelled as not a model. |
+
+### Commands
+
+```console
+uv run x2c eval agents                          # A1-A4 with the free stand-ins (one table, saved to reports/agents/)
+uv run x2c agent a3 --build                     # name the cause of the first failing pipeline stage (free, rules)
+uv run x2c fix --workload deepgate --demo-bug sign   # A3 + the fix agent on a planted bug (free demo)
+uv run x2c eval agents --llm openrouter         # A1-A4 with a real model: uses OPENROUTER_API_KEY, about US$0.05
+uv run x2c eval agents --llm openrouter --repeat 3   # three runs, to measure how stable the model is
+```
+
+### Results with a real model
+
+`qwen/qwen3-coder`, three runs (`x2c eval agents --llm openrouter --repeat 3`):
+
+| Agent | Result | Note |
+|:-----:|---|---|
+| A1 | legal plan 3/3 | |
+| A2 | 11/12 operators; 20/20 after a fix hint | the failures were one Verilog mistake, now explained by a hint |
+| A2 (clocked: ALU, MAC, FIFO) | 5/9 | the FIFO is not yet solved by the model |
+| A3 | 34/36 causes by the model; 36/36 with the evidence check | the evidence check rejected its 2 wrong guesses |
+| A4 | 13/13 planted bugs caught every run | 3 caught only by the model's own generated tests |
+
+With the free stand-ins, the evaluation scores 33/33 in every CI run; that checks the agents' code and checkers, not a
+model. Details: [docs/internals.md](docs/internals.md#the-agents) and [docs/results.md](docs/results.md#the-agents-with-a-real-model).
 
 ## Repository Structure
 
