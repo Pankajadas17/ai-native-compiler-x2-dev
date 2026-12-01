@@ -466,7 +466,7 @@ class ids above 78 cannot be represented: the boxes in `result.png` are as coars
 - `cell_compute_4bit`: the 4-bit cell rule sum(pwm·level) is ASSUMED. The chip's X2 model is 1-bit only. Fill it in via `config/x2_overrides.json`.
 - 4-bit cell programming commands (WRITE_LEVEL) are not in the chip's command set. `x2_program.npz` therefore stores levels, not commands.
 - `silicon_variation`: unknown. Every check is exact digital simulation.
-- MobileNetV2 weights are random seeded INT8 because the compiler artifact has shapes only. To use real weights, pass a model with weights.
+- MobileNetV2 uses the team's trained checkpoint (`checkpoints/tiny_mobilenetv2_digits_best.pt`), read without PyTorch (`frontend/checkpoint.py`), BatchNorm folded, INT8 per layer, scales tracked; the test input is the team's sample digit. The report's `checkpoint_check` shows the team's float model reproducing its own logged result (class 5, 0.855) and our INT8 network's class on the same digit (5, 0.733). On the team's 360 test digits the INT8 network scores 80.0 % against the float model's 90.3 % (measured once with scikit-learn's digits; not part of the deploy). `--weights seeded` gives the earlier random weights; `--weights file.npz` or `file.pt` other ones. The cycle numbers above were measured with the seeded weights.
 - Evidence: Python X2 model + RTL simulation with the BM behavioral X2. NOT the configured fabric, NOT silicon.
 
 ### The partition on the chip
@@ -585,7 +585,7 @@ One workflow, `.github/workflows/team.yml`, run by hand: **Actions → team → 
 | `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18): the 11 stages with the real team models |
 | `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`), TCAM on the two X2 blocks, a MobileNetV2 test model end to end and the fix agent's free demo; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
 | `agents` | `x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `llm_model` |
-| `model` | `x2c pipeline --model M` for the **model** chosen: `all` (yolo26n, mobilenetv2, deepgate, mnist, tcam), one of them, or `file` with **model_file** (a `.tflite`, `.onnx` or `.keras` path in the repository; ONNX/Keras are converted first); **input**: a picture or `.npy` (empty: the team's `bus.jpg` or sample digit, else random data) |
+| `model` | `x2c pipeline --model M` for the **model** chosen: `all` (yolo26n, mobilenetv2, deepgate, mnist, tcam), one of them, or `file` with **model_file** (a `.tflite`, `.onnx` or `.keras` path in the repository; ONNX/Keras are converted first); **input**: a picture or `.npy` (empty: the team's `bus.jpg` or sample digit, else random data); **calib**: for an `.onnx`/`.keras` file, calibration pictures (folder) or `.npy` for the INT8 conversion (empty: random values, a poor INT8 model) |
 
 BMsemi_Model is fetched read-only at the commit pinned in `config/external_repos.json`, or, with **bmsemi** =
 `latest`, at the team's newest commit (their models are still being tuned). The summary names the commit used; present

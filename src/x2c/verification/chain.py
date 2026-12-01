@@ -171,7 +171,7 @@ def explain_preflight(run, info, runner, distro):
         first = " ".join((run["output"] or "").split())[:200]
         return (f"Ubuntu did not answer the tool check ({first or 'no output'}). Check the distro name with: wsl -l -v "
                 f"(now using '{distro}'; change it with --distro)")
-    return ("Ubuntu is missing: " + ", ".join(info["missing"]) + ". Set up as in docs/chip.md, then run again")
+    return ("Ubuntu is missing: " + ", ".join(info["missing"]) + ". Set up as in docs/guide.md#1-set-up, then run again")
 
 
 # ---------------------------------------------------------------- stale results

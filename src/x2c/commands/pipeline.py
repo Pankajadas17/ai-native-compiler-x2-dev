@@ -464,7 +464,7 @@ def stage_files(key, since):
 NOT_PROVEN = ["the configured fabric (the chip's tile RTL loaded with the bitstream) in simulation",
               "timing-annotated simulation (fmax is nextpnr's model)", "silicon",
               "the 4-bit cell rule (ASSUMED sum(pwm*level); the chip repo's X2 model is 1-bit)",
-              "MobileNetV2 with trained weights (seeded INT8 weights unless --weights)",
+              "MobileNetV2 with the team's trained weights (its checkpoint, read without PyTorch)",
               "the engine beyond 10 clocks after reset (bounded check)"]
 
 

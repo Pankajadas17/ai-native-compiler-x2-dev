@@ -11,8 +11,9 @@ A whole network as the chip runs it: INT8 activations, matrix layers on the X2, 
      global average pool      ->  floor((sum + n/2) / n) over H x W
    The X2 only takes unsigned 8-bit inputs: a signed tensor enters as x + 128 and the layer's bias subtracts
    128 * sum(W) back (exact integer arithmetic; padding uses the same zero point).
-   Weights: the compiler artifact has shapes only, so MobileNetV2 weights / folded-BN biases are random INT8 / INT32,
-   seeded by layer name; the shift s of each layer is calibrated on the input (s = smallest shift that fits INT8).
+   Weights: the compiler artifact has shapes only, so build_mobilenet() gives random INT8 / INT32 weights and biases
+   seeded by layer name, the shift s of each layer calibrated on the input (s = smallest shift that fits INT8).
+   x2c deploy replaces them with the team's trained checkpoint (frontend/bmsemi_models.mobilenet_from_checkpoint).
 3. golden(): an independent nested-loop integer model (no im2col, no packing) of the same network.
 4. run(): the chip path: im2col -> X2 matmul (any executor: the 4-bit Python model, or the 1-bit engine in Icarus)
    -> epilogue -> host steps; every activation is compared with golden().

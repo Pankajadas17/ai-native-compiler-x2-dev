@@ -77,6 +77,13 @@ def plan(g, hw, llm_name, log):
 
 
 # ---------------------------------------------------------------- 3. the INT8 network and its input
+def default_weights(a):
+    """--weights as given; for mobilenetv2 read from BMsemi_Model (no --ir, not --synthetic): the team's checkpoint."""
+    if a.weights or a.workload != "mobilenetv2":
+        return a.weights
+    return None if (a.ir or a.synthetic) else "team"
+
+
 def build(workload, g, synthetic, weights=None):
     """The team model as our INT8 network, its test input and notes (frontend/bmsemi_models.py does the reading)."""
     if weights and workload != "mobilenetv2":
@@ -237,7 +244,8 @@ def main_deploy(argv=None):
     ap.add_argument("--workload", choices=WORKLOADS, required=True)
     ap.add_argument("--ir", help="IR JSON instead of reading BMsemi_Model")
     ap.add_argument("--synthetic", action="store_true", help="DeepGate/MNIST stand-in data (no BMsemi_Model)")
-    ap.add_argument("--weights", help="mobilenetv2: .npz of real INT8 weights, one array per layer name (see frontend/bmsemi_models.apply_weights)")
+    ap.add_argument("--weights", help="mobilenetv2: team (default without --ir: the team's trained checkpoint), seeded, a .pt state_dict, "
+                                      "or an .npz of INT8 weights per layer name (see frontend/bmsemi_models.mobilenet)")
     ap.add_argument("--llm", choices=["none", "mock", "groq", "openrouter"], default="none", help="A1's model (none: baseline + code schedule)")
     ap.add_argument("--sim", action="store_true", help="also run every layer on the 1-bit two-block engine (Ubuntu, Icarus)")
     ap.add_argument("--max-tiles", type=int, default=64)
@@ -252,9 +260,10 @@ def main_deploy(argv=None):
     hw1 = copy.deepcopy(hw4); hw1["x2"]["cell_bits"] = 1
     g = load_ir(a.workload, a.ir)
     a1 = plan(g, hw4, a.llm, out / "a1_log.jsonl")
-    net, x, info = build(a.workload, g, a.synthetic, a.weights)
+    net, x, info = build(a.workload, g, a.synthetic, default_weights(a))
     if a.workload == "mobilenetv2":
-        N.calibrate(net, x)
+        if not info.get("calibrated"):                           # a checkpoint sets its own shifts (scales tracked)
+            N.calibrate(net, x)
         info["module_kinds_inferred"] = dict(Counter(N.infer_kinds(g).values()))
     gold = N.golden(net, x)
     checks = {}
@@ -262,6 +271,8 @@ def main_deploy(argv=None):
         checks["golden_equals_repo_deepgate_chain"] = bool(np.array_equal(gold[net.output], info["repo_chain_final"]))
     if "repo_map" in info:
         checks["golden_equals_repo_edge_map"] = bool(np.array_equal(gold[net.output], info["repo_map"]))
+    if "checkpoint_check" in info:                                # the weights were read right: the team's own result
+        checks["team_float_model_reproduced"] = bool(info["checkpoint_check"]["float_matches_team_log"])
     programs = {}
     t4, rows4 = N.run(net, x, x2_4bit(hw4, programs), gold)
     checks["x2_4bit_all_steps_exact"] = all(r["exact"] for r in rows4)
@@ -321,7 +332,7 @@ def main_deploy(argv=None):
               "engine_bitstream": {"design": ENGINE, "file_in_bundle": bit,
                                    "build": None if bit else "Ubuntu: x2c build --example x2_engine2_4bit, then deploy again",
                                    "status": (chip.get("designs") or {}).get(ENGINE)},
-              "x2_facts_missing": chip.get("x2_facts_missing"), "fabric": fabric, "weights": info.get("weights"), "bundle_replay": replay_info, "simulation_1bit": sim, "notes": net.notes,
+              "x2_facts_missing": chip.get("x2_facts_missing"), "fabric": fabric, "weights": info.get("weights"), "checkpoint_check": info.get("checkpoint_check"), "bundle_replay": replay_info, "simulation_1bit": sim, "notes": net.notes,
               "input": info.get("input"), "module_kinds_inferred": info.get("module_kinds_inferred"), "a3": a3,
               "seconds": round(time.time() - t0, 1), "evidence_level": evidence}
     (out / "report.json").write_text(json.dumps(report, indent=1, default=str))
@@ -790,7 +801,7 @@ def main_package(argv=None):
     ap.add_argument("--workload", choices=WORKLOADS, required=True)
     ap.add_argument("--ir", help="IR JSON instead of reading BMsemi_Model")
     ap.add_argument("--synthetic", action="store_true", help="DeepGate/MNIST stand-in data (no BMsemi_Model)")
-    ap.add_argument("--weights", help="mobilenetv2: .npz of real INT8 weights (as x2c deploy)")
+    ap.add_argument("--weights", help="mobilenetv2: team / seeded / .pt / .npz (as x2c deploy)")
     ap.add_argument("--positions", type=int, help="only the first N output positions of each layer (default: all)")
     ap.add_argument("--sim", action="store_true", help="also replay the bytes on the engine RTL (Ubuntu, Icarus)")
     ap.add_argument("--max-sim-ops", type=int, default=300_000)
@@ -799,8 +810,8 @@ def main_package(argv=None):
     t0 = time.time()
     out = Path(a.out or f"deploy/{a.workload}/chip_program")
     g = load_ir(a.workload, a.ir)
-    net, x, info = build(a.workload, g, a.synthetic, a.weights)
-    if a.workload == "mobilenetv2":
+    net, x, info = build(a.workload, g, a.synthetic, default_weights(a))
+    if a.workload == "mobilenetv2" and not info.get("calibrated"):
         N.calibrate(net, x)
     gold = N.golden(net, x)
     print(f"CHIP PROGRAM {a.workload} ({net.name}): engine {cp.ENGINE_DESIGN}, 1-bit cells")
@@ -1133,6 +1144,10 @@ def image_input(path, test_x):
     img = media.load_image(path)
     if test_x.shape == (1, 28, 28):
         return media.mnist_input(img)
+    if test_x.shape == (1, 8, 8):                                   # the team's MobileNetV2: an 8 x 8 digit
+        from PIL import Image
+        from x2c.frontend.bmsemi_models import digit_input
+        return digit_input(np.asarray(Image.fromarray(img).convert("L")))
     if test_x.ndim == 3 and test_x.shape[0] == 3:
         from PIL import Image
         im = np.asarray(Image.fromarray(img).resize((test_x.shape[2], test_x.shape[1]), Image.BILINEAR), dtype=np.int64)

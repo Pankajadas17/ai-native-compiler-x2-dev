@@ -1012,3 +1012,97 @@ def test_convert_a_keras_model_and_deploy_it(tmp_path):
     assert again["fingerprint"] == rep["fingerprint"]                       # unchanged: the saved file is reused
     assert D.main_tflite(["--tflite", str(out), "--out", str(tmp_path / "dep")]) == 0
     assert json.loads((tmp_path / "dep" / "report.json").read_text())["checks"]["chained_exact"]
+
+
+# ====================================================================================================
+# The team's trained MobileNetV2: its checkpoint read without PyTorch (frontend/checkpoint.py) and lowered to INT8.
+def _zip_pt(path, pkl, blobs=()):
+    import zipfile
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("m/data.pkl", pkl)
+        z.writestr("m/byteorder", "little")
+        for k, v in blobs:
+            z.writestr(f"m/data/{k}", v)
+
+
+def _torch_like_pickle(tensors):
+    """Pickle bytes as torch.save writes a state_dict (OrderedDict, torch._utils._rebuild_tensor_v2, torch.FloatStorage,
+    persistent storage ids), made with stand-in torch modules so no PyTorch is needed."""
+    import io
+    import pickle
+    import sys
+    import types
+    from collections import OrderedDict
+    torch, utils = types.ModuleType("torch"), types.ModuleType("torch._utils")
+
+    class FloatStorage:
+        pass
+    FloatStorage.__module__, FloatStorage.__qualname__ = "torch", "FloatStorage"
+
+    def _rebuild_tensor_v2(*a):
+        pass
+    _rebuild_tensor_v2.__module__, _rebuild_tensor_v2.__qualname__ = "torch._utils", "_rebuild_tensor_v2"
+    torch.FloatStorage, utils._rebuild_tensor_v2, torch._utils = FloatStorage, _rebuild_tensor_v2, utils
+
+    class T:
+        def __init__(self, key, shape):
+            self.key, self.shape = key, shape
+
+        def __reduce__(self):
+            st = tuple(int(np.prod(self.shape[i + 1:])) for i in range(len(self.shape)))
+            return _rebuild_tensor_v2, (("storage", self.key), 0, self.shape, st, False, OrderedDict())
+
+    class P(pickle.Pickler):
+        def persistent_id(self, obj):
+            if isinstance(obj, tuple) and obj and obj[0] == "storage":
+                return ("storage", FloatStorage, obj[1], "cpu", 0)
+            return None
+    saved = {k: sys.modules.get(k) for k in ("torch", "torch._utils")}
+    sys.modules.update({"torch": torch, "torch._utils": utils})
+    try:
+        f = io.BytesIO()
+        P(f, protocol=2).dump(OrderedDict((name, T(str(i), shape)) for i, (name, shape) in enumerate(tensors)))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+    return f.getvalue()
+
+
+def test_checkpoint_reader_reads_tensors_and_refuses_code(tmp_path):
+    import pickle
+    from x2c.frontend.checkpoint import read_state_dict
+    w, b = np.arange(6, dtype=np.float32), np.array([0.5, -1.5], dtype=np.float32)
+    _zip_pt(tmp_path / "ok.pt", _torch_like_pickle([("layer.weight", (2, 3)), ("layer.bias", (2,))]),
+            [("0", w.tobytes()), ("1", b.tobytes())])
+    sd = read_state_dict(tmp_path / "ok.pt")
+    assert list(sd) == ["layer.weight", "layer.bias"]
+    assert np.array_equal(sd["layer.weight"], w.reshape(2, 3)) and np.array_equal(sd["layer.bias"], b)
+    # anything else, such as a reference to os.getcwd (or os.system), is refused before it can run
+    _zip_pt(tmp_path / "bad.pt", pickle.dumps({"w": __import__("os").getcwd}, protocol=2))
+    with pytest.raises(pickle.UnpicklingError, match="refused"):
+        read_state_dict(tmp_path / "bad.pt")
+
+
+def test_team_mobilenet_checkpoint_is_read_right():
+    """The team's float model (NumPy) reproduces the team's own logged prediction on its sample digit, and our INT8
+    network is exact on the X2 path with the trained weights."""
+    from x2c import paths
+    from x2c.frontend import bmsemi_models as B2
+    if not (paths.BMSEMI / B2.TEAM_CHECKPOINT).exists():
+        pytest.skip("BMsemi_Model with the team's checkpoint is not here")
+    g = D.load_ir("mobilenetv2")
+    net, x, info = B2.mobilenet(g, "team")
+    c = info["checkpoint_check"]
+    assert info["calibrated"] and info["weights"]["real_layers"] == 17
+    assert c["float_matches_team_log"] and c["float_numpy"]["class"] == 5 and c["int8"]["class"] == 5
+    assert x.shape == (1, 8, 8) and 0 <= x.min() and x.max() <= 127
+    adds = [s for s in net.steps if not isinstance(s, N.Layer) and s[0] == "add"]
+    assert len(adds) == 3
+    hw = load_hardware()
+    if has_chip(hw):
+        gold = N.golden(net, x)
+        _, rows = N.run(net, x, D.x2_4bit(hw, {}), gold)
+        assert all(r["exact"] for r in rows)

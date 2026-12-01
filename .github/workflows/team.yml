@@ -8,7 +8,8 @@
 # and the files by area (pipeline, tests, models, x2, efpga, formal, agents, logs), made by tools/collect_results.py.
 #   agents    x2c eval agents: llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money
 #             (capped per model task by BM_LLM_MAX_USD, default $1); model: an OpenRouter name, empty = the default
-#   model     one model end to end (convert if needed, deploy, run): a team model, all of them, or a file of this repo
+#   model     one model end to end (convert if needed, deploy, run): a team model, all of them, or a file of this repo;
+#             calib = calibration pictures/.npy for an .onnx/.keras file (empty: random values, a poor INT8 model)
 # BMsemi_Model (the team's public repository) is fetched read-only at the commit pinned in config/external_repos.json,
 # or at the team's newest commit with bmsemi = latest (to pin that one: x2c bmsemi pin latest, then commit and push).
 # Secrets (Settings -> Secrets and variables -> Actions): OPENROUTER_API_KEY, only for llm = openrouter.
@@ -33,6 +34,10 @@ on:
         default: ""
       input:
         description: "run = model: a picture or .npy path (empty: the team's bus.jpg / sample digit, or random data)"
+        type: string
+        default: ""
+      calib:
+        description: "run = model, .onnx/.keras file: calibration data for the INT8 conversion, a pictures folder or .npy path (empty: random values, a poor INT8 model)"
         type: string
         default: ""
       bmsemi:
@@ -68,6 +73,7 @@ jobs:
       MODEL_CHOICE: ${{ inputs.model || 'all' }}
       MODEL_FILE: ${{ inputs.model_file }}
       INPUT: ${{ inputs.input }}
+      CALIB: ${{ inputs.calib }}
       BMSEMI: ${{ inputs.bmsemi || (github.event_name == 'schedule' && 'latest') || 'pinned' }}
     steps:
       - uses: actions/checkout@v4
@@ -166,18 +172,19 @@ jobs:
           PKGS=(--with pillow --with opencv-python-headless --with ai-edge-litert==2.4.1)
           CONVERT=(--with tensorflow-cpu==2.21.0 --with tf-keras==2.21.0 --with onnx2tf==1.28.8 --with onnx==1.23.2
                    --with onnxruntime==1.32.0 --with onnx-graphsurgeon==0.6.1 --with sng4onnx==2.0.1 --with psutil==7.2.2)
+          if [ -n "$CALIB" ] && [ ! -e "$CALIB" ]; then echo "::error::calib: $CALIB not found"; exit 1; fi
           EXPECT=""; fail=0
           for M in $LIST; do
             IMG="$INPUT"
             case "$M" in
-              mnist) IMG="${IMG:-$DIGIT}" ;;
+              mnist|mobilenetv2) IMG="${IMG:-$DIGIT}" ;;
               yolo26n|tcam|*.tflite|*.onnx|*.keras|*.h5) IMG="${IMG:-$BUS}" ;;
             esac
-            EXTRA=(); case "$M" in *.onnx|*.keras|*.h5) EXTRA=("${CONVERT[@]}") ;; esac
+            EXTRA=(); CAL=(); case "$M" in *.onnx|*.keras|*.h5) EXTRA=("${CONVERT[@]}"); CAL=(${CALIB:+--calib "$CALIB"}) ;; esac
             NAME=$(basename "$M"); NAME="${NAME%.*}"
             EXPECT="$EXPECT,deploy/$NAME/report.json"
             set -o pipefail
-            uv run "${PKGS[@]}" "${EXTRA[@]}" x2c pipeline --model "$M" ${IMG:+--image "$IMG"} 2>&1 | tee "demo_logs/model_$NAME.txt" || fail=1
+            uv run "${PKGS[@]}" "${EXTRA[@]}" x2c pipeline --model "$M" ${IMG:+--image "$IMG"} "${CAL[@]}" 2>&1 | tee "demo_logs/model_$NAME.txt" || fail=1
           done
           echo "EXPECT=${EXPECT#,}" >> "$GITHUB_ENV"
           exit $fail

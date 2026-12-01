@@ -602,7 +602,7 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
     sdk, AsyncOpenAI = _sdk()
     log = log or (lambda kind, **data: None)
     if not spec.base_url and not os.environ.get("OPENROUTER_API_KEY"):
-        raise RuntimeError("OPENROUTER_API_KEY is not set in this terminal (see docs/agents.md)")
+        raise RuntimeError("OPENROUTER_API_KEY is not set in this terminal (see docs/guide.md#8-the-agents-with-a-real-model-paid)")
     errors, tokens = [], {"input": 0, "output": 0}
     cost = 0.0
     candidates = spec.models()
