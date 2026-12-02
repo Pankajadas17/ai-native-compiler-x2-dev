@@ -2187,3 +2187,59 @@ def test_a2_test_inputs_accept_hex_strings():
         try_vectors("requant_i32_i8", [{"acc": "0x100000000"}])
     from x2c.agents.rtl_agent import RTL_PROMPT
     assert "hexadecimal" in RTL_PROMPT and "0x7FFFFFFF" in RTL_PROMPT
+
+
+def _fake_openrouter(refuse):
+    """A stand-in for OpenRouter's /chat/completions: refuse(host, content) -> True when that host's filter blocks it.
+    The default route goes to host 'a/fp8'."""
+    import json as _j
+
+    def post(url, body, key):
+        host = ((body.get("provider") or {}).get("only") or ["a/fp8"])[0]
+        content = body["messages"][0]["content"]
+        if refuse(host, content):
+            return 403, {"error": {"code": 403, "message": "Request blocked by content filter: Content filter redaction "
+                                                           "would produce invalid tool call arguments"}}
+        args = _j.loads(content.split("unchanged: ", 1)[1])
+        return 200, {"provider": host.split("/")[0].title(), "usage": {"prompt_tokens": 40, "completion_tokens": 20},
+                     "choices": [{"message": {"tool_calls": [{"function": {"name": "record",
+                                                                           "arguments": _j.dumps(args)}}]}}]}
+    return post
+
+
+def test_filter_probe_finds_the_trigger_and_the_refusing_hosts():
+    from x2c.agents import filter_probe as fp
+    long_digits = lambda c: "2147483647" in c or "2147483648" in c
+    post = _fake_openrouter(lambda host, c: host == "a/fp8" and long_digits(c))     # host a filters 10-digit numbers
+    p = fp.run("q/coder", post=post, hosts=["a/fp8", "b/fp8"], say=lambda s: None)
+    assert p["trigger"].startswith("long decimal numbers") and p["refusing_hosts"] == ["a/fp8"]
+    assert p["refused_per_case"] == {"small_numbers": 0, "long_decimal": 2, "long_hex": 0, "verilog_decimal": 2,
+                                     "verilog_hex": 0}
+    assert all(r["args_match"] for r in p["rows"] if r["ok"]) and p["default_route_hosts"] == ["A"]
+    everything = fp.run("q/coder", post=_fake_openrouter(lambda host, c: True), hosts=["a/fp8"], say=lambda s: None)
+    assert everything["trigger"].startswith("both")
+    nothing = fp.run("q/coder", post=_fake_openrouter(lambda host, c: False), hosts=["a/fp8"], say=lambda s: None)
+    assert nothing["trigger"].startswith("no refusal") and nothing["refusing_hosts"] == []
+
+
+def test_the_probe_skips_refusing_hosts_for_the_agents_only_when_a_clean_host_exists(tmp_path, monkeypatch):
+    import os
+    from x2c.agents import llm as hh
+    from x2c.commands import agents as A
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("BM_LLM_IGNORE_PROVIDERS", raising=False)
+    monkeypatch.setattr(hh, "model_hosts", lambda model, base_url=None, fetch=None: ["a/fp8", "b/fp8"])
+    long_digits = lambda c: "2147483647" in c
+    p = A.preflight_filter_probe("q/coder", post=_fake_openrouter(lambda host, c: host == "a/fp8" and long_digits(c)),
+                                 say=lambda s: None)
+    assert os.environ["BM_LLM_IGNORE_PROVIDERS"] == "a/fp8" and p["clean_hosts"] == ["b/fp8"]
+    assert (tmp_path / "reports/agents/filter_probe.json").is_file()
+    monkeypatch.delenv("BM_LLM_IGNORE_PROVIDERS")
+    A.preflight_filter_probe("q/coder", post=_fake_openrouter(lambda host, c: long_digits(c)), say=lambda s: None)
+    assert "BM_LLM_IGNORE_PROVIDERS" not in os.environ        # every host refuses: skipping them all would leave none
+
+
+def test_a2_logs_how_the_model_wrote_big_numbers():
+    from x2c.agents.rtl_agent import _number_style
+    s = _number_style({"inputs": [{"acc": 2147483647}, {"acc": "0x7FFFFFFF"}], "verilog": "x > 32'sh7FFF_FFFF"})
+    assert s == {"long_decimals": ["2147483647"], "n_long_decimals": 1, "n_long_hex": 2}

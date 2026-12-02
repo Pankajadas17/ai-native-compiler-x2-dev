@@ -772,6 +772,54 @@ def run_once(steps, extra):
     return rows
 
 
+PROBE_REPORT = Path("reports/agents/filter_probe.json")
+
+
+def probe_lines(p):
+    return ([f"model {p['model']}: refused per case (of {len(p['rows']) // len(p['refused_per_case'])} routes): "
+             + ", ".join(f"{c} {n}" for c, n in p["refused_per_case"].items()),
+             f"trigger: {p['trigger']}",
+             f"hosts that refused: {', '.join(p['refusing_hosts']) or 'none'}",
+             f"OpenRouter's default route went to: {', '.join(p['default_route_hosts']) or 'unknown'}"]
+            + ([f"skipped for this run: {p['skipped']}"] if p.get("skipped") else [])
+            + [f"probe cost ${p['cost_usd']:.4f}"])
+
+
+def preflight_filter_probe(model, base_url=None, post=None, say=print):
+    """Before the agents (openrouter): which hosts of the model refuse which content, with evidence, saved to
+    reports/agents/filter_probe.json. Hosts that refused are skipped for this run (BM_LLM_IGNORE_PROVIDERS, read by
+    every agent command started after this) as long as at least one host answered everything; otherwise nothing is
+    skipped and the host rotation inside each agent still applies."""
+    from x2c.agents import filter_probe as fp
+    say(f"\n===== content-filter probe: {model} on each OpenRouter host (tiny tool calls, well under $0.01)")
+    p = fp.run(model, base_url=base_url, post=post, say=say)
+    clean = sorted({r["route"] for r in p["rows"] if r["route"] != "default"}
+                   - {r["route"] for r in p["rows"] if not r["ok"]})
+    if p["refusing_hosts"] and clean:
+        old = [x.strip() for x in os.environ.get("BM_LLM_IGNORE_PROVIDERS", "").split(",") if x.strip()]
+        skip = sorted(set(old) | set(p["refusing_hosts"]))
+        os.environ["BM_LLM_IGNORE_PROVIDERS"] = ",".join(skip)
+        p["skipped"] = ",".join(skip)
+    p["clean_hosts"] = clean
+    PROBE_REPORT.parent.mkdir(parents=True, exist_ok=True)
+    PROBE_REPORT.write_text(json.dumps(p, indent=2), encoding="utf-8")
+    for line in probe_lines(p):
+        say(line)
+    say(f"report: {PROBE_REPORT}")
+    return p
+
+
+def main_filter_probe(argv=None):
+    """x2c eval filter-probe [--model M]: the probe alone (USES YOUR OPENROUTER KEY, well under $0.01)."""
+    ap = argparse.ArgumentParser(prog="x2c eval filter-probe", description=main_filter_probe.__doc__)
+    ap.add_argument("--model", default=None)
+    a = ap.parse_args(argv)
+    if not os.environ.get("OPENROUTER_API_KEY"):
+        sys.exit("OPENROUTER_API_KEY is not set in this terminal")
+    preflight_filter_probe(model_label("openrouter", a.model))
+    return 0
+
+
 def main_eval_agents(argv=None):
     ap = argparse.ArgumentParser(description=_DOC_eval_agents, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--llm", choices=["mock", "openrouter", "groq"], default="mock")
@@ -779,6 +827,7 @@ def main_eval_agents(argv=None):
     ap.add_argument("--skip", default="", help="comma-separated agents to leave out, e.g. a3,a4")
     ap.add_argument("--repeat", type=int, default=1, help=f"run everything N times (1-{MAX_REPEAT}): scores per run, total, "
                                                            "rate and range; costs N times one run")
+    ap.add_argument("--no-probe", action="store_true", help="openrouter: skip the content-filter probe before the agents")
     a = ap.parse_args(argv)
     if not 1 <= a.repeat <= MAX_REPEAT:
         sys.exit(f"--repeat must be between 1 and {MAX_REPEAT}")
@@ -795,6 +844,7 @@ def main_eval_agents(argv=None):
               f"cap ${cap} per model task (BM_LLM_MAX_USD)"
               + (f" | {a.repeat} runs, so about {a.repeat}x the cost of one" if a.repeat > 1 else ""))
     extra = ["--llm", a.llm] + (["--model", a.model] if a.model else [])
+    probe = preflight_filter_probe(label) if a.llm == "openrouter" and not a.no_probe else None
     runs, blocks = [], []
     for i in range(a.repeat):
         if a.repeat > 1:
@@ -815,8 +865,11 @@ def main_eval_agents(argv=None):
         print(f"estimated total ${total:.3f}; the exact amount is on openrouter.ai/activity")
     OUT__eval_agents.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d %H:%M")
+    if probe:
+        total += probe.get("cost_usd") or 0
+        blocks.insert(0, "Content-filter probe before the agents\n\n```text\n" + "\n".join(probe_lines(probe)) + "\n```\n")
     summary = {"llm": a.llm, "model": label, "repeat": a.repeat, "rows": runs[-1], "runs": runs, "across_runs": stats,
-               "total_cost_usd": total}
+               "total_cost_usd": total, "filter_probe": probe and {k: probe[k] for k in probe if k != "rows"}}
     report = (f"# Agents run: {a.llm}" + (f" ({label})" if a.llm != "mock" else "") + f", {stamp}"
               + (f", {a.repeat} runs" if a.repeat > 1 else "") + "\n\n" + "\n".join(blocks) +
               "\nCode decides every result (validator, Yosys vs NumPy, evidence rules, Python oracle); the model only "

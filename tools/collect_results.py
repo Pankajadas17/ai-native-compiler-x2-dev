@@ -35,7 +35,7 @@ AREAS = {
                 "chip_build/fabric_sim/x2_engine2/x2_engine2_on_fabric.v", "chip_build/fabric_sim/x2_engine2/bake_stat.txt",
                 "chip_build/fabric_sim/*/manifest.json"]),
     "agents": ("agents: A1-A4 runs, debugging, evaluations, the fix agent, mutation testing",
-               ["reports/agents/**/*", "reports/*agent*", "reports/*chain_debug*", "reports/deploy_debug*", "reports/fix_report.json",
+               ["reports/agents/**/*", "reports/*agent*", "reports/rtl_agent_logs/**/*", "reports/a2_failed/**/*", "reports/*chain_debug*", "reports/deploy_debug*", "reports/fix_report.json",
                 "reports/eval_a3_summary.json", "reports/eval_a4_summary.json", "reports/mapping_plan.json", "reports/a4_mutation_report.*",
                 "reports/code_mutants/**/*"]),
     "logs": ("the workflow's own step logs", ["demo_logs/*"]),
@@ -411,6 +411,13 @@ def markdown(s):
             score = f"{_mark(sc[0] == sc[1])} {sc[0]}/{sc[1]}" if sc else f"{_mark(False)} did not finish"
             L.append(f"| {r.get('agent')} | {r.get('task')} | {score} | {r.get('result')} | "
                      f"{'$%.2f' % cost if isinstance(cost, (int, float)) else NA} |")
+        fp = ev.get("filter_probe")
+        if isinstance(fp, dict):
+            L += ["", f"Content-filter probe (before the agents): trigger: {fp.get('trigger')}; hosts that refused: "
+                  f"{', '.join(fp.get('refusing_hosts') or []) or 'none'}; default route went to: "
+                  f"{', '.join(fp.get('default_route_hosts') or []) or 'unknown'}"
+                  + (f"; skipped for this run: {fp['skipped']}" if fp.get("skipped") else "")
+                  + " (details: `agents/reports/agents/filter_probe.json`)"]
         L += [""]
     if p:
         L += ["<details><summary><b>Pipeline stages</b> (" + p["stages_passed"] + ")</summary>", "",

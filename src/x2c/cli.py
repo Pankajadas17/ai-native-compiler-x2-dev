@@ -64,6 +64,7 @@ GROUPS = {
         "eval a3": ("commands.agents:main_eval_a3", ANY, "A3 benchmark on injected bugs"),
         "eval a4": ("commands.agents:main_eval_a4", ANY, "A4 generated vs fixed tests on planted bugs"),
         "eval agents": ("commands.agents:main_eval_agents", ANY, "A1-A4 in one go: one table with every result and the total cost"),
+        "eval filter-probe": ("commands.agents:main_filter_probe", ANY, "which OpenRouter hosts refuse which content (paid, < $0.01)"),
         "eval a4-mutants": ("commands.agents:main_eval_a4_mutants", ANY, "A4 tests vs auto-generated bugs in the X2 simulator code (free with mock)"),
         "eval yolo-int8": ("commands.evals:main_eval_yolo_int8", ANY, "YOLO26n fully INT8: all 102 convs on the X2 path, bit-exact vs TFLite (--rtl N: engine RTL)"),
         "eval epilogue": ("commands.evals:main_eval_epilogue", ANY, "requant + SiLU on the chip for convs that fit one tile, bit-exact vs TFLite"),

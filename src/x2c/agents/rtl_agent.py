@@ -7,6 +7,8 @@ default set drawn with another seed than the checker's, so a draft test is never
 Rule: only a checker 'pass' counts. Nothing the LLM says about its own code is evidence. Verilog is saved only after a pass.
 Evidence level: Yosys RTL evaluation vs NumPy golden (NOT nextpnr, NOT bitstream, NOT silicon).
 """
+import json
+import re
 from pathlib import Path
 
 import x2c.agents.llm as harness
@@ -188,6 +190,15 @@ def end_check(session, tools_used):
             "left). Only a checker 'pass' counts.")
 
 
+def _number_style(args):
+    """Evidence for the content-filter question: how the model wrote big numbers in this tool call (7+ decimal digits,
+    which look like phone numbers to some filters, against hex), with the first few of each."""
+    text = json.dumps(args, default=str)
+    dec = re.findall(r"(?<![\w'])-?\d{7,}(?!\w)", text)
+    hexes = re.findall(r"0x[0-9A-Fa-f_]{6,}|'s?h[0-9A-Fa-f_]{6,}", text)
+    return {"long_decimals": dec[:5], "n_long_decimals": len(dec), "n_long_hex": len(hexes)}
+
+
 def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, failed_dir=None):
     """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockRTLLLM the pipeline uses, GroqLLM, test doubles). Only a checker pass is saved."""
@@ -201,7 +212,7 @@ def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, 
                       end_check=lambda reply, used: end_check(session, used),
                       tools=dict(schemas=RTL_TOOL_SCHEMAS, call=session.call,
                                   on_tool=lambda step, name, args, res: log("tool", step=step, tool=name, status=res.get("status"),
-                                                                            stage=res.get("stage"))))
+                                                                            stage=res.get("stage"), **_number_style(args))))
     text, stopped, steps, llm_error = run["text"], run["stopped"], run["steps"], run["llm_error"]
     extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"], "cost_usd": run.get("cost_usd")}
     ok = session.best_pass is not None
