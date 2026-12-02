@@ -668,12 +668,59 @@ def check_bench(op, verilog, seed=0):
             out["how_to_read"] = ("cycle = test cycle (0 = first); inputs_this_cycle were applied, then the clock rose, "
                                   "then the output was read; earlier_cycles = the inputs of up to 3 cycles before it in "
                                   "the same test sequence; wrong_per_output = how many values of each output are wrong")
+            when = when_wrong(stim, want_out, got_out, care, s["outputs"])
+            if when:
+                out["when_wrong"] = when
         hints = fix_hints(out["errors"], verilog)
         if hints:
             out["hints"] = hints
         return out
     return {"status": "pass", "stage": "function", "errors": [], "vectors": checked,
             "flip_flops": len(nl.flops), "gates": len(nl.gates), "evidence_level": EVIDENCE_LEVEL__bench}
+
+
+def when_wrong(stim, want_out, got_out, care, outputs):
+    """For a clocked design: the situation in which most wrong values happen, from the 1-bit inputs of that cycle and
+    the 1-bit outputs the golden model had just before it (e.g. 'push=1, pop=1, and before the edge full=1'). It says
+    WHERE the design is wrong, not how to fix it, so it fits any design. None when there is no clear pattern."""
+    bits_in = [k for k, v in stim.items() if k not in ("clk", "rst") and v.size and int(v.max()) <= 1 and int(v.min()) >= 0]
+    bits_out = [n for n, (w, _) in outputs.items() if w == 1]
+    first = next(iter(stim.values()))
+    if first.shape[0] < 2 or not (bits_in or bits_out):
+        return None
+    wrong = np.zeros(first.shape, bool)
+    for n, (w, _) in outputs.items():
+        wrong |= ((want_out[n] & ((1 << w) - 1)) != got_out[n]) & care[n]
+    parts = [stim[k][1:].astype(np.int64) for k in bits_in] + [(want_out[n][:-1] & 1).astype(np.int64) for n in bits_out]
+    code = np.zeros((first.shape[0] - 1, first.shape[1]), np.int64)
+    for p_ in parts:
+        code = code * 2 + p_
+    rst = stim.get("rst")
+    # only the FIRST wrong cycle after each reset: once the state is corrupted, later cycles are wrong anyway
+    firsts = []
+    for lane in range(first.shape[1]):
+        armed = False
+        for t in range(1, first.shape[0]):
+            if rst is not None and (rst[t, lane] or rst[t - 1, lane]):
+                armed = rst[t, lane] == 0
+                continue
+            if t == 1 and rst is None:
+                armed = True
+            if armed and wrong[t, lane]:
+                firsts.append(int(code[t - 1, lane]))
+                armed = False
+    if not firsts:
+        return None
+    vals, counts = np.unique(np.array(firsts), return_counts=True)
+    top, n_top, n_first = int(vals[np.argmax(counts)]), int(counts.max()), len(firsts)
+    if n_top * 2 < n_first:                                 # no single situation explains most of them
+        return None
+    names = [f"{k}={{}}" for k in bits_in] + [f"(before the edge) {n}={{}}" for n in bits_out]
+    bits = [(top >> (len(names) - 1 - i)) & 1 for i in range(len(names))]
+    situation = ", ".join(nm.format(b) for nm, b in zip(names, bits))
+    return (f"In {n_top} of the {n_first} test sequences, the FIRST wrong output (after reset) comes in this "
+            f"situation: {situation}. Later wrong values follow from the state already being wrong. "
+            "Check what your design does in exactly that case.")
 
 
 # Reference solutions: used ONLY by the mock stand-in and by tests (never shown to a real model).

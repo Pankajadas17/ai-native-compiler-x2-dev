@@ -2346,3 +2346,14 @@ def test_eval_a3_with_the_stand_in_writes_the_answers_file(tmp_path, monkeypatch
                 assert word not in rep and word not in task, (r["case"], word)
     assert not list((tmp_path / "reports").glob("eval_sign_flip*"))
     assert len(rows) == 12 and {"bug", "truth", "llm_cause", "explanation", "next_check", "system_cause"} <= set(rows[0])
+
+
+def test_the_checker_says_in_which_situation_a_clocked_design_is_wrong():
+    # run #41: full FIFO + push and pop together -> pointers not moved, dout wrong; the checker names that situation
+    from x2c.agents import rtl_agent
+    bad = (Path(__file__).parent / "data" / "fifo4x8_run41_failed.v").read_text()
+    r = rtl_agent._Session("fifo4x8").call("submit_verilog", {"verilog": bad})
+    when = r["when_wrong"]
+    assert r["status"] == "fail" and "push=1, pop=1" in when and "(before the edge) full=1" in when
+    assert "(before the edge) empty=0" in when and when.startswith("In 97 of the 97 test sequences")
+    assert "when_wrong" not in rtl_agent._Session("fifo4x8").call("submit_verilog", {"verilog": rtl_agent.reference("fifo4x8")})

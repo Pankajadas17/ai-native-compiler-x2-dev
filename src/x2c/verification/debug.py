@@ -143,12 +143,19 @@ def rule_based_candidates(failures):
     """failures: list of dicts with 'diagnosis' {'category'}, optional 'mapping_check'. Returns ranked cause ids.
     A cause is proposed only when its SPECIFIC evidence exists; with no match the result is [] (= 'unknown')."""
     votes = {}
+    # A shape error that fits only B.T (transposed weights) rules out a transposed OUTPUT: with a transposed output the
+    # multiply itself works and only the result's orientation is wrong. Without this, the one square case that also
+    # looks transposed (identity) let 'output_transposed' through for a transposed-weights bug (run #41).
+    weights_proven = any(f["diagnosis"]["category"] == "interface_error" and transposed_weight_evidence(f.get("error", ""))
+                         for f in failures)
     for f in failures:
         cat = f["diagnosis"]["category"]
         mc = f.get("mapping_check") or {}
         passes, mapper = mc.get("passes_executed"), mc.get("mvm_ops_from_mapper")
         for cause, info in CAUSES.items():
             if cat not in info["categories"]:
+                continue
+            if cause == "output_transposed" and weights_proven:
                 continue
             if cause.startswith("mapper_") and not mc:
                 continue                                   # mapper causes need a workload report with pass counts

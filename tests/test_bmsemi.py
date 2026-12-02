@@ -849,6 +849,20 @@ def test_transposed_weights_report_points_to_the_specific_cause_only(make_report
     assert c[0] == "weight_orientation_transposed" and "adapter_interface_mismatch" not in c
 
 
+def test_a_transposed_weights_report_never_supports_a_transposed_output(make_report, tmp_path):
+    # run #41: the model answered output_transposed for transposed weights (the square 'identity' case looks
+    # transposed) and the system accepted it; the non-square shape errors prove the weights are transposed
+    path = make_report("tw_out", "matmul", faults.transposed_weights)
+    c = debug_tools.diagnose_report(path)["rule_based_candidates"]
+    assert "output_transposed" not in c and c[0] == "weight_orientation_transposed"
+    out = run_debug_agent(Scripted(json.dumps({"cause_id": "output_transposed", "confidence": "high",
+                                               "explanation": "identity: actual is the transpose of expected"})), path,
+                          log_path=str(tmp_path / "l.jsonl"))
+    assert not out["validated"] and out["final_cause"] == "weight_orientation_transposed"
+    real = make_report("to_real", "matmul", faults.transposed_output)     # a real transposed output still is one
+    assert debug_tools.diagnose_report(real)["rule_based_candidates"][0] == "output_transposed"
+
+
 def test_transposition_evidence_parser():
     from x2c.verification.debug import transposed_weight_evidence as ev
     assert ev("ValueError: incompatible shapes (2, 3) @ (4, 3)") is True          # inner dim fits B's 2nd dim
