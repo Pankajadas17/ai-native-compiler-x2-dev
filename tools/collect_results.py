@@ -348,8 +348,11 @@ def markdown(s):
     ev = ag.get("eval_agents")
     if isinstance(ev, dict) and ev.get("rows"):
         sc = [r.get("score") or [0, 0] for r in ev["rows"]]
-        rows.append(("Agents A1–A4", _mark(all(a == b for a, b in sc)), f"{sum(a for a, _ in sc)}/{sum(b for _, b in sc)} "
-                     f"(model `{ev.get('model')}`{', free stand-in' if ev.get('llm') == 'mock' else ''})"))
+        unfinished = [r.get("agent") for r in ev["rows"] if not r.get("score")]
+        rows.append(("Agents A1–A4", _mark(all(a == b for a, b in sc) and not unfinished),
+                     f"{sum(a for a, _ in sc)}/{sum(b for _, b in sc)} "
+                     f"(model `{ev.get('model')}`{', free stand-in' if ev.get('llm') == 'mock' else ''})"
+                     + (f"; did not finish: {', '.join(unfinished)}" if unfinished else "")))
     if rows:
         L += ["## At a glance", "", "| | | |", "|---|:-:|---|"] + [f"| **{a}** | {m} | {d} |" for a, m, d in rows] + [""]
 
@@ -403,9 +406,10 @@ def markdown(s):
               "checks, not a real model's skill." if ev.get("llm") == "mock" else ""), "",
               "| Agent | Task | Score | Result | Cost |", "|---|---|:-:|---|--:|"]
         for r in ev["rows"]:
-            sc = r.get("score") or [None, None]
+            sc = r.get("score")
             cost = r.get("cost_usd")
-            L.append(f"| {r.get('agent')} | {r.get('task')} | {_mark(sc[0] == sc[1])} {sc[0]}/{sc[1]} | {r.get('result')} | "
+            score = f"{_mark(sc[0] == sc[1])} {sc[0]}/{sc[1]}" if sc else f"{_mark(False)} did not finish"
+            L.append(f"| {r.get('agent')} | {r.get('task')} | {score} | {r.get('result')} | "
                      f"{'$%.2f' % cost if isinstance(cost, (int, float)) else NA} |")
         L += [""]
     if p:

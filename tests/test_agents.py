@@ -317,6 +317,8 @@ def test_errors_are_classified():
     assert h.classify(404, "model_not_found") == "missing"
     assert h.classify(401, "invalid_api_key") == "auth" and h.classify(403) == "auth"
     assert h.classify(400, "invalid_request_error") == "other"
+    real = "Request blocked by content filter: Content filter redaction would produce invalid tool call arguments"  # run #33
+    assert h.classify(403, "", real) == "filtered" and h.classify(403, "", "Forbidden") == "auth"
 
 
 @_mark_agent_harness_0
@@ -445,6 +447,75 @@ def test_every_model_busy_means_the_rules_answer(xx__agent_harness):
         d = run_chain_debug_agent(h.OpenRouter(model="busy", fallbacks=("busy2",), base_url=fm.url, api_retries=0), "add8_sat", r, jd)
     assert d["stopped"] == "llm_unavailable" and "busy" in d["llm_error"]
     assert d["final_cause"] == "bitstream_not_loaded" and d["final_cause_source"] == "rules_fallback (llm unavailable)"
+
+
+FILTERED = {"error": {"message": "Request blocked by content filter: Content filter redaction would produce invalid tool "
+                                 "call arguments", "code": 403}}
+
+
+@_mark_agent_harness_0
+def test_a_content_filter_refusal_is_retried_once_then_the_next_model(xx__agent_harness):
+    """GitHub run #33: OpenRouter answered 403 "blocked by content filter" and A2 crashed. Now: same model once more,
+    then the next model, and with none left the agent's code answers; the run never crashes."""
+    r, jd = xx__agent_harness
+    seen = {"n": 0}
+    good = chain([answer("bitstream_not_loaded")])
+
+    def once_filtered(messages, request):
+        if request["model"] == "fake" and seen["n"] == 0:
+            seen["n"] += 1
+            return ("http", 403, FILTERED)
+        return good(messages, request)
+    with FakeModel(once_filtered) as fm:
+        d = run_chain_debug_agent(h.OpenRouter(model="fake", base_url=fm.url, api_retries=0), "add8_sat", r, jd)
+    assert d["final_cause_source"] == "llm_validated" and seen["n"] == 1
+
+    always = lambda messages, request: ("http", 403, FILTERED)
+    with FakeModel(always) as fm:
+        d = run_chain_debug_agent(h.OpenRouter(model="fake", fallbacks=("fake2",), base_url=fm.url, api_retries=0), "add8_sat", r, jd)
+    assert d["stopped"] == "llm_unavailable" and "content filter" in d["llm_error"]
+    assert d["final_cause"] == "bitstream_not_loaded" and d["final_cause_source"] == "rules_fallback (llm unavailable)"
+    assert [req["model"] for req in fm.requests].count("fake") == 2 and "fake2" in {req["model"] for req in fm.requests}
+
+
+@_mark_agent_harness_0
+def test_the_host_that_refused_is_skipped_on_the_retry_and_after(xx__agent_harness, monkeypatch):
+    """The complete fix: OpenRouter names the host that refused (error.metadata.provider_name). The retry asks OpenRouter
+    to skip it (request body provider.ignore), later requests skip it too, and BM_LLM_IGNORE_PROVIDERS skips hosts from
+    the start. Like OpenRouter, the fake model refuses only while that host is allowed."""
+    monkeypatch.delenv("BM_LLM_IGNORE_PROVIDERS", raising=False)
+    r, jd = xx__agent_harness
+    good = chain([answer("bitstream_not_loaded")])
+    body = {"error": {"code": 403, "message": FILTERED["error"]["message"],
+                      "metadata": {"provider_name": "HostA", "reasons": ["output flagged"], "flagged_input": "module x" * 30}}}
+
+    def host_a_filters(messages, request):
+        if "HostA" not in ((request.get("provider") or {}).get("ignore") or []):
+            return ("http", 403, body)
+        return good(messages, request)
+    with FakeModel(host_a_filters) as fm:
+        d = run_chain_debug_agent(h.OpenRouter(model="fake", base_url=fm.url, api_retries=0), "add8_sat", r, jd)
+    assert d["final_cause_source"] == "llm_validated"
+    assert "provider" not in fm.requests[0] and fm.requests[-1]["provider"] == {"ignore": ["HostA"]}
+    assert h.ignored_providers() == ["HostA"]
+    with FakeModel(host_a_filters) as fm:                   # the same process later: HostA skipped from the first request
+        run_chain_debug_agent(h.OpenRouter(model="fake", base_url=fm.url, api_retries=0), "add8_sat", r, jd)
+    assert all(req["provider"] == {"ignore": ["HostA"]} for req in fm.requests)
+
+    h.reset_skipped()
+    monkeypatch.setenv("BM_LLM_IGNORE_PROVIDERS", "HostA, HostB")
+    with FakeModel(host_a_filters) as fm:
+        d = run_chain_debug_agent(h.OpenRouter(model="fake", base_url=fm.url, api_retries=0), "add8_sat", r, jd)
+    assert d["final_cause_source"] == "llm_validated" and fm.requests[0]["provider"] == {"ignore": ["HostA", "HostB"]}
+
+
+@_mark_agent_harness_0
+def test_refusal_details_are_read_from_the_error_body():
+    class E(Exception):
+        body = {"error": {"code": 403, "message": "m", "metadata": {"provider_name": "HostA", "reasons": ["r"],
+                                                                    "flagged_input": "x" * 300, "other": 1}}}
+    assert h.filter_details(E()) == {"provider_name": "HostA", "reasons": ["r"], "flagged_input": "x" * 100}
+    assert h.filter_details(Exception()) == {} and h.provider_routing() in ({}, {"provider": {"ignore": h.ignored_providers()}})
 
 
 @_mark_agent_harness_0
@@ -2047,3 +2118,24 @@ def test_build_triage_unknown_and_nothing_failed(tmp_path):
     assert cd.build_triage(p)["first_failing_stage"] is None
     tools = [{"tool": "yosys", "exit_code": None}]
     assert cd.build_triage(_record(tmp_path, "stopped", "", tools))["cause"] == "build_tool_missing"
+
+
+def test_a2_score_leaves_out_a_provider_refusal():
+    """An operator the provider refused to serve is not a wrong design: named, and left out of the score."""
+    from x2c.commands.agents import read_a2
+    rows = [{"op": "relu8", "verified": True, "attempts": 1},
+            {"op": "add8_sat", "verified": True, "attempts": 1},
+            {"op": "requant_i32_i8", "verified": False, "attempts": 0, "stopped": "llm_unavailable",
+             "llm_error": "no model available: qwen/qwen3-coder: request blocked by the provider's content filter (host HostA)"}]
+    text, _, score = read_a2(rows)
+    assert score == (2, 2) and "1 refused by the provider's content filter (not counted)" in text and "service down" not in text
+
+
+def test_each_a2_operator_has_its_own_log(tmp_path, monkeypatch):
+    """GitHub run #33: A2 and A2B wrote the same reports/rtl_agent_log.jsonl, so the refused request's log was lost."""
+    monkeypatch.chdir(tmp_path)
+    from x2c.agents.rtl_agent import run_rtl_agent, MockRTLLLM
+    for op in ("relu8", "mac8"):
+        r = run_rtl_agent(MockRTLLLM(op), op, out_dir=str(tmp_path / "out"))
+        assert r["audit_log"] == f"reports/rtl_agent_logs/{op}.jsonl"
+    assert sorted(p.name for p in (tmp_path / "reports/rtl_agent_logs").iterdir()) == ["mac8.jsonl", "relu8.jsonl"]

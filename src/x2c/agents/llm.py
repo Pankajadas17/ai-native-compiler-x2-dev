@@ -86,7 +86,7 @@ _TRANSIENT_NAMES = {"APIConnectionError", "APITimeoutError", "ConnectError", "Re
 
 def _is_retryable(e):
     code = getattr(e, "status_code", None) or getattr(e, "code", None)
-    return code in RETRYABLE or type(e).__name__ in _TRANSIENT_NAMES
+    return code in RETRYABLE or type(e).__name__ in _TRANSIENT_NAMES or is_content_filtered(code, str(e))
 
 
 _UNSUITABLE_MSGS = ("does not support chat completions", "requires terms acceptance", "not supported with this model")
@@ -97,10 +97,51 @@ def _is_model_unsuitable(e):
     return getattr(e, "status_code", None) == 400 and any(m in str(e).lower() for m in _UNSUITABLE_MSGS)
 
 
+_FILTER_MSGS = ("content filter", "content_filter", "moderation", "flagged")
+
+
+def is_content_filtered(status, message=""):
+    """The provider's content filter refused this one request (seen: OpenRouter 403 "Request blocked by content filter:
+    Content filter redaction would produce invalid tool call arguments"). Not a key problem: the next request may pass."""
+    return status in (400, 403) and any(m in (message or "").lower() for m in _FILTER_MSGS)
+
+
+def filter_details(e):
+    """Who refused and why, from OpenRouter's error body: error.metadata has provider_name (the company hosting the model
+    that refused), reasons and flagged_input (at most 100 characters) for a moderation refusal. {} when absent."""
+    body = getattr(e, "body", None)
+    err = body.get("error", body) if isinstance(body, dict) else None
+    meta = err.get("metadata") if isinstance(err, dict) else None
+    if not isinstance(meta, dict):
+        return {}
+    out = {k: meta[k] for k in ("provider_name", "reasons", "flagged_input", "provider_code") if meta.get(k) not in (None, "", [])}
+    if isinstance(out.get("flagged_input"), str):
+        out["flagged_input"] = out["flagged_input"][:100]
+    return out
+
+
+def ignored_providers():
+    """Hosts OpenRouter must not send our requests to: BM_LLM_IGNORE_PROVIDERS (comma separated provider names, e.g. a
+    host whose content filter refused us before), plus the ones this process learned from a refusal."""
+    env = {p.strip() for p in os.environ.get("BM_LLM_IGNORE_PROVIDERS", "").split(",") if p.strip()}
+    return sorted(env | _LEARNED_IGNORE)
+
+
+_LEARNED_IGNORE = set()
+
+
+def provider_routing():
+    """OpenRouter's provider-routing field for the request body ({} when nothing is skipped).
+    https://openrouter.ai/docs/guides/routing/provider-selection: provider.ignore = provider names to skip."""
+    skip = ignored_providers()
+    return {"provider": {"ignore": skip}} if skip else {}
+
+
 def is_provider_error(e):
-    """An HTTP error from the LLM provider (has a numeric status), excluding auth problems (401/403), which must be fixed by a human."""
+    """An HTTP error from the LLM provider (has a numeric status), excluding auth problems (401/403), which must be fixed by a
+    human. A content-filter refusal (403) is the provider's, not an auth problem."""
     code = getattr(e, "status_code", None)
-    return isinstance(code, int) and code not in (401, 403)
+    return isinstance(code, int) and (code not in (401, 403) or is_content_filtered(code, str(e)))
 
 
 def _is_model_missing(e):
@@ -491,7 +532,8 @@ _LIVE_PRICES = {}                            # model -> (in, out) US$ per 1M tok
 
 
 def reset_skipped():
-    """Forget the skipped models and the price list read from OpenRouter (tests; a new run)."""
+    """Forget the skipped models, the hosts learned from refusals, and the price list read from OpenRouter (tests; a new run)."""
+    _LEARNED_IGNORE.clear()
     _SKIP.clear()
     _LIVE_PRICES.clear()
 
@@ -524,9 +566,12 @@ async def _load_prices(client, model, log):
 
 
 def classify(status, code="", message=""):
-    """auth | billing | quota | missing | busy | other, from the HTTP status, the error code and message.
+    """filtered | auth | billing | quota | missing | busy | other, from the HTTP status, the error code and message.
+    filtered (the provider's content filter refused one request) retries the same model once, then tries the next one.
     auth and other are raised; billing (402: no credit left; 403: the key's spending limit) ends the run on OpenRouter;
     quota and busy try the next model; missing skips it."""
+    if is_content_filtered(status, message):
+        return "filtered"
     if status == 403 and "limit" in (message or "").lower():
         return "billing"
     if status in (401, 403):
@@ -542,7 +587,7 @@ def classify(status, code="", message=""):
     return "other"
 
 
-WHY = {"billing": "OpenRouter credit used up (or the key's spending limit)", "quota": "rate limit (429)", "missing": "not available (404)",
+WHY = {"filtered": "request blocked by the provider's content filter", "billing": "OpenRouter credit used up (or the key's spending limit)", "quota": "rate limit (429)", "missing": "not available (404)",
        "busy": "busy or not reachable"}
 
 
@@ -606,7 +651,10 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
     errors, tokens = [], {"input": 0, "output": 0}
     cost = 0.0
     candidates = spec.models()
-    for model in candidates:
+    queue = list(candidates)
+    filtered_retry = set()
+    while queue:
+        model = queue.pop(0)
         if model in _SKIP:
             errors.append(f"{model}: {_SKIP[model]} (skipped)")
             continue
@@ -624,15 +672,27 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
             cost += state["cost"]
             if why in ("auth", "other"):
                 raise
-            log("model_unavailable", model=model, why=why, error=f"{type(e).__name__}: {str(e)[:300]}")
-            errors.append(f"{model}: {WHY[why]}")
+            details = filter_details(e) if why == "filtered" else {}
+            log("model_unavailable", model=model, why=why, error=f"{type(e).__name__}: {str(e)[:300]}", **details)
+            host = details.get("provider_name")
+            errors.append(f"{model}: {WHY[why]}" + (f" (host {host})" if host else ""))
+            if host:
+                _LEARNED_IGNORE.add(host)                         # this host refused: OpenRouter skips it from now on
+                print(f"(host {host} refused: skipping it for the rest of this run; to always skip it, set "
+                      f"BM_LLM_IGNORE_PROVIDERS={','.join(ignored_providers())})", end=" ", file=sys.stderr, flush=True)
             if why == "billing":
                 print(f"({WHY[why]}: see openrouter.ai/credits and the key's limit on openrouter.ai/keys)", end=" ",
                       file=sys.stderr, flush=True)
                 break                                             # every model draws on the same credit
             if why == "missing":
                 _SKIP[model] = WHY[why]
-            rest = [m for m in candidates[candidates.index(model) + 1:] if m not in _SKIP]
+            if why == "filtered" and model not in filtered_retry:
+                filtered_retry.add(model)
+                queue.insert(0, model)                            # once more: another host (when named), a new answer
+                print(f"({model}: {WHY[why]}; retrying once" + (f" without host {host}" if host else "") + ")",
+                      end=" ", file=sys.stderr, flush=True)
+                continue
+            rest = [m for m in queue if m not in _SKIP]
             print(f"({model}: {WHY[why]}{'; trying ' + rest[0] if rest else '; no model left'})",
                   end=" ", file=sys.stderr, flush=True)
             continue
@@ -661,7 +721,9 @@ async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, e
                          max_retries=spec.api_retries)
     agent = sdk.Agent(name="x2c", instructions=system, tools=[_sdk_tool(sdk, s, call, state, log, on_tool) for s in schemas],
                       model=sdk.OpenAIChatCompletionsModel(model, openai_client=client),      # OpenRouter: chat completions
-                      model_settings=sdk.ModelSettings(max_tokens=spec.output_limit()), **spec.extra)
+                      model_settings=sdk.ModelSettings(max_tokens=spec.output_limit(),
+                                                       **({"extra_body": provider_routing()} if provider_routing() else {})),
+                      **spec.extra)
     budget, calls = spec.budget(), [0]
 
     class Meter(sdk.RunHooks):

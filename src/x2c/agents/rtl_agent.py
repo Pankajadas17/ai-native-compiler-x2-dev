@@ -186,11 +186,11 @@ def end_check(session, tools_used):
             "left). Only a checker 'pass' counts.")
 
 
-def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path="reports/rtl_agent_log.jsonl",
-                  failed_dir=None):
+def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, failed_dir=None):
     """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockRTLLLM the pipeline uses, GroqLLM, test doubles). Only a checker pass is saved."""
     suite = suite_of(op)                                   # raises on an unknown op
+    log_path = log_path or f"reports/rtl_agent_logs/{op}.jsonl"   # one log per operator: no run overwrites another's
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     session = _Session(op)
     log = harness.jsonl_logger(log_path)
@@ -212,7 +212,9 @@ def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path="repor
     failed_path = None
     if not ok and last.get("verilog"):
         # Kept ONLY to diagnose a failure (is it the model, or an unclear spec?). Never in out_dir, never used by the flow.
-        fdir = Path(failed_dir) if failed_dir else Path(log_path).parent / "a2_failed"     # reports/a2_failed by default
+        base = Path(log_path).parent
+        base = base.parent if base.name == "rtl_agent_logs" else base
+        fdir = Path(failed_dir) if failed_dir else base / "a2_failed"                       # reports/a2_failed by default
         fdir.mkdir(parents=True, exist_ok=True)
         failed_path = str(fdir / f"{op}.v")
         Path(failed_path).write_text(

@@ -631,10 +631,14 @@ def read_a2(rows=None):
         return None, None, None
     ok = sum(bool(r.get("verified")) for r in rows)
     tries = sum(int(r.get("attempts") or 0) for r in rows)
-    cut = sum(1 for r in rows if not r.get("verified") and r.get("stopped") == "llm_unavailable")
+    cut_rows = [r for r in rows if not r.get("verified") and r.get("stopped") == "llm_unavailable"]
+    cut = len(cut_rows)
+    refused = sum(1 for r in cut_rows if "content filter" in str(r.get("llm_error") or ""))
     finished = len(rows) - cut
     what = "designs" if rows and rows[0].get("suite") == "bench" else "operators"
-    text = f"{ok}/{len(rows)} {what} verified ({tries} submissions)" + (f"; {cut} service down" if cut else "")
+    text = (f"{ok}/{len(rows)} {what} verified ({tries} submissions)"
+            + (f"; {cut - refused} service down" if cut - refused else "")
+            + (f"; {refused} refused by the provider's content filter (not counted)" if refused else ""))
     return text, sum(r.get("cost_usd") or 0 for r in rows), (ok, finished) if finished else DOWN
 
 

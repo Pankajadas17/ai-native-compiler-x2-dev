@@ -185,6 +185,12 @@ deliberately broken copies are caught. The proof found a real bug in the chip's 
 
 GPT and Claude models are not measured yet (the OpenRouter key in use is refused by them).
 
+GitHub run #33 (`full`, `llm = openrouter`, 2026-12-02, US$0.09 in all): A1 legal plan 1/1; A2 relu8 and add8_sat
+verified, then OpenRouter refused one request with a 403 "blocked by content filter" and A2 stopped before requant
+(since G69/G70 the host that refused is named, the request is retried without it, and only then the next model or the agent's code); A2 bench 2/3 (FIFO failed
+again: 4465/17474 output values differ); A3 the model alone 10/12, with the evidence check 12/12 (both wrong guesses
+were on bugs it had never seen, and were rejected); A4 13/13.
+
 ## Are the tests strong enough? Mutation testing
 
 A test suite is only worth what it catches, so bugs are planted on purpose, one small change at a time (a flipped

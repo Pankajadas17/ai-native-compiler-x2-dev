@@ -950,6 +950,25 @@ def test_collect_results_summarises_only_what_exists(tmp_path, monkeypatch):
     assert md == summary.read_text() and "FP4LLM" in md and "yolo" not in s["models"]
 
 
+def test_an_agent_that_did_not_finish_is_shown_as_failed(tmp_path, monkeypatch):
+    """GitHub run #33: A2 crashed (score None) and the summary showed a green tick with "None/None"."""
+    import json
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tools import collect_results as C
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    (tmp_path / "reports/agents").mkdir(parents=True)
+    rows = [{"agent": "A1", "task": "t1", "result": "ok", "score": [1, 1], "cost_usd": 0.01},
+            {"agent": "A2", "task": "t2", "result": "FAILED (exit code 1)", "score": None, "cost_usd": None}]
+    (tmp_path / "reports/agents/summary.json").write_text(json.dumps({"model": "qwen/qwen3-coder", "llm": "openrouter", "rows": rows}))
+    assert C.main(["--run", "agents", "--out", "results"]) == 0
+    md = (tmp_path / "results/summary.md").read_text()
+    assert "None/None" not in md and "| A2 | t2 | ❌ did not finish |" in md
+    assert "did not finish: A2" in md and "| **Agents A1–A4** | ❌ |" in md
+
+
 def test_one_deploy_command_routes_every_kind_of_model(tmp_path):
     """x2c deploy MODEL: team names, a .tflite, convertible files; pickled PyTorch and unknown files refused."""
     import pytest

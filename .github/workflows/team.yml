@@ -17,6 +17,8 @@
 # BMsemi_Model (the team's public repository) is fetched read-only at the commit pinned in config/external_repos.json,
 # or at the team's newest commit with bmsemi = latest (to pin that one: x2c bmsemi pin latest, then commit and push).
 # Secrets (Settings -> Secrets and variables -> Actions): OPENROUTER_API_KEY, only for llm = openrouter.
+# Variables (same page, Variables tab), optional: BM_LLM_IGNORE_PROVIDERS = OpenRouter hosts never to use, comma separated
+#   (a host whose content filter refused our requests; the run's log names it).
 name: team
 
 on:
@@ -184,6 +186,7 @@ jobs:
         if: env.RUN == 'agents' || (env.RUN == 'full' && (success() || failure()))
         env:
           OPENROUTER_API_KEY: ${{ inputs.llm == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+          BM_LLM_IGNORE_PROVIDERS: ${{ vars.BM_LLM_IGNORE_PROVIDERS }}
         run: |
           if [ "$LLM" = openrouter ] && [ -z "$OPENROUTER_API_KEY" ]; then
             echo "::error::llm = openrouter needs the OPENROUTER_API_KEY secret"; exit 1

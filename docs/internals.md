@@ -655,6 +655,13 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
 - Models: OpenRouter names, `BM_LLM_MODEL` or `--model` (default `qwen/qwen3-coder`), then `BM_LLM_FALLBACKS`
   (none by default; for example `deepseek/deepseek-v3.2`). The next model is tried when one is busy (5xx) or rate limited
   (429); a model that does not exist (404) is skipped for the rest of the run. A wrong or missing key is raised, not hidden.
+- **Content-filter refusals (403 "blocked by content filter"):** OpenRouter sends each request to one of several hosts
+  of the model, and some hosts filter content. The error names the host (`error.metadata.provider_name`) and why
+  (`reasons`, `flagged_input`); both go to the agent's log. The request is retried once with that host skipped
+  (`provider.ignore` in the request body, OpenRouter's provider routing), and the host stays skipped for the rest of the
+  process. `BM_LLM_IGNORE_PROVIDERS` (comma-separated host names; on GitHub a repository variable) skips hosts from the
+  first request. Only if the retry is refused too does the next model, then the agent's code, take over. A refusal is
+  counted like an outage in `x2c eval agents`, never as a wrong answer. Seen in GitHub run #33 (A2 stopped; before G69).
 - **Cost:** each task has a spending cap, `BM_LLM_MAX_USD` (default 1.00 US dollar), checked after every model call.
   Each run prints its tokens and an estimated cost from the model's price in OpenRouter's price list (read once per
   run, no cost; a model with no known price is costed high so the cap still protects); the exact amount is on
