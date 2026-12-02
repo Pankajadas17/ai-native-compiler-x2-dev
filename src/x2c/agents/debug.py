@@ -29,7 +29,10 @@ Rules:
 {MENU}
 4. Final answer: ONLY a JSON object with keys cause_id, confidence ("low"|"medium"|"high"), explanation, proposed_fix, next_check.
    Write it as your normal reply text. Do NOT call a tool (e.g. one named "json") to deliver the answer.
-5. Evidence level is Python behavioral simulation; never claim RTL or silicon findings."""
+5. Evidence level is Python behavioral simulation; never claim RTL or silicon findings.
+6. The explanation always gives the reason, quoting the tool results, also for "unknown": say what the evidence shows
+   (which outputs are wrong and how: values, rows/columns, sign, size, pattern) and, for "unknown", why each close menu
+   entry does NOT fit. proposed_fix and next_check name a concrete place to look or a concrete test."""
 
 
 def _parse_json(text):

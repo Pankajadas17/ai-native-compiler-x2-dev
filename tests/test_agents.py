@@ -2309,3 +2309,30 @@ def test_the_checker_returns_the_fifo_hints_to_the_model():
     r = s.call("submit_verilog", {"verilog": bad})
     assert r["status"] == "fail" and len(r["hints"]) == 2
     assert "one cycle late" in rtl_agent.end_check(s, ["submit_verilog"])
+
+
+def test_a3_saves_every_answer_with_its_reason_and_the_report_shows_it(tmp_path):
+    import x2c.commands.agents as ag
+    f = tmp_path / "a.json"
+    f.write_text(json.dumps([
+        {"bug": "HOLDOUT_zero_last_row", "truth": "unknown", "llm_cause": "unknown", "confidence": "medium",
+         "explanation": "only the last row of C is wrong: every value there is 0", "proposed_fix": "check the last row write",
+         "next_check": "reproduce with a 2x2 matrix", "system_cause": "unknown", "llm_error": None},
+        {"bug": "sign_flip", "truth": "output_sign_inverted", "llm_cause": None, "system_cause": "output_sign_inverted",
+         "llm_error": "busy"}]))
+    block = ag.a3_reasons_block(f)
+    assert "✅ **HOLDOUT_zero_last_row**" in block and "why: only the last row of C is wrong" in block
+    assert "next check: reproduce" in block and "(no reason given; busy)" in block
+    assert ag.a3_reasons_block(tmp_path / "missing.json") is None
+    assert "why each close menu" in __import__("x2c.agents.debug", fromlist=["x"]).DEBUG_PROMPT
+
+
+def test_eval_a3_with_the_stand_in_writes_the_answers_file(tmp_path, monkeypatch):
+    import x2c.commands.agents as ag
+    import x2c.verification.debug as dbg
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "reports").mkdir()
+    monkeypatch.setattr(dbg, "REPORTS_DIR", (tmp_path / "reports").resolve())
+    ag.main_eval_a3(["--llm", "mock", "--unseen"])
+    rows = json.loads((tmp_path / "reports" / "eval_a3_answers.json").read_text())
+    assert len(rows) == 9 and {"bug", "truth", "llm_cause", "explanation", "next_check", "system_cause"} <= set(rows[0])

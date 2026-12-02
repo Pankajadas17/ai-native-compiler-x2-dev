@@ -342,6 +342,9 @@ def main_agent_a4(argv=None):
 # ====================================================================================================
 _DOC_eval_a3 = "Benchmark for the debug agent: inject 7 known bugs, let the agent diagnose each failing report, score against\nthe ground-truth cause.   x2c eval a3 [--llm mock|openrouter|groq] [--model NAME]\n(The mock LLM just echoes the rule-based top candidate, so it scores what the RULES can do. A real LLM is\n interesting where it differs from the rules, or explains better; check 'validated' and 'agrees_with_rules'.)"
 
+A3_ANSWERS = "reports/eval_a3_answers.json"
+
+
 def main_eval_a3(argv=None):
     BENCH = [  # (label, kind, fault function, ground-truth cause)
         ("sign_flip",                       "matmul",   faults.sign_flip,                 "output_sign_inverted"),
@@ -386,7 +389,7 @@ def main_eval_a3(argv=None):
     probe = make()
     if hasattr(probe, "describe"):
         print("LLM config:", probe.describe(), flush=True)
-    rows = []
+    rows, answers = [], []
     print(f"{len(bench)} bugs to diagnose with [{a.llm}]; progress is printed as each one finishes (Ctrl+C to stop)", flush=True)
     t_all, cost_all = time.time(), 0.0
     for i, (label, kind, fault, truth) in enumerate(bench, 1):
@@ -410,7 +413,13 @@ def main_eval_a3(argv=None):
         if out is None:
             rows.append((label, truth, "ERROR", False, False, False, 0, False, err))
             print(f"ERROR after {time.time() - t0:.0f}s: {err}", flush=True); continue
-        got = (out["diagnosis"] or {}).get("cause_id")
+        d = out["diagnosis"] or {}
+        got = d.get("cause_id")
+        answers.append({"bug": label, "truth": truth, "llm_cause": got, "confidence": d.get("confidence"),
+                        "explanation": d.get("explanation"), "proposed_fix": d.get("proposed_fix"),
+                        "next_check": d.get("next_check"), "system_cause": out["final_cause"],
+                        "system_source": out["final_cause_source"], "llm_error": out["llm_error"],
+                        "raw_answer": out.get("raw_answer")})
         if out["llm_error"]:
             got = "LLM-DOWN"
         note = (f"recovered x{out['llm_recovered_answers']} " if out["llm_recovered_answers"] else "") + \
@@ -423,12 +432,17 @@ def main_eval_a3(argv=None):
         cost_all += out.get("cost_usd") or 0
         print(f"{got} ({time.time() - t0:.0f}s)" + (f" ${out['cost_usd']:.3f}" if out.get("cost_usd") else "")
               + (f"  [{out['llm_error'][:100]}]" if out["llm_error"] else ""), flush=True)
+        if d.get("explanation"):
+            print(f"      why: {str(d['explanation'])[:400]}", flush=True)
     print(f"total time {time.time() - t_all:.0f}s" + (f", total cost ${cost_all:.3f}" if cost_all else ""), flush=True)
 
     print(f"\n{'injected bug':34} {'truth':30} {'LLM said':30} LLM  valid rules steps SYSTEM")
     for r in rows:
         print(f"{r[0]:34} {r[1]:30} {str(r[2]):30} {'Y' if r[3] else 'N'}    {'Y' if r[4] else 'N'}     {'Y' if r[5] else 'N'}     {r[6]}     {'Y' if r[7] else 'N'}   {r[8]}")
     n = len(rows)
+    with open(A3_ANSWERS, "w", encoding="utf-8") as f:
+        json.dump(answers, f, indent=2)
+    print(f"each answer with its reasons (explanation, proposed fix, next check): {A3_ANSWERS}")
 
 
     def write_summary(**extra):
@@ -685,7 +699,7 @@ STEPS = [  # (name, task, x2c command, reader, report files it writes)
      ["rtl_agent_report.json"]),
     ("A2B", "Verilog: ALU, MAC, FIFO (bench)",
      ["agent", "a2", "--suite", "bench", "--out-dir", str(OUT__eval_agents / "bench")], read_a2b, ["rtl_bench_report.json"]),
-    ("A3", "causes of 12 injected bugs", ["eval", "a3", "--unseen", "--holdout"], read_a3, ["eval_a3_summary.json"]),
+    ("A3", "causes of 12 injected bugs", ["eval", "a3", "--unseen", "--holdout"], read_a3, ["eval_a3_summary.json", "eval_a3_answers.json"]),
     ("A4", "generated tests vs 13 planted bugs", ["eval", "a4"], read_a4, ["eval_a4_summary.json"]),
 ]
 
@@ -773,6 +787,26 @@ def run_once(steps, extra):
 
 
 PROBE_REPORT = Path("reports/agents/filter_probe.json")
+
+
+def a3_reasons_block(path=None):
+    """REPORT.md section: A3's answer for each injected bug with the model's own reason (last run), so an 'unknown'
+    shows WHY the model said it and what it would check next."""
+    try:
+        rows = json.loads(Path(path or A3_ANSWERS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    out = ["A3: the model's answer and reason for each injected bug (truth = unknown for UNSEEN/HOLDOUT: not on its menu)\n"]
+    for r in rows:
+        mark = "✅" if r.get("llm_cause") == r.get("truth") else "❌"
+        out.append(f"- {mark} **{r['bug']}**: said `{r.get('llm_cause')}` ({r.get('confidence') or '-'}), truth `{r['truth']}`; "
+                   f"system: `{r.get('system_cause')}`")
+        for k, name in (("explanation", "why"), ("proposed_fix", "fix"), ("next_check", "next check")):
+            if r.get(k):
+                out.append(f"  - {name}: {str(r[k])[:500]}")
+        if not r.get("explanation"):
+            out.append("  - why: (no reason given" + (f"; {r['llm_error'][:120]}" if r.get("llm_error") else "") + ")")
+    return "\n".join(out) + "\n"
 
 
 def probe_lines(p):
@@ -868,6 +902,9 @@ def main_eval_agents(argv=None):
     if probe:
         total += probe.get("cost_usd") or 0
         blocks.insert(0, "Content-filter probe before the agents\n\n```text\n" + "\n".join(probe_lines(probe)) + "\n```\n")
+    a3_why = a3_reasons_block()
+    if a3_why:
+        blocks.append(a3_why)
     summary = {"llm": a.llm, "model": label, "repeat": a.repeat, "rows": runs[-1], "runs": runs, "across_runs": stats,
                "total_cost_usd": total, "filter_probe": probe and {k: probe[k] for k in probe if k != "rows"}}
     report = (f"# Agents run: {a.llm}" + (f" ({label})" if a.llm != "mock" else "") + f", {stamp}"
