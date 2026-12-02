@@ -2286,3 +2286,26 @@ def test_long_decimals_in_earlier_tool_calls_go_back_to_the_model_in_hex():
     assert args == {"verilog": "assign y = (acc > 32'sh7FFFFFFF) ? 1 : 0; // 0xF4240",
                     "inputs": [{"acc": "-0x80000000"}, {"acc": 5}]}
     assert h.hex_tool_arguments('{"n": 127, "s": "48\'sd512"}') == '{"n": 127, "s": "48\'sd512"}'   # short ones untouched
+
+
+def test_fifo_hints_point_at_the_two_mistakes_the_model_kept_making():
+    # run #38 (and #35, #37): registered status outputs one cycle late, and count updated twice on push+pop
+    from x2c.agents import rtl_agent
+    from x2c.verification.rtl import fix_hints
+    bad = (Path(__file__).parent / "data" / "fifo4x8_run38_failed.v").read_text()
+    errs = ["5914/17474 checked output values differ from the golden model"]
+    hints = fix_hints(errs, bad)
+    assert len(hints) == 2
+    assert "'dout'" in hints[0] and "one cycle late" in hints[0]
+    assert "'current_count'" in hints[1] and "n <= n + do_push - do_pop" in hints[1]
+    assert fix_hints(errs, rtl_agent.reference("fifo4x8")) == []
+    assert fix_hints(["syntax error"], bad) == []          # only when the values were wrong
+
+
+def test_the_checker_returns_the_fifo_hints_to_the_model():
+    from x2c.agents import rtl_agent
+    s = rtl_agent._Session("fifo4x8")
+    bad = (Path(__file__).parent / "data" / "fifo4x8_run38_failed.v").read_text()
+    r = s.call("submit_verilog", {"verilog": bad})
+    assert r["status"] == "fail" and len(r["hints"]) == 2
+    assert "one cycle late" in rtl_agent.end_check(s, ["submit_verilog"])

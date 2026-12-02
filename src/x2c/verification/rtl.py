@@ -172,14 +172,45 @@ FIX_HINTS = [
 ]
 
 
+_WRONG_VALUES = re.compile(r"differ from the golden model")
+FIX_HINTS += [
+    ("registered_outputs",
+     _WRONG_VALUES, re.compile(r"\boutput\s+reg\b[^;]*?\b(count|empty|full|dout|q)\b"),
+     "Outputs are compared right after the clock edge, so they must show the state AFTER this cycle's update. You made "
+     "'{found}' a register assigned in the clocked block from the OLD state, so it is one cycle late. Keep the state "
+     "in internal registers and drive the outputs combinationally from them, e.g. assign count = n; "
+     "assign empty = (n == 0); assign dout = mem[rd];"),
+    ("same_register_updated_twice",
+     _WRONG_VALUES, None,
+     "'{found}' is updated in two separate if-statements in the same clock edge (one +1, one -1). With non-blocking "
+     "assignments only the LAST one takes effect, so when both happen in the same cycle (e.g. push and pop together) "
+     "one update is lost. Compute both conditions first (e.g. wire do_push, do_pop) and update it in ONE statement: "
+     "n <= n + do_push - do_pop;"),
+]
+_SELF_UPDATE = re.compile(r"\b(\w+)\s*<=\s*\1\s*[+-]")
+
+
+def _updated_twice(verilog):
+    """A register with two or more separate 'r <= r +/- ...' updates (the push+pop counter mistake)."""
+    names = _SELF_UPDATE.findall(verilog or "")
+    twice = [n for n in dict.fromkeys(names) if names.count(n) >= 2 and not re.search(r"(ptr|wr|rd|addr)", n)]
+    return twice[0] if twice else None
+
+
 def fix_hints(errors, verilog):
     """Hints for the known mistakes found in this submission (an empty list when none matches)."""
     text = "\n".join(str(e) for e in errors or [])
     out = []
-    for _name, err_re, code_re, hint in FIX_HINTS:
-        m = code_re.search(verilog or "")
-        if err_re.search(text) and m:
-            out.append(hint.format(found=re.sub(r"\s+", "", m.group(0))))
+    for name, err_re, code_re, hint in FIX_HINTS:
+        if not err_re.search(text):
+            continue
+        if name == "same_register_updated_twice":
+            found = _updated_twice(verilog)
+        else:
+            m = code_re.search(verilog or "")
+            found = (m.group(1) if m.groups() else re.sub(r"\s+", "", m.group(0))) if m else None
+        if found:
+            out.append(hint.format(found=found))
     return out
 
 
@@ -637,6 +668,9 @@ def check_bench(op, verilog, seed=0):
             out["how_to_read"] = ("cycle = test cycle (0 = first); inputs_this_cycle were applied, then the clock rose, "
                                   "then the output was read; earlier_cycles = the inputs of up to 3 cycles before it in "
                                   "the same test sequence; wrong_per_output = how many values of each output are wrong")
+        hints = fix_hints(out["errors"], verilog)
+        if hints:
+            out["hints"] = hints
         return out
     return {"status": "pass", "stage": "function", "errors": [], "vectors": checked,
             "flip_flops": len(nl.flops), "gates": len(nl.gates), "evidence_level": EVIDENCE_LEVEL__bench}
