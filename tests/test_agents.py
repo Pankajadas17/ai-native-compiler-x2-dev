@@ -2268,3 +2268,21 @@ def test_a2_tool_results_show_big_numbers_in_hex():
     assert {"acc": "-0x80000000"} in [m["inputs"] for m in r["mismatches"]]
     assert hexify({"a": 2147483647, "b": -128, "c": True, "s": "got 1000000 at line 12"}) == \
         {"a": "0x7FFFFFFF", "b": -128, "c": True, "s": "got 0xF4240 at line 12"}
+
+
+def test_long_decimals_in_earlier_tool_calls_go_back_to_the_model_in_hex():
+    # runs #36/#37: the host refuses the request AFTER a tool call holding 2147483647; the history must not carry it
+    big = {"verilog": "assign y = (acc > 32'sd2147483647) ? 1 : 0; // 1000000", "inputs": [{"acc": -2147483648}, {"acc": 5}]}
+
+    def script(messages, request):
+        if "chain_evidence" not in calls_so_far(messages):
+            return ("tool", "chain_evidence", big)
+        return ("text", "done")
+    with FakeModel(script) as fm:
+        h.converse(h.OpenRouter(model="fake", base_url=fm.url), "system", "task", [EVIDENCE], lambda name, args: {"ok": 1})
+    second = json.dumps(fm.requests[1]["messages"])
+    assert "2147483647" not in second and "2147483648" not in second and "1000000" not in second
+    (args,) = [json.loads(c["function"]["arguments"]) for m in fm.requests[1]["messages"] for c in m.get("tool_calls") or []]
+    assert args == {"verilog": "assign y = (acc > 32'sh7FFFFFFF) ? 1 : 0; // 0xF4240",
+                    "inputs": [{"acc": "-0x80000000"}, {"acc": 5}]}
+    assert h.hex_tool_arguments('{"n": 127, "s": "48\'sd512"}') == '{"n": 127, "s": "48\'sd512"}'   # short ones untouched

@@ -795,6 +795,59 @@ def _is_connection_error(e):
     return type(e).__name__ in ("APIConnectionError", "APITimeoutError", "ModelTimeoutError")
 
 
+_BARE_DEC = re.compile(r"(?<![\w'.])(-?)(\d{7,})(?![\w.])")
+_VERILOG_DEC = re.compile(r"'([sS]?)[dD]_?(\d[\d_]{6,})")
+
+
+def _hex_text(s):
+    """Numbers of 7+ decimal digits in a text, as hex: 32'sd2147483647 -> 32'sh7FFFFFFF, -2147483648 -> -0x80000000."""
+    s = _VERILOG_DEC.sub(lambda m: f"'{m[1]}h{int(m[2].replace('_', '')):X}", s)
+    return _BARE_DEC.sub(lambda m: f"{m[1]}0x{int(m[2]):X}", s)
+
+
+def _hex_value(v):
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, int):
+        return (f"-0x{-v:X}" if v < 0 else f"0x{v:X}") if abs(v) >= 1_000_000 else v
+    if isinstance(v, str):
+        return _hex_text(v)
+    if isinstance(v, dict):
+        return {k: _hex_value(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_hex_value(x) for x in v]
+    return v
+
+
+def hex_tool_arguments(arguments):
+    """A tool call's JSON arguments with every 7+-digit decimal number written in hex (still valid JSON)."""
+    try:
+        return json.dumps(_hex_value(json.loads(arguments)))
+    except (TypeError, ValueError):
+        return _hex_text(arguments or "")
+
+
+def scrub_history(items):
+    """The conversation as it goes back to the model, with long decimal numbers in the model's own earlier tool calls
+    rewritten in hex. Why: runs #36 and #37 showed OpenRouter's host blocks the NEXT request (403 "Content filter
+    redaction would produce invalid tool call arguments") whenever an earlier tool call in the history holds a number
+    like 2147483647 (it looks like a phone or card number); blanking it out would break that call's JSON, so the host
+    refuses the whole request. Same values, so the model loses nothing; our tools already rejected such calls."""
+    out = []
+    for it in items:
+        if isinstance(it, dict) and it.get("type") == "function_call" and isinstance(it.get("arguments"), str):
+            fixed = hex_tool_arguments(it["arguments"])
+            if fixed != it["arguments"]:
+                it = {**it, "arguments": fixed}
+        out.append(it)
+    return out
+
+
+def _scrub_filter(data):
+    md = data.model_data
+    return type(md)(input=scrub_history(list(md.input)), instructions=md.instructions)
+
+
 async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, end_check, state, max_model_calls,
                    max_continues, log, on_tool):
     client = AsyncOpenAI(base_url=spec.base_url or OPENROUTER_URL, api_key=os.environ.get("OPENROUTER_API_KEY") or "test",
@@ -830,7 +883,8 @@ async def _turns(sdk, agent, task, end_check, state, max_model_calls, max_contin
     items = task
     while True:
         try:
-            result = await sdk.Runner.run(agent, items, max_turns=max(1, max_model_calls - calls[0]), hooks=Meter())
+            result = await sdk.Runner.run(agent, items, max_turns=max(1, max_model_calls - calls[0]), hooks=Meter(),
+                                          run_config=sdk.RunConfig(call_model_input_filter=_scrub_filter))
         except sdk.MaxTurnsExceeded:
             return "", "step_limit_reached"
         except BudgetReached as e:
