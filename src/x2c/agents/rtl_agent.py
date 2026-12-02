@@ -169,10 +169,18 @@ class _Session:
         allowed = schema["input_schema"]["properties"]
         if set(args) - set(allowed):
             return {"error": f"unknown arguments {sorted(set(args) - set(allowed))}; allowed: {sorted(allowed)}"}
+        if name in ("test_verilog", "submit_verilog"):
+            long_dec = long_decimals(args)
+            if long_dec:
+                return {"status": "rejected", "error": (
+                    f"not run: write numbers with more than 6 digits in hexadecimal, not decimal ({', '.join(long_dec[:3])}). "
+                    "In Verilog: 32'sh7FFF_FFFF, -32'sh8000_0000; in test inputs: \"0x7FFFFFFF\", \"-0x80000000\". "
+                    "Long decimal digit runs get your reply blocked by the provider's content filter. "
+                    "This did not use a test or a submission.")}
         try:
-            return getattr(self, name)(**args)
+            return hexify(getattr(self, name)(**args))
         except (TypeError, ValueError, KeyError, AttributeError) as e:
-            return {"error": f"{type(e).__name__}: {e}"}
+            return {"error": hexify(f"{type(e).__name__}: {e}")}
 
 
 def end_check(session, tools_used):
@@ -182,19 +190,48 @@ def end_check(session, tools_used):
         return None
     if "submit_verilog" not in tools_used or session.last is None:
         return "You have not submitted any Verilog. Call submit_verilog with the complete module."
-    errors = "; ".join(str(e) for e in (session.last.get("errors") or [])[:2]) or "see the mismatches it returned"
-    hint = " ".join(session.last.get("hints") or [])
+    errors = hexify("; ".join(str(e) for e in (session.last.get("errors") or [])[:2])) or "see the mismatches it returned"
+    hint = hexify(" ".join(session.last.get("hints") or []))
     return (f"The checker rejected your last submission (stage '{session.last.get('stage')}': {errors[:300]}). "
             + (f"Hint: {hint[:400]} " if hint else "") +
             f"Fix the module and submit it again with submit_verilog ({MAX_SUBMISSIONS - session.attempts} submission(s) "
             "left). Only a checker 'pass' counts.")
 
 
+# 7+ decimal digits as a bare number or a Verilog decimal literal ('d / 'sd); hex (0x.., 'h..) never matches.
+_LONG_DECIMAL = re.compile(r"(?<![\w'])-?\d{7,}(?!\w)|'s?[dD]_?\d[\d_]{6,}")
+
+
+def long_decimals(args):
+    """The long decimal numbers in a tool call's arguments (the content-filter trigger seen in run #36)."""
+    return _LONG_DECIMAL.findall(json.dumps(args, default=str))
+
+
+def _hex(n):
+    return f"-0x{-n:X}" if n < 0 else f"0x{n:X}"
+
+
+def hexify(x):
+    """What A2's tools send back to the model, with every number of 7+ digits in hex (as the prompt asks the model to
+    write them): the checker's mismatches showed -2147483648 in decimal and the model copied it into its next call."""
+    if isinstance(x, bool):
+        return x
+    if isinstance(x, int):
+        return _hex(x) if abs(x) >= 1_000_000 else x
+    if isinstance(x, str):
+        return re.sub(r"(?<![\w'.])-?\d{7,}(?![\w.])", lambda m: _hex(int(m[0])), x)
+    if isinstance(x, dict):
+        return {k: hexify(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [hexify(v) for v in x]
+    return x
+
+
 def _number_style(args):
     """Evidence for the content-filter question: how the model wrote big numbers in this tool call (7+ decimal digits,
     which look like phone numbers to some filters, against hex), with the first few of each."""
     text = json.dumps(args, default=str)
-    dec = re.findall(r"(?<![\w'])-?\d{7,}(?!\w)", text)
+    dec = long_decimals(args)
     hexes = re.findall(r"0x[0-9A-Fa-f_]{6,}|'s?h[0-9A-Fa-f_]{6,}", text)
     return {"long_decimals": dec[:5], "n_long_decimals": len(dec), "n_long_hex": len(hexes)}
 

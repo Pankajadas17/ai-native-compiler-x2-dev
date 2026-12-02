@@ -2243,3 +2243,28 @@ def test_a2_logs_how_the_model_wrote_big_numbers():
     from x2c.agents.rtl_agent import _number_style
     s = _number_style({"inputs": [{"acc": 2147483647}, {"acc": "0x7FFFFFFF"}], "verilog": "x > 32'sh7FFF_FFFF"})
     assert s == {"long_decimals": ["2147483647"], "n_long_decimals": 1, "n_long_hex": 2}
+
+
+def test_a2_tools_reject_long_decimal_numbers_without_using_a_test_or_a_submission():
+    s = _Session__rtl_agent("requant_i32_i8")
+    v = "module requant_i32_i8(input signed [31:0] acc, output signed [7:0] y);\n  assign y = (acc > 32'sd2147483646) ? 8'sd1 : 8'sd0;\nendmodule\n"
+    r = s.call("submit_verilog", {"verilog": v})
+    assert r["status"] == "rejected" and "hexadecimal" in r["error"] and s.attempts == 0
+    r = s.call("test_verilog", {"verilog": "module m; endmodule", "inputs": [{"acc": 2147483647}, {"acc": -2147483648}]})
+    assert r["status"] == "rejected" and "2147483647" in r["error"] and s.tests == 0
+    # hex and short numbers pass through to the checker
+    from x2c.agents.rtl_agent import REFERENCE_VERILOG, long_decimals
+    assert long_decimals({"verilog": "32'sh7FFF_FFFF 'h1000000 0x80000000 48'sd512 127", "inputs": [{"acc": "0x7FFFFFFF"}]}) == []
+    r = s.call("submit_verilog", {"verilog": REFERENCE_VERILOG["requant_i32_i8"]})
+    assert r["status"] == "pass" and s.attempts == 1
+
+
+def test_a2_tool_results_show_big_numbers_in_hex():
+    from x2c.agents.rtl_agent import hexify, long_decimals
+    s = _Session__rtl_agent("requant_i32_i8")
+    bad = "module requant_i32_i8(input signed [31:0] acc, output signed [7:0] y);\n assign y = acc[7:0];\nendmodule\n"
+    r = s.call("test_verilog", {"verilog": bad})
+    assert r["status"] == "fail" and long_decimals(r) == []
+    assert {"acc": "-0x80000000"} in [m["inputs"] for m in r["mismatches"]]
+    assert hexify({"a": 2147483647, "b": -128, "c": True, "s": "got 1000000 at line 12"}) == \
+        {"a": "0x7FFFFFFF", "b": -128, "c": True, "s": "got 0xF4240 at line 12"}
