@@ -2333,6 +2333,16 @@ def test_eval_a3_with_the_stand_in_writes_the_answers_file(tmp_path, monkeypatch
     monkeypatch.chdir(tmp_path)
     (tmp_path / "reports").mkdir()
     monkeypatch.setattr(dbg, "REPORTS_DIR", (tmp_path / "reports").resolve())
-    ag.main_eval_a3(["--llm", "mock", "--unseen"])
+    ag.main_eval_a3(["--llm", "mock", "--unseen", "--holdout"])
     rows = json.loads((tmp_path / "reports" / "eval_a3_answers.json").read_text())
-    assert len(rows) == 9 and {"bug", "truth", "llm_cause", "explanation", "next_check", "system_cause"} <= set(rows[0])
+    # nothing the model can read names the injected bug: not the report file name, not its contents, not the task
+    labels = [r["bug"] for r in rows]
+    for i, r in enumerate(rows, 1):
+        assert r["case"] == f"eval_a3_case_{i:02d}"
+        rep = (tmp_path / "reports" / f"eval_a3_case_{i:02d}.json").read_text()
+        task = (tmp_path / "reports" / f"eval_a3_case_{i:02d}_log.jsonl").read_text().splitlines()[0]
+        for lab in labels:
+            for word in (lab, lab.replace("UNSEEN_", "").replace("HOLDOUT_", "")):
+                assert word not in rep and word not in task, (r["case"], word)
+    assert not list((tmp_path / "reports").glob("eval_sign_flip*"))
+    assert len(rows) == 12 and {"bug", "truth", "llm_cause", "explanation", "next_check", "system_cause"} <= set(rows[0])

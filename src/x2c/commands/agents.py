@@ -395,7 +395,9 @@ def main_eval_a3(argv=None):
     for i, (label, kind, fault, truth) in enumerate(bench, 1):
         t0 = time.time()
         print(f"[{i}/{len(bench)}] {label} ...", end=" ", flush=True)
-        path = f"reports/eval_{label}.json"
+        # neutral names: the agent's task message carries report_path, and a name like eval_sign_flip.json would
+        # tell the model the answer (run #40's reasons showed it read 'swap_first_two_columns' from the path)
+        path = f"reports/eval_a3_case_{i:02d}.json"
         if kind == "matmul":
             tools.set_x2_backend(fault); tools.run_suite(report_path=path)
         else:
@@ -405,7 +407,7 @@ def main_eval_a3(argv=None):
             llm_obj = make()
             if a.budget is not None and hasattr(llm_obj, "time_budget_s"):
                 llm_obj.time_budget_s = a.budget
-            out = run_debug_agent(llm_obj, path, log_path=f"reports/eval_{label}_log.jsonl")
+            out = run_debug_agent(llm_obj, path, log_path=f"reports/eval_a3_case_{i:02d}_log.jsonl")
         except Exception as e:  # noqa: BLE001 - one failing bug must not hide the others
             err = f"{type(e).__name__}: {str(e)[:120]}"
         finally:
@@ -415,7 +417,7 @@ def main_eval_a3(argv=None):
             print(f"ERROR after {time.time() - t0:.0f}s: {err}", flush=True); continue
         d = out["diagnosis"] or {}
         got = d.get("cause_id")
-        answers.append({"bug": label, "truth": truth, "llm_cause": got, "confidence": d.get("confidence"),
+        answers.append({"bug": label, "case": f"eval_a3_case_{i:02d}", "truth": truth, "llm_cause": got, "confidence": d.get("confidence"),
                         "explanation": d.get("explanation"), "proposed_fix": d.get("proposed_fix"),
                         "next_check": d.get("next_check"), "system_cause": out["final_cause"],
                         "system_source": out["final_cause_source"], "llm_error": out["llm_error"],
