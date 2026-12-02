@@ -194,7 +194,12 @@ def main_agent_a2(argv=None):
     print(f"{n}/{len(results)} {what} verified | LLM: {a.llm}" + (f" | total cost ${cost:.3f}" if cost else "")
           + f" | report: {report}")
     print(f"[{results[0]['evidence_level']}]" if results else "")
-    return 0 if n == len(results) else 1
+    refused = sum(1 for r in results if not r["verified"] and r.get("stopped") == "llm_unavailable"
+                  and "content filter" in str(r.get("llm_error") or ""))
+    if refused:
+        print(f"{refused} not attempted: the provider's content filter refused the model's reply (see LLM problem above); "
+              "not a wrong design, so not a failure of this command")
+    return 0 if n + refused == len(results) else 1
 
 
 # ====================================================================================================

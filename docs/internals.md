@@ -660,7 +660,12 @@ The agents run on OpenAI's [Agents SDK](https://github.com/openai/openai-agents-
   (`reasons`, `flagged_input`); both go to the agent's log. The request is retried once with that host skipped
   (`provider.ignore` in the request body, OpenRouter's provider routing), and the host stays skipped for the rest of the
   process. `BM_LLM_IGNORE_PROVIDERS` (comma-separated host names; on GitHub a repository variable) skips hosts from the
-  first request. Only if the retry is refused too does the next model, then the agent's code, take over. A refusal is
+  first request. When OpenRouter names no host, the model's hosts are read from OpenRouter (`GET
+  /models/{model}/endpoints`, free) and tried one at a time (`provider.only` with `allow_fallbacks: false`, at most
+  `BM_LLM_MAX_HOSTS`, default 4); the host that answers is printed. Only if every host refuses does the next model, then
+  the agent's code, take over. Every refusal prints OpenRouter's own message, host, reasons and flagged text, or that it
+  gave none. A2 writes numbers longer than 6 digits in hex (`32'sh7FFF_FFFF`, test input `"0x7FFFFFFF"`): long digit
+  runs look like phone or card numbers to some filters (a likely cause of the refusals on the 32-bit operators). A refusal is
   counted like an outage in `x2c eval agents`, never as a wrong answer. Seen in GitHub run #33 (A2 stopped; before G69).
 - **Cost:** each task has a spending cap, `BM_LLM_MAX_USD` (default 1.00 US dollar), checked after every model call.
   Each run prints its tokens and an estimated cost from the model's price in OpenRouter's price list (read once per

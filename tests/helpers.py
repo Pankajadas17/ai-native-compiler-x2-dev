@@ -62,9 +62,10 @@ def texts_so_far(messages):
 
 
 class FakeModel:
-    def __init__(self, script, prices=None):
-        """prices: {model: (in, out) US$ per 1M tokens} served on /models like OpenRouter's price list."""
-        self.script, self.requests, self.prices = script, [], prices or {}
+    def __init__(self, script, prices=None, hosts=None):
+        """prices: {model: (in, out) US$ per 1M tokens} served on /models like OpenRouter's price list.
+        hosts: {model: [host, ...]} served on /models/{model}/endpoints like OpenRouter's host list."""
+        self.script, self.requests, self.prices, self.hosts = script, [], prices or {}, hosts or {}
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -72,6 +73,11 @@ class FakeModel:
                 pass
 
             def do_GET(self):
+                if self.path.endswith("/endpoints"):
+                    model = self.path.split("/models/", 1)[1].rsplit("/endpoints", 1)[0]
+                    self._send(200, {"data": {"id": model, "endpoints": [{"provider_name": h.split("/")[0].title(), "tag": h}
+                                                                         for h in outer.hosts.get(model, [])]}})
+                    return
                 self._send(200, {"object": "list", "data": [{"id": "fake", "object": "model"}] + [
                     {"id": m, "object": "model", "pricing": {"prompt": str(p[0] / 1e6), "completion": str(p[1] / 1e6)}}
                     for m, p in outer.prices.items()]})

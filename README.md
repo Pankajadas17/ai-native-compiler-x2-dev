@@ -206,7 +206,7 @@ which may edit only the X2 path (`compiler/x2.py`, `verification/x2_checks.py`) 
 | Agent loop | OpenAI Agents SDK; models through OpenRouter (`qwen/qwen3-coder` by default). `src/x2c/agents/llm.py` is the only file that imports the SDK. |
 | Tools | each agent sees only its own tools (JSON schemas), e.g. A2's `test_verilog` to try a draft before submitting. |
 | End-of-turn check | an agent may stop only when code agrees (A3 read the evidence and chose from the menu; A2 passed the checker; A1's plan is legal). Otherwise it gets the reason and continues, with a few send-backs at most. |
-| Fallbacks | next OpenRouter model on 429/5xx (`BM_LLM_FALLBACKS`), then Groq (`GROQ_API_KEY`), then the agent's code alone. A request blocked by a host's content filter (403) is retried once without that host (OpenRouter `provider.ignore`); the host is skipped for the rest of the run, and `BM_LLM_IGNORE_PROVIDERS` skips hosts from the start. |
+| Fallbacks | next OpenRouter model on 429/5xx (`BM_LLM_FALLBACKS`), then Groq (`GROQ_API_KEY`), then the agent's code alone. A request blocked by a host's content filter (403) is retried once without that host (OpenRouter `provider.ignore`); the host is skipped for the rest of the run, and `BM_LLM_IGNORE_PROVIDERS` skips hosts from the start. When no host is named, the model's hosts are tried one at a time. |
 | Cost control | a spending cap per task (`BM_LLM_MAX_USD`, default US$1.00), checked after every call; tokens and cost printed per run. |
 | Free stand-ins | `--llm mock`: rule-based, no key, no network. Used by the pipeline and the tests; labelled as not a model. |
 

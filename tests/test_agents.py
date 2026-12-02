@@ -474,6 +474,7 @@ def test_a_content_filter_refusal_is_retried_once_then_the_next_model(xx__agent_
     with FakeModel(always) as fm:
         d = run_chain_debug_agent(h.OpenRouter(model="fake", fallbacks=("fake2",), base_url=fm.url, api_retries=0), "add8_sat", r, jd)
     assert d["stopped"] == "llm_unavailable" and "content filter" in d["llm_error"]
+    assert 'OpenRouter: "Request blocked by content filter: Content filter redaction' in d["llm_error"]   # its own words
     assert d["final_cause"] == "bitstream_not_loaded" and d["final_cause_source"] == "rules_fallback (llm unavailable)"
     assert [req["model"] for req in fm.requests].count("fake") == 2 and "fake2" in {req["model"] for req in fm.requests}
 
@@ -510,12 +511,45 @@ def test_the_host_that_refused_is_skipped_on_the_retry_and_after(xx__agent_harne
 
 
 @_mark_agent_harness_0
+def test_unnamed_refusals_rotate_through_the_models_hosts(xx__agent_harness, monkeypatch):
+    """GitHub, 2026-12-02: OpenRouter refused A2 twice and named no host. Now the model's hosts are read from OpenRouter
+    (/models/{model}/endpoints, free) and tried one at a time (provider.only + allow_fallbacks false)."""
+    monkeypatch.delenv("BM_LLM_IGNORE_PROVIDERS", raising=False)
+    r, jd = xx__agent_harness
+    good = chain([answer("bitstream_not_loaded")])
+
+    def only_host_c_answers(messages, request):        # like OpenRouter: hosts a and b filter, host c does not
+        if (request.get("provider") or {}).get("only") != ["c/fp8"]:
+            return ("http", 403, FILTERED)
+        return good(messages, request)
+    hosts = {"q/coder": ["a/fp8", "b/fp8", "c/fp8"]}
+    with FakeModel(only_host_c_answers, hosts=hosts) as fm:
+        d = run_chain_debug_agent(h.OpenRouter(model="q/coder", base_url=fm.url, api_retries=0), "add8_sat", r, jd)
+    assert d["final_cause_source"] == "llm_validated"
+    tried = [(req.get("provider") or {}).get("only") for req in fm.requests if req.get("messages")]
+    assert tried[0] is None and ["a/fp8"] in tried and ["b/fp8"] in tried and tried[-1] == ["c/fp8"]
+    assert all(req["provider"]["allow_fallbacks"] is False for req in fm.requests if (req.get("provider") or {}).get("only"))
+
+    with FakeModel(lambda m, req: ("http", 403, FILTERED), hosts=hosts) as fm:     # every host refuses
+        d = run_chain_debug_agent(h.OpenRouter(model="q/coder", base_url=fm.url, api_retries=0), "add8_sat", r, jd)
+    assert d["stopped"] == "llm_unavailable" and "every host tried refused" in d["llm_error"]
+    assert d["final_cause_source"] == "rules_fallback (llm unavailable)"
+    assert len([req for req in fm.requests if req.get("messages")]) == 4             # first try + 3 hosts, then stop
+
+
+@_mark_agent_harness_0
 def test_refusal_details_are_read_from_the_error_body():
     class E(Exception):
         body = {"error": {"code": 403, "message": "m", "metadata": {"provider_name": "HostA", "reasons": ["r"],
                                                                     "flagged_input": "x" * 300, "other": 1}}}
     assert h.filter_details(E()) == {"provider_name": "HostA", "reasons": ["r"], "flagged_input": "x" * 100}
     assert h.filter_details(Exception()) == {} and h.provider_routing() in ({}, {"provider": {"ignore": h.ignored_providers()}})
+    said = h.refusal_text(E())
+    assert said == 'OpenRouter: "m", host HostA, reasons r, flagged text "' + "x" * 100 + '"'
+    class Bare(Exception):
+        body = {"error": {"code": 403, "message": "Request blocked by content filter"}}
+    assert h.refusal_text(Bare()) == ('OpenRouter: "Request blocked by content filter", no host, reason or flagged text '
+                                      'was given')
 
 
 @_mark_agent_harness_0
@@ -2139,3 +2173,17 @@ def test_each_a2_operator_has_its_own_log(tmp_path, monkeypatch):
         r = run_rtl_agent(MockRTLLLM(op), op, out_dir=str(tmp_path / "out"))
         assert r["audit_log"] == f"reports/rtl_agent_logs/{op}.jsonl"
     assert sorted(p.name for p in (tmp_path / "reports/rtl_agent_logs").iterdir()) == ["mac8.jsonl", "relu8.jsonl"]
+
+
+def test_a2_test_inputs_accept_hex_strings():
+    """A2 may give big values as hex strings, so its tool calls hold no long digit runs a content filter could cut."""
+    import pytest
+    from x2c.verification.rtl import try_vectors
+    v = try_vectors("requant_i32_i8", [{"acc": "0x7FFFFFFF"}, {"acc": "-0x80000000"}, {"acc": 5}, {"acc": "-12"}])
+    assert list(v["acc"]) == [2**31 - 1, -2**31, 5, -12]
+    with pytest.raises(ValueError):
+        try_vectors("requant_i32_i8", [{"acc": True}])
+    with pytest.raises(ValueError):
+        try_vectors("requant_i32_i8", [{"acc": "0x100000000"}])
+    from x2c.agents.rtl_agent import RTL_PROMPT
+    assert "hexadecimal" in RTL_PROMPT and "0x7FFFFFFF" in RTL_PROMPT

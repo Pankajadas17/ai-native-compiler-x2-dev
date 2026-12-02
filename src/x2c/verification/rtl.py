@@ -183,6 +183,18 @@ def fix_hints(errors, verilog):
     return out
 
 
+def _int_value(x):
+    """An input value from the model: an integer, or a string in decimal or hex ("0x7FFFFFFF", "-0x80000000").
+    Hex strings let the model avoid long decimal digit runs, which some providers' content filters cut out."""
+    if isinstance(x, bool):
+        raise ValueError(f"not an integer: {x!r}")
+    if isinstance(x, int):
+        return x
+    if isinstance(x, str):
+        return int(x.replace("_", "").strip(), 0)
+    raise ValueError(f"not an integer: {x!r}")
+
+
 def try_vectors(op, inputs=None, n=16, seed=1):
     """Inputs for A2's test tool: the agent's own list of {port: value}, or a small default set: corner values plus
     random ones from a DIFFERENT seed than the final checker, so passing the test is not passing the grading set."""
@@ -198,7 +210,7 @@ def try_vectors(op, inputs=None, n=16, seed=1):
             for k in names:
                 w = s["inputs"][k]
                 lo, hi = (0, (1 << w) - 1) if k in s.get("unsigned", ()) else (-(1 << (w - 1)), (1 << (w - 1)) - 1)
-                v = int(row[k])
+                v = _int_value(row[k])
                 if not lo <= v <= hi:
                     raise ValueError(f"{k}={v} is outside {lo}..{hi}")
                 out[k].append(v)

@@ -28,6 +28,8 @@ Rules:
    more vectors against a golden model. If it fails, read the stage and errors, test the fix, and submit again
    (at most 4 submissions). Only a checker 'pass' counts.
 4. No clocks, registers, latches, memories, `include, or system tasks. Mind widths: sums and products need extra bits before saturating.
+   Write any number with more than 6 digits in hexadecimal: in Verilog as 32'sh7FFF_FFFF, in test inputs as a
+   string "0x7FFFFFFF" or "-0x80000000". Long decimal digit runs can be cut out by the provider's content filter.
 5. Never claim the design is verified, synthesized or tested on hardware; say only what the checker reported.
 6. Finish with one plain sentence on the outcome."""
 
@@ -72,7 +74,7 @@ RTL_TOOL_SCHEMAS = [
     {"name": "get_spec", "description": "Return the operator specification (module name, ports, behaviour).",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "test_verilog", "description": "Free draft test (not a submission, up to 10): compile the module and show "
-     "expected vs got on a few inputs. Optional `inputs`: your own list of {port: integer} (fabric operators only).",
+     "expected vs got on a few inputs. Optional `inputs`: your own list of {port: integer, or a hex string such as \"0x7FFFFFFF\"} (fabric operators only).",
      "input_schema": {"type": "object", "properties": {"verilog": {"type": "string"},
                                                        "inputs": {"type": "array", "items": {"type": "object"}}},
                       "required": ["verilog"]}},

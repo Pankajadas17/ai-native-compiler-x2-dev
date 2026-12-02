@@ -120,6 +120,25 @@ def filter_details(e):
     return out
 
 
+def refusal_text(e, details=None):
+    """Everything OpenRouter said about a refusal, in one line: its message, the host, the reasons and the flagged text
+    when it sent them, and says so plainly when it sent none of them (then nobody on our side can know more)."""
+    details = details if details is not None else filter_details(e)
+    body = getattr(e, "body", None)
+    err = body.get("error", body) if isinstance(body, dict) else None
+    msg = (err.get("message") if isinstance(err, dict) else None) or str(e)
+    parts = [f'OpenRouter: "{str(msg)[:200]}"']
+    if details.get("provider_name"):
+        parts.append(f"host {details['provider_name']}")
+    if details.get("reasons"):
+        parts.append("reasons " + "; ".join(map(str, details["reasons"]))[:200])
+    if details.get("flagged_input"):
+        parts.append(f'flagged text "{details["flagged_input"]}"')
+    if not details:
+        parts.append("no host, reason or flagged text was given")
+    return ", ".join(parts)
+
+
 def ignored_providers():
     """Hosts OpenRouter must not send our requests to: BM_LLM_IGNORE_PROVIDERS (comma separated provider names, e.g. a
     host whose content filter refused us before), plus the ones this process learned from a refusal."""
@@ -128,13 +147,44 @@ def ignored_providers():
 
 
 _LEARNED_IGNORE = set()
+_PINNED = {}                      # model -> the one host to try now (host rotation after an unnamed refusal)
+MAX_HOSTS_TRIED = int(os.environ.get("BM_LLM_MAX_HOSTS", "4"))
 
 
-def provider_routing():
-    """OpenRouter's provider-routing field for the request body ({} when nothing is skipped).
-    https://openrouter.ai/docs/guides/routing/provider-selection: provider.ignore = provider names to skip."""
+def provider_routing(model=None):
+    """OpenRouter's provider-routing field for the request body ({} when nothing is set).
+    https://openrouter.ai/docs/guides/routing/provider-selection: provider.ignore = hosts to skip; provider.only = the
+    hosts allowed; allow_fallbacks false = no other host. A pinned host is used during host rotation."""
     skip = ignored_providers()
+    pin = _PINNED.get(model)
+    if pin:
+        return {"provider": {"only": [pin], "allow_fallbacks": False, **({"ignore": skip} if skip else {})}}
     return {"provider": {"ignore": skip}} if skip else {}
+
+
+def model_hosts(model, base_url=None, fetch=None):
+    """The hosts OpenRouter can send this model to: GET /models/{author}/{slug}/endpoints (no model call, no cost).
+    Each host's routing slug: its tag (e.g. "deepinfra/fp8"), else its provider name. [] when the list cannot be read."""
+    if "/" not in (model or ""):
+        return []
+    url = f"{(base_url or OPENROUTER_URL).rstrip('/')}/models/{model}/endpoints"
+    try:
+        if fetch is None:
+            import urllib.request
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {os.environ.get('OPENROUTER_API_KEY', '')}"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        else:
+            data = fetch(url)
+        eps = ((data or {}).get("data") or {}).get("endpoints") or []
+        out = []
+        for e in eps:
+            slug = e.get("tag") or e.get("provider_name")
+            if slug and slug not in out:
+                out.append(slug)
+        return out
+    except Exception:  # noqa: BLE001  (rotation is a best effort; without the list the next model or the code answers)
+        return []
 
 
 def is_provider_error(e):
@@ -653,6 +703,8 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
     candidates = spec.models()
     queue = list(candidates)
     filtered_retry = set()
+    hosts_left = {}               # model -> hosts still to try after unnamed refusals
+    _PINNED.clear()
     while queue:
         model = queue.pop(0)
         if model in _SKIP:
@@ -675,7 +727,8 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
             details = filter_details(e) if why == "filtered" else {}
             log("model_unavailable", model=model, why=why, error=f"{type(e).__name__}: {str(e)[:300]}", **details)
             host = details.get("provider_name")
-            errors.append(f"{model}: {WHY[why]}" + (f" (host {host})" if host else ""))
+            reason = refusal_text(e, details) if why == "filtered" else ""
+            errors.append(f"{model}: {WHY[why]}" + (f" ({reason})" if reason else ""))
             if host:
                 _LEARNED_IGNORE.add(host)                         # this host refused: OpenRouter skips it from now on
                 print(f"(host {host} refused: skipping it for the rest of this run; to always skip it, set "
@@ -686,18 +739,45 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
                 break                                             # every model draws on the same credit
             if why == "missing":
                 _SKIP[model] = WHY[why]
-            if why == "filtered" and model not in filtered_retry:
+            if why == "filtered" and host and model not in filtered_retry:
                 filtered_retry.add(model)
-                queue.insert(0, model)                            # once more: another host (when named), a new answer
-                print(f"({model}: {WHY[why]}; retrying once" + (f" without host {host}" if host else "") + ")",
-                      end=" ", file=sys.stderr, flush=True)
+                queue.insert(0, model)                            # the named host is skipped from now on
+                print(f"({model}: {WHY[why]}: {reason}; retrying without host {host})", end=" ", file=sys.stderr, flush=True)
                 continue
+            if why == "filtered" and not host:
+                # OpenRouter did not say which host refused: try the model's hosts one at a time, each on its own
+                if model not in hosts_left:
+                    skip = set(ignored_providers())
+                    hosts_left[model] = [hh for hh in model_hosts(model, spec.base_url) if hh not in skip][:MAX_HOSTS_TRIED]
+                    log("host_rotation", model=model, hosts=hosts_left[model])
+                if _PINNED.get(model):
+                    log("host_refused", model=model, host=_PINNED[model])
+                if hosts_left[model]:
+                    _PINNED[model] = hosts_left[model].pop(0)
+                    queue.insert(0, model)
+                    print(f"({model}: {WHY[why]}: {reason}; trying host {_PINNED[model]} on its own)", end=" ",
+                          file=sys.stderr, flush=True)
+                    continue
+                tried = _PINNED.pop(model, None)
+                if not tried and model not in filtered_retry:      # no host list: one plain retry (a new answer)
+                    filtered_retry.add(model)
+                    queue.insert(0, model)
+                    print(f"({model}: {WHY[why]}: {reason}; no host list from OpenRouter, retrying once)", end=" ",
+                          file=sys.stderr, flush=True)
+                    continue
+                errors[-1] += ("; every host tried refused" if tried else
+                               "; OpenRouter's host list could not be read, so no other host was tried")
             rest = [m for m in queue if m not in _SKIP]
-            print(f"({model}: {WHY[why]}{'; trying ' + rest[0] if rest else '; no model left'})",
+            print(f"({model}: {WHY[why]}{': ' + reason if reason else ''}{'; trying ' + rest[0] if rest else '; no model left'})",
                   end=" ", file=sys.stderr, flush=True)
             continue
         _add(tokens, state["tokens"])
         cost += state["cost"]
+        if _PINNED.get(model):
+            log("host_answered", model=model, host=_PINNED[model])
+            print(f"(host {_PINNED[model]} answered; to use it first next time: BM_LLM_IGNORE_PROVIDERS for the others)",
+                  end=" ", file=sys.stderr, flush=True)
+        _PINNED.pop(model, None)
         return {"text": text, "stopped": stopped, "steps": len(state["tools_used"]), "tools_used": state["tools_used"],
                 "continues": state["continues"], "llm_error": None, "model": model, "tokens": tokens,
                 "cost_usd": round(cost, 6)}
@@ -722,7 +802,7 @@ async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, e
     agent = sdk.Agent(name="x2c", instructions=system, tools=[_sdk_tool(sdk, s, call, state, log, on_tool) for s in schemas],
                       model=sdk.OpenAIChatCompletionsModel(model, openai_client=client),      # OpenRouter: chat completions
                       model_settings=sdk.ModelSettings(max_tokens=spec.output_limit(),
-                                                       **({"extra_body": provider_routing()} if provider_routing() else {})),
+                                                       **({"extra_body": provider_routing(model)} if provider_routing(model) else {})),
                       **spec.extra)
     budget, calls = spec.budget(), [0]
 
@@ -738,6 +818,14 @@ async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, e
                 raise BudgetReached(f"estimated ${state['cost']:.3f} > cap ${budget:.2f} (BM_LLM_MAX_USD)")
 
     log("start", model=model, tools=[s["name"] for s in schemas], max_usd=budget)
+    try:
+        return await _turns(sdk, agent, task, end_check, state, max_model_calls, max_continues, calls, Meter, log,
+                            client, model)
+    finally:
+        await client.close()        # inside the loop: an unclosed client is closed after the loop ends, and fails noisily
+
+
+async def _turns(sdk, agent, task, end_check, state, max_model_calls, max_continues, calls, Meter, log, client, model):
     await _load_prices(client, model, log)
     items = task
     while True:
