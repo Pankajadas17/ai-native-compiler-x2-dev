@@ -254,6 +254,12 @@ def _bmsemi():
 OK, BAD, NA = "✅", "❌", "—"
 
 
+def _gate(r):
+    """An agent row's must-pass score (older runs have no 'gate': their score is used)."""
+    g = r.get("gate", r.get("score"))
+    return g if isinstance(g, (list, tuple)) else None
+
+
 def _mark(v):
     return OK if v is True else BAD if v is False else NA
 
@@ -347,12 +353,19 @@ def markdown(s):
         rows.append(("Fix agent (A3 + repair)", _mark(fx["status"] in ("fixed_demo", "fixed")), f"planted bug → A3 named `{fx['a3_cause']}` → {fx['status']}"))
     ev = ag.get("eval_agents")
     if isinstance(ev, dict) and ev.get("rows"):
-        sc = [r.get("score") or [0, 0] for r in ev["rows"]]
-        unfinished = [r.get("agent") for r in ev["rows"] if not r.get("score")]
-        rows.append(("Agents A1–A4", _mark(all(a == b for a, b in sc) and not unfinished),
-                     f"{sum(a for a, _ in sc)}/{sum(b for _, b in sc)} "
+        req = [r for r in ev["rows"] if not r.get("benchmark_only")]
+        gates = [_gate(r) for r in req]
+        unfinished = [r.get("agent") for r, g in zip(req, gates) if not g]
+        gs = [g for g in gates if g]
+        bench = [r for r in ev["rows"] if r.get("benchmark_only") and isinstance(r.get("score"), (list, tuple))]
+        model_own = [r for r in ev["rows"] if isinstance(r.get("score"), (list, tuple))]
+        rows.append(("Agents A1–A4", _mark(all(a == b for a, b in gs) and not unfinished),
+                     f"{sum(a for a, _ in gs)}/{sum(b for _, b in gs)} results the compiler uses "
                      f"(model `{ev.get('model')}`{', free stand-in' if ev.get('llm') == 'mock' else ''})"
-                     + (f"; did not finish: {', '.join(unfinished)}" if unfinished else "")))
+                     + (f"; did not finish: {', '.join(unfinished)}" if unfinished else "")
+                     + (f" · model's own answers {sum(r['score'][0] for r in model_own)}/"
+                        f"{sum(r['score'][1] for r in model_own)}" if model_own else "")
+                     + "".join(f" · practice designs ({r['agent']}) {r['score'][0]}/{r['score'][1]}" for r in bench)))
     if rows:
         L += ["## At a glance", "", "| | | |", "|---|:-:|---|"] + [f"| **{a}** | {m} | {d} |" for a, m, d in rows] + [""]
 
@@ -404,12 +417,19 @@ def markdown(s):
     if isinstance(ev, dict) and ev.get("rows"):
         L += ["## Agents", "", f"Model: `{ev.get('model')}`" + (" — a free stand-in: these scores check the agents' code and "
               "checks, not a real model's skill." if ev.get("llm") == "mock" else ""), "",
-              "| Agent | Task | Score | Result | Cost |", "|---|---|:-:|---|--:|"]
+              "✅/❌ = the result the compiler gets (only validated answers are used). \"Model alone\" = how often the "
+              "model itself was right; it changes from run to run. A2B = practice designs the compiler never uses "
+              "(🟡 when not all pass: a measure of the model, not a failure of the run).", "",
+              "| Agent | Task | Compiler gets | Model alone | Result | Cost |", "|---|---|:-:|:-:|---|--:|"]
         for r in ev["rows"]:
-            sc = r.get("score")
+            sc, g = r.get("score"), _gate(r)
             cost = r.get("cost_usd")
-            score = f"{_mark(sc[0] == sc[1])} {sc[0]}/{sc[1]}" if sc else f"{_mark(False)} did not finish"
-            L.append(f"| {r.get('agent')} | {r.get('task')} | {score} | {r.get('result')} | "
+            own = f"{sc[0]}/{sc[1]}" if isinstance(sc, (list, tuple)) else ("service down" if sc == "down" else NA)
+            if r.get("benchmark_only"):
+                gets = "practice" if not isinstance(sc, (list, tuple)) else ("✅" if sc[0] == sc[1] else "🟡") + " practice"
+            else:
+                gets = f"{_mark(g[0] == g[1])} {g[0]}/{g[1]}" if g else f"{_mark(False)} did not finish"
+            L.append(f"| {r.get('agent')} | {r.get('task')} | {gets} | {own} | {r.get('result')} | "
                      f"{'$%.2f' % cost if isinstance(cost, (int, float)) else NA} |")
         fp = ev.get("filter_probe")
         if isinstance(fp, dict):

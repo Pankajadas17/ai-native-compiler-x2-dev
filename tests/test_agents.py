@@ -2376,3 +2376,18 @@ def test_probe_says_it_could_not_test_when_every_request_errored():
         return 502, {"error": {"message": "Upstream error from DeepInfra: engine ended the stream without output"}}
     p = fp.run("m", base_url="http://x", key="k", post=down, hosts=["a/fp8"], say=lambda *_: None)
     assert p["trigger"].startswith("probe could not test") and "502" in p["trigger"] and p["refusing_hosts"] == []
+
+
+def test_the_run_fails_only_when_the_compiler_gets_a_wrong_result():
+    import x2c.commands.agents as ag
+    assert ag.row_passes({"agent": "A2B", "benchmark_only": True, "gate": None, "score": (2, 3)})
+    assert ag.row_passes({"agent": "A3", "gate": (12, 12), "score": (11, 12)})
+    assert not ag.row_passes({"agent": "A3", "gate": (11, 12), "score": (11, 12)})
+    assert not ag.row_passes({"agent": "A2", "gate": None, "score": None})            # the agent itself failed
+    assert ag.row_passes({"agent": "A2", "gate": ag.DOWN, "score": ag.DOWN})          # an outage is not a fail
+    assert ag.gate_of("A2B", (2, 3)) is None and ag.gate_of("A1", (1, 1)) == (1, 1)
+
+
+def test_fifo_spec_says_an_ignored_push_or_pop_changes_nothing():
+    from x2c.agents.rtl_agent import describe
+    assert "changes nothing: count goes up only for a push that happens" in describe("fifo4x8")["behaviour"]

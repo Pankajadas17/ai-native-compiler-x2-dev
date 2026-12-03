@@ -1200,3 +1200,31 @@ def test_pipeline_has_the_configured_fabric_stage():
     keys = [k for k, *_ in P.STAGES]
     assert keys.index("fabric") == keys.index("package") + 1
     assert not any("configured fabric (the chip's tile RTL" in n for n in P.NOT_PROVEN)
+
+
+def test_summary_separates_what_the_compiler_gets_from_the_models_own_score(tmp_path, monkeypatch):
+    """Run #44's rows: A3 model 11/12 but the system (checked) 12/12; the practice FIFO 2/3. The compiler got
+    everything right, so the agents pass; the model's own numbers are still shown."""
+    import json
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tools import collect_results as C
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    (tmp_path / "reports/agents").mkdir(parents=True)
+    rows = [{"agent": "A1", "task": "t1", "result": "ok", "score": [1, 1], "gate": [1, 1], "cost_usd": 0.01},
+            {"agent": "A2", "task": "t2", "result": "ok", "score": [4, 4], "gate": [4, 4], "cost_usd": 0.01},
+            {"agent": "A2B", "task": "bench", "result": "2/3", "score": [2, 3], "gate": None, "benchmark_only": True},
+            {"agent": "A3", "task": "t3", "result": "system 12/12", "score": [11, 12], "gate": [12, 12]},
+            {"agent": "A4", "task": "t4", "result": "13/13", "score": [13, 13], "gate": [13, 13]}]
+    (tmp_path / "reports/agents/summary.json").write_text(json.dumps({"model": "q", "llm": "openrouter", "rows": rows}))
+    assert C.main(["--run", "agents", "--out", "results"]) == 0
+    md = (tmp_path / "results/summary.md").read_text()
+    assert "| **Agents A1–A4** | ✅ | 30/30 results the compiler uses" in md
+    assert "model's own answers 31/33" in md and "practice designs (A2B) 2/3" in md
+    assert "| A3 | t3 | ✅ 12/12 | 11/12 |" in md and "| A2B | bench | 🟡 practice | 2/3 |" in md
+    rows[3]["gate"] = [11, 12]                      # the system itself wrong: still a failure
+    (tmp_path / "reports/agents/summary.json").write_text(json.dumps({"model": "q", "llm": "openrouter", "rows": rows}))
+    C.main(["--run", "agents", "--out", "results"])
+    assert "| **Agents A1–A4** | ❌ |" in (tmp_path / "results/summary.md").read_text()

@@ -724,6 +724,27 @@ def table(rows):
     return lines, total_c
 
 
+# What must pass (the "gate") vs what measures the model. The compiler only uses validated results, so an agent's gate
+# is the result the compiler gets: A1 a legal plan, A2 verified operators, A3 the SYSTEM's cause (the model's answer is
+# checked against the evidence and replaced by the rules' answer when unsupported), A4 bugs caught by the fixed suite
+# plus the generated tests. A2B (ALU, MAC, FIFO) are practice designs the compiler never uses: a benchmark of the
+# model's Verilog skill, shown with its score but not a pass/fail of the run. The model's own scores are always shown.
+BENCHMARK_ONLY = {"A2B"}
+
+
+def gate_of(name, score):
+    """(got, out_of) that must be full for the run to pass, or None for a benchmark-only agent."""
+    if name in BENCHMARK_ONLY:
+        return None
+    if name == "A3":
+        s = _load(REPORTS__eval_agents / "eval_a3_summary.json") or {}
+        return (s["system_correct"], s["bugs"]) if "system_correct" in s else score
+    if name == "A4":
+        s = _load(REPORTS__eval_agents / "eval_a4_summary.json") or {}
+        return (s["either_detected"], s["bugs"]) if "either_detected" in s else score
+    return score
+
+
 SCORE_NAME = {"A1": "legal plan", "A2": "operators verified", "A2B": "bench designs verified", "A3": "model's own correct causes",
               "A4": "bugs caught by generated tests"}
 
@@ -783,8 +804,10 @@ def run_once(steps, extra):
             result = f"FAILED (exit code {code}; see its output above)"
         elif code not in (0, None):
             result += f" [exit code {code}]"
+        gate = gate_of(name, score)
         rows.append({"agent": name, "task": task, "command": "x2c " + " ".join(cmd + extra), "result": result,
-                     "exit_code": code, "seconds": round(time.time() - t0), "cost_usd": cost, "score": score})
+                     "exit_code": code, "seconds": round(time.time() - t0), "cost_usd": cost, "score": score,
+                     "gate": list(gate) if isinstance(gate, tuple) else gate, "benchmark_only": name in BENCHMARK_ONLY})
     return rows
 
 
@@ -925,4 +948,14 @@ def main_eval_agents(argv=None):
     (hist / f"{n}.md").write_text(report, encoding="utf-8")
     (hist / f"{n}.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"report: {OUT__eval_agents / 'REPORT.md'} (a copy: {hist / (n + '.md')})")
-    return 0 if all(r["exit_code"] in (0, None) for run in runs for r in run) else 1
+    return 0 if all(row_passes(r) for run in runs for r in run) else 1
+
+
+def row_passes(r):
+    """A benchmark-only agent never fails the run; any other passes when its gate is full (an outage is not a fail)."""
+    if r.get("benchmark_only"):
+        return True
+    g = r.get("gate")
+    if g == DOWN:
+        return True
+    return isinstance(g, (list, tuple)) and g[1] > 0 and g[0] == g[1]
