@@ -712,15 +712,30 @@ def when_wrong(stim, want_out, got_out, care, outputs):
     if not firsts:
         return None
     vals, counts = np.unique(np.array(firsts), return_counts=True)
-    top, n_top, n_first = int(vals[np.argmax(counts)]), int(counts.max()), len(firsts)
-    if n_top * 2 < n_first:                                 # no single situation explains most of them
-        return None
+    n_first = len(firsts)
     names = [f"{k}={{}}" for k in bits_in] + [f"(before the edge) {n}={{}}" for n in bits_out]
-    bits = [(top >> (len(names) - 1 - i)) & 1 for i in range(len(names))]
-    situation = ", ".join(nm.format(b) for nm, b in zip(names, bits))
-    return (f"In {n_top} of the {n_first} test sequences, the FIRST wrong output (after reset) comes in this "
-            f"situation: {situation}. Later wrong values follow from the state already being wrong. "
-            "Check what your design does in exactly that case.")
+
+    def situation(code_):
+        return ", ".join(nm.format((code_ >> (len(names) - 1 - i)) & 1) for i, nm in enumerate(names))
+    order = np.argsort(-counts, kind="stable")
+    top, n_top = int(vals[order[0]]), int(counts[order[0]])
+    if n_top * 2 >= n_first:                                # one situation explains most of them
+        return (f"In {n_top} of the {n_first} test sequences, the FIRST wrong output (after reset) comes in this "
+                f"situation: {situation(top)}. Later wrong values follow from the state already being wrong. "
+                "Check what your design does in exactly that case.")
+    # else the few situations that together explain most of them (each at least 1 in 8), at most three
+    picked, covered = [], 0
+    for i in order[:3]:
+        if counts[i] * 8 < n_first or covered * 2 >= n_first:
+            break
+        picked.append(i)
+        covered += int(counts[i])
+    if covered * 2 < n_first:
+        return None
+    listed = "; ".join(f"{int(counts[i])} of {n_first}: {situation(int(vals[i]))}" for i in picked)
+    return (f"The FIRST wrong output (after reset) of each test sequence comes mostly in these situations: {listed}. "
+            "Later wrong values follow from the state already being wrong. "
+            "Check what your design does in exactly those cases.")
 
 
 # Reference solutions: used ONLY by the mock stand-in and by tests (never shown to a real model).

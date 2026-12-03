@@ -2357,3 +2357,22 @@ def test_the_checker_says_in_which_situation_a_clocked_design_is_wrong():
     assert r["status"] == "fail" and "push=1, pop=1" in when and "(before the edge) full=1" in when
     assert "(before the edge) empty=0" in when and when.startswith("In 97 of the 97 test sequences")
     assert "when_wrong" not in rtl_agent._Session("fifo4x8").call("submit_verilog", {"verilog": rtl_agent.reference("fifo4x8")})
+
+
+def test_the_checker_lists_the_top_situations_when_no_single_one_explains_most():
+    # run #44: the count also moved on a push when full and on a pop when empty: two situations, neither > half
+    from x2c.agents import rtl_agent
+    bad = (Path(__file__).parent / "data" / "fifo4x8_run44_failed.v").read_text()
+    when = rtl_agent._Session("fifo4x8").call("submit_verilog", {"verilog": bad})["when_wrong"]
+    assert "mostly in these situations" in when
+    assert "push=1, pop=0, (before the edge) empty=0, (before the edge) full=1" in when   # push while full
+    assert "push=0, pop=1, (before the edge) empty=1, (before the edge) full=0" in when   # pop while empty
+
+
+def test_probe_says_it_could_not_test_when_every_request_errored():
+    from x2c.agents import filter_probe as fp
+
+    def down(url, body, key, timeout=45):
+        return 502, {"error": {"message": "Upstream error from DeepInfra: engine ended the stream without output"}}
+    p = fp.run("m", base_url="http://x", key="k", post=down, hosts=["a/fp8"], say=lambda *_: None)
+    assert p["trigger"].startswith("probe could not test") and "502" in p["trigger"] and p["refusing_hosts"] == []

@@ -92,6 +92,12 @@ def run(model, base_url=None, key=None, post=None, hosts=None, say=print):
     by_case = {c: [r for r in rows if r["case"] == c] for c in CASES}
     refused = {c: sum(r["filtered"] for r in rs) for c, rs in by_case.items()}
     trigger = _trigger(refused)
+    errored = [r for r in rows if not r["ok"] and not r["filtered"]]
+    if errored and len(errored) == len(rows):
+        trigger = ("probe could not test: every request failed with an error, not a refusal (e.g. "
+                   f"{errored[0]['status']}: {str(errored[0]['error'])[:80]}); the hosts were down or busy at that moment")
+    elif errored:
+        trigger += f" ({len(errored)} of {len(rows)} requests failed with an error, not a refusal)"
     return {"model": model, "rows": rows, "refusing_hosts": refusing, "refused_per_case": refused, "trigger": trigger,
             "default_route_hosts": sorted({r["host"] for r in rows if r["route"] == "default" and r["host"]}),
             "cost_usd": round(sum(r.get("cost_usd") or 0 for r in rows), 6), "when": time.strftime("%Y-%m-%d %H:%M")}
