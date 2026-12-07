@@ -755,7 +755,11 @@ def diagnose(net, gold, t, rows, matmul, llm=None, path=None):
     from x2c.agents.debug import run_debug_agent
     from x2c.agents.llm import MockDebugLLM
     d = run_debug_agent(llm or MockDebugLLM(), str(path), log_path=str(path.parent / "deploy_debug_log.jsonl"))
-    return {"facts": rep["facts"], "final_cause": d["final_cause"], "final_cause_source": d["final_cause_source"],
+    from x2c.verification.casebook import capture          # G82: a real failure becomes a candidate benchmark case
+    said = d.get("diagnosis") or {}
+    case = capture(path, source=f"deploy {getattr(net, 'name', '?')}", rules_alone=(d["rule_based_baseline"] or ["unknown"])[0],
+                   a3_cause=said.get("cause_id"), a3_reason=said.get("explanation"))
+    return {"facts": rep["facts"], "casebook_id": case, "final_cause": d["final_cause"], "final_cause_source": d["final_cause_source"],
             "known_fix": d.get("known_fix_for_cause") or _fix(d["final_cause"]),
             "observed_failure_categories": d["observed_failure_categories"], "rule_based_baseline": d["rule_based_baseline"],
             "report": str(path), "model": d.get("model"), "cost_usd": d.get("cost_usd")}

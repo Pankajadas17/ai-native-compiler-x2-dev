@@ -146,7 +146,7 @@ A3 always shows its evidence. A cause it cannot back with a log line is not acce
 ### 7. Check the whole system
 
 ```console
-uv run x2c pipeline                                       # chip tools + FABulous: all 12 stages, about 25 minutes
+uv run x2c pipeline                                       # chip tools + FABulous: all 13 stages, about 25 minutes
 uv run x2c formal                                         # chip tools: proofs for all inputs, lint, engine check
 uv run --with pillow --with yowasp-yosys pytest -q        # the test suite, about 6 minutes
 uv run --with yowasp-yosys x2c eval mutation              # planted bugs vs the RTL checkers' tests
@@ -169,8 +169,34 @@ By default the agents run on free no-model stand-ins. With a real model (OpenRou
 they propose and code decides. These commands use your API key and cost money:
 
 ```console
-uv run x2c eval agents --llm openrouter                 # A1-A4 once: about US$0.05-0.06
+uv run x2c eval agents --llm openrouter                 # A1-A4 once: about US$0.10-0.15
+uv run x2c eval agents --llm openrouter --repeat 3      # 3 runs: each agent's rate and range, about US$0.30-0.45
 uv run x2c agent a2 --suite bench --llm openrouter      # A2 on an ALU, a MAC and a FIFO
+```
+
+What each agent is measured on (G82: every number says what the model adds, not only what the compiler gets):
+
+| agent | benchmark | the compiler gets | the model's own score |
+|---|---|---|---|
+| A1 | `x2c eval a1`: every team graph (MobileNetV2, DeepGate, MNIST, YOLO26n) | a legal plan for each | its X2 schedule vs code's best (beats / matches / slower / rejected) |
+| A2 | 5 fabric operators, incl. `max8` (the building block of max pooling) | Verilog equal to NumPy on every test vector | the same, plus a Yosys **proof** that its design equals the hand-written block for every input |
+| A3 | 12 injected bugs + the real failures confirmed in the casebook | the checked cause | its own answers, and what it adds **beyond the rules** (helped / hurt) |
+| A4 | 29 planted bugs (13 + 16 hardware-style ones); tests may now fill a whole 32-row X2 tile | bugs caught by fixed + generated tests | bugs only its generated tests catch |
+
+Real failures make A3's benchmark: every failing deploy check is saved to `reports/a3_inbox/` with what the rules said and
+what A3 suggested. Confirm the true cause once and it joins the benchmark (`tests/data/a3_cases/`, commit it):
+
+```console
+uv run x2c casebook                                              # the inbox and the confirmed cases
+uv run x2c casebook confirm <id> --cause output_sign_inverted    # or --cause unknown
+```
+
+Comparing models (each run is saved in `reports/agents/history/`; the comparison itself costs nothing):
+
+```console
+uv run x2c eval agents --llm openrouter --model qwen/qwen3-coder --repeat 3
+uv run x2c eval agents --llm openrouter --model <another model> --repeat 3
+uv run x2c eval compare                                          # one line per model -> reports/agents/compare.md
 ```
 
 The keys (`OPENROUTER_API_KEY`, `GROQ_API_KEY`) are environment variables: keep them in `~/.config/x2c/keys.env`
@@ -625,7 +651,7 @@ One workflow, `.github/workflows/team.yml`, run by hand: **Actions → team → 
 |---|---|
 | `full` (default) | **everything in one run**, in order, with the other fields as chosen: the pipeline, the demo steps, the `model` step (**model** / **model_file** / **input** / **calib**, as below), the agents (`x2c eval agents` with **llm**: `mock` free, `openrouter` paid; **llm_model**), then the whole test suite; **bmsemi** applies to all of it. Each part runs even if an earlier one failed; one summary and one `results-full-<n>` download cover it all (about 45–60 min with `model` = `all`) |
 | `tests` | the whole test suite |
-| `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18) and FABulous: the 12 stages with the real team models |
+| `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18) and FABulous: the 13 stages with the real team models |
 | `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`), TCAM on the two X2 blocks, a MobileNetV2 test model end to end and the fix agent's free demo; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
 | `agents` | `x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `llm_model` |
 | `model` | `x2c pipeline --model M` for the **model** chosen: `all` (yolo26n, mobilenetv2, deepgate, mnist, tcam), one of them, or `file` with **model_file** (a `.tflite`, `.onnx` or `.keras` path in the repository; ONNX/Keras are converted first); **input**: a picture or `.npy` (empty: the team's `bus.jpg` or sample digit, else random data); **calib**: for an `.onnx`/`.keras` file, calibration pictures (folder) or `.npy` for the INT8 conversion (empty: random values, a poor INT8 model) |
@@ -653,6 +679,38 @@ Set `BM_X2_REPO` to an X2 repository (or straight to its `.sv` file). `ChipRepo.
 then hands that file to every reader: simulations, chip profile, hardware config and the chain. Reports record which
 model was used. `x2c recheck` re-runs everything that depends on the X2 model, in order: profile, hardware config,
 golden vs model, packing, engine, deploys.
+
+### The team's software X2 (Neuromorphic_X1)
+
+Two different X2s matter, and x2c keeps them apart:
+
+| | where | what x2c does with it |
+|---|---|---|
+| hardware X2 | `sky130_bmlabs_reram` (chip repo submodule) | the chip program, the bitstream and every simulation target this X2; a newer model plugs in with `BM_X2_REPO` (above) |
+| software X2 | `BMsemi/Neuromorphic_X1`, `Benchmarking/PE/Crossbar_array.py` (still being improved by the team) | one of the "backends" that answer *what should the X2 give for this layer?* |
+
+`src/x2c/chip/backends.py` puts every software model behind one contract,
+`layer_sums(weights (K, C/groups, R, S) INT8, attrs, patches (positions, groups, taps) uint8) -> (positions, K) int64`:
+`reference` (NumPy), `x2c` (our model of the sky130 X2, 4-bit and 1-bit cells) and `team`. The team's model is
+**off** until `BM_X1_REPO` points at a Neuromorphic_X1 checkout (or `BM_X1_CROSSBAR` at a `Crossbar_array.py`). It is
+read-only, only its public API is used (`CrossbarArray()`, `input_size`, `output_size`, `program_weights`, `compute`),
+every hardware effect stays off, and its geometry is read from the class (64 x 32 signed in `Benchmarking/PE`, 32 x 16 in
+`Deep_gate`), so the layer is tiled to whatever size the team uses. Swapping the model never changes the compiler, the
+chip program or the bitstream: those always follow the sky130 chip.
+
+```bash
+x2c backend                                   # ours (4-bit, 1-bit) and, if set, the team's: each vs exact NumPy
+export BM_X1_REPO=~/nx1 && x2c backend --backend team
+```
+
+The report is `reports/x2_backends.json` (file, sha256 and commit of the team's model). The pipeline runs it as the
+stage `x2-backends`; without `BM_X1_REPO` the team's model is listed as "not available" and the stage still passes.
+Two styles of `CrossbarArray` exist and both plug in: **signed** (`program_weights` takes `(input_size, output_size // 2)`
+integers, differential columns, 4-bit banks: `Benchmarking/PE`, `Yolo26_INT8_mac`, `Deep_gate`) and the older
+**unsigned** one (`(input_size, output_size)` values >= 0: `Benchmarking/Neuromorphic_complier`), which x2c runs as a
+positive and a negative pass. The style is found by trying both. Checked on 2026-12-04 against every copy in branches
+`kanna` (8c3934f, newest, 2026-12-01), `sudhanshu` (e720239, 2026-06-25) and `jintao` (91c4e43, 2026-05-14): all exact.
+`tests/stubs/team_crossbar.py` and `team_crossbar_unsigned.py` stand in for them in the tests.
 
 ### Measured fabric costs
 

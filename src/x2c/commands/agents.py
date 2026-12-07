@@ -143,6 +143,86 @@ def main_agent_a1(argv=None):
 
 
 # ====================================================================================================
+# x2c eval a1 (G82): A1 on every team model, its schedule measured against code's own best and one-block-at-a-time
+# ====================================================================================================
+_DOC_eval_a1 = ("A1 on every team model: is its plan legal, and is its X2 schedule as fast as code's own best?\n\n"
+                "    x2c eval a1                     # no model (the stand-in): free\n"
+                "    x2c eval a1 --llm openrouter    # the real model, one task per model graph (each capped)\n\n"
+                "For each graph the model proposes a plan and a schedule; the validator decides legality and the calibrated\n"
+                "cost model the latency. Verdicts: beats code / matches code / slower (code's schedule is used) / rejected /\n"
+                "no schedule proposed. 'vs one block' = latency saved against using one X2 block at a time.\n"
+                "Report: reports/eval_a1_summary.json. Evidence: calibrated behavioral-model estimate, NOT silicon timing.")
+
+
+def a1_verdict(out):
+    """What A1's schedule was worth on one graph, decided from the validator's and the cost model's numbers."""
+    if not out.get("final_plan"):
+        return "no legal plan"
+    sch = out.get("schedule")
+    if not sch or not sch.get("metrics"):
+        return "no X2 schedule needed"
+    llm = sch.get("llm") or {}
+    if not llm.get("proposed"):
+        return "no schedule proposed"
+    if not llm.get("legal"):
+        return "schedule rejected"
+    mine, code = llm["metrics"]["latency_cycles"], sch["code_best"]["metrics"]["latency_cycles"]
+    return "beats code" if mine < code else "matches code" if mine == code else "slower than code"
+
+
+def main_eval_a1(argv=None):
+    ap = argparse.ArgumentParser(description=_DOC_eval_a1, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--llm", choices=["mock", "openrouter", "groq"], default="mock")
+    ap.add_argument("--model", default=None)
+    a = ap.parse_args(argv)
+    keys = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+    if a.llm in keys and not os.environ.get(keys[a.llm]):
+        from x2c.agents.llm import key_missing
+        sys.exit(key_missing(keys[a.llm]))
+    repo, hw = ReadOnlyRepo(), load_hardware()
+    wls = list(all_workloads(repo))
+    try:
+        wls += list(tflite_workloads(repo))
+    except Exception as e:  # noqa: BLE001 - YOLO26n needs the tflite package; the others still run
+        print(f"(YOLO26n left out: {type(e).__name__}: {str(e)[:90]})")
+    rows, t_all = [], time.time()
+    for wl in wls:
+        t0 = time.time()
+        llm = {"mock": MockMappingLLM, "openrouter": lambda: OpenRouter(model=a.model), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
+        try:
+            out = run_mapping_agent(llm, build_ir(repo, wl), hw, log_path=f"reports/eval_a1_logs/{wl.id}.jsonl")
+        except Exception as e:  # noqa: BLE001 - one graph failing must not hide the others
+            rows.append({"graph": wl.id, "verdict": f"error: {type(e).__name__}: {str(e)[:100]}", "legal": False})
+            print(f"{wl.id:34} error: {e}"); continue
+        sch = out.get("schedule") or {}
+        v = a1_verdict(out)
+        if out.get("llm_error") and v in ("no schedule proposed", "schedule rejected"):
+            v = "model not reachable"
+        row = {"graph": wl.id, "legal": out.get("final_plan") is not None, "verdict": v, "plan_source": out.get("final_source"),
+               "schedule_source": sch.get("source"), "vs_one_block_percent": sch.get("latency_reduction_vs_today_percent"),
+               "latency_cycles": (sch.get("metrics") or {}).get("latency_cycles"),
+               "code_best_cycles": ((sch.get("code_best") or {}).get("metrics") or {}).get("latency_cycles"),
+               "llm_cycles": (((sch.get("llm") or {}).get("metrics")) or {}).get("latency_cycles"),
+               "cost_usd": out.get("cost_usd"), "seconds": round(time.time() - t0)}
+        rows.append(row)
+        print(f"{wl.id:34} plan {'legal' if row['legal'] else 'NONE'} | model's schedule: {v}"
+              + (f" | {row['vs_one_block_percent']} % faster than one block at a time" if row["vs_one_block_percent"] is not None else "")
+              + (f" | ${row['cost_usd']:.3f}" if row["cost_usd"] else ""), flush=True)
+    scored = [r for r in rows if r["verdict"] in ("beats code", "matches code", "slower than code", "schedule rejected", "no schedule proposed")]
+    good = [r for r in scored if r["verdict"] in ("beats code", "matches code")]
+    summary = {"llm": a.llm, "model": a.model, "graphs": len(rows), "legal_plans": sum(r["legal"] for r in rows),
+               "scored": len(scored), "as_fast_as_code": len(good), "beats_code": sum(r["verdict"] == "beats code" for r in rows),
+               "down": sum(r["verdict"] == "model not reachable" for r in rows),
+               "cost_usd": round(sum(r.get("cost_usd") or 0 for r in rows), 6), "seconds": round(time.time() - t_all), "rows": rows,
+               "evidence_level": "calibrated behavioral-model estimate (NOT silicon timing)"}
+    os.makedirs("reports", exist_ok=True)
+    Path("reports/eval_a1_summary.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+    print(f"\nlegal plans {summary['legal_plans']}/{len(rows)} | model's schedule as fast as code's best on {len(good)}/{len(scored)}"
+          f" (beats it on {summary['beats_code']}) | report: reports/eval_a1_summary.json")
+    return 0 if summary["legal_plans"] == len(rows) else 1
+
+
+# ====================================================================================================
 # x2c agent_a2
 # ====================================================================================================
 _DOC_agent_a2 = "RTL agent (A2): an LLM writes Verilog for an eFPGA-side operator; Yosys + a NumPy golden model decide if it is right.\n\n    x2c agent a2                       # mock LLM, all ops\n    x2c agent a2 --llm openrouter --op relu8   # OpenRouter model on OpenAI's Agents SDK, with the end-of-turn check\n    x2c agent a2 --llm groq --op relu8     # a real LLM through the plain loop (GROQ_API_KEY must be set)\n    x2c agent a2 --list\n    x2c agent a2 --suite bench         # the benchmark designs (ALU, multiply-accumulate, FIFO), clocked ones included\n\nSuites: fabric (default) = the compiler's 4 eFPGA operators (verification/rtl.py); bench = bigger real-world\nstyle blocks, some clocked (verification/rtl.py, checked by simulating the Yosys gate netlist); all = both.\n\nVerilog is saved to hardware/rtl/<op>.v ONLY after the checker passes. Op conventions are ASSUMED (see verification/rtl.py).\nEvidence level: Yosys RTL evaluation vs NumPy golden (NOT nextpnr, NOT bitstream, NOT silicon)."
@@ -178,7 +258,9 @@ def main_agent_a2(argv=None):
         r = run_rtl_agent(llm, op, out_dir=a.out_dir)
         results.append(r)
         tag = "VERIFIED" if r["verified"] else "NOT VERIFIED"
+        same = (r.get("same_as_hand_written") or {}).get("result")
         print(f"{op:16} {tag:13} attempts={r['attempts']} draft_tests={r.get('draft_tests', 0)} vectors={r['vectors']} stopped={r['stopped']}"
+              + (f" | same as hand-written (all inputs): {same}" if same else "")
               + (f" | last: {r['last_stage']}: {r['last_errors'][0]}" if not r["verified"] and r["last_errors"] else "")
               + (f" | sent back {r['end_of_turn_sendbacks']}x" if r.get("end_of_turn_sendbacks") else "")
               + (f" | model: {r['model']}" if r.get("model") else "")
@@ -374,6 +456,7 @@ def main_eval_a3(argv=None):
     ap.add_argument("--blind", action="store_true", help="hide the rule engine's ranked answer from the agent")
     ap.add_argument("--holdout", action="store_true", help="add 3 fresh unseen bugs that were NEVER used to tune prompts/rules (truth = unknown)")
     ap.add_argument("--unseen", action="store_true", help="add bugs the knowledge base does not cover (truth = unknown)")
+    ap.add_argument("--cases", action="store_true", help="add the REAL failures confirmed in the casebook (x2c casebook)")
     a = ap.parse_args(argv)
     import os
     _KEYS = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
@@ -386,10 +469,13 @@ def main_eval_a3(argv=None):
     if a.blind:
         debug_tools.set_blind_mode(True)
     bench = BENCH + (UNSEEN if a.unseen else []) + (HOLDOUT if a.holdout else [])
+    if a.cases:                                     # G82: real failures, replayed from their saved report
+        from x2c.verification.casebook import confirmed
+        bench += [(f"REAL_{c['id']}", "saved", c["report"], c["truth"]) for c in confirmed()]
     probe = make()
     if hasattr(probe, "describe"):
         print("LLM config:", probe.describe(), flush=True)
-    rows, answers = [], []
+    rows, answers, rules_said = [], [], []        # rules_said: what the evidence rules ALONE answer (no model), per bug
     print(f"{len(bench)} bugs to diagnose with [{a.llm}]; progress is printed as each one finishes (Ctrl+C to stop)", flush=True)
     t_all, cost_all = time.time(), 0.0
     for i, (label, kind, fault, truth) in enumerate(bench, 1):
@@ -400,6 +486,9 @@ def main_eval_a3(argv=None):
         path = f"reports/eval_a3_case_{i:02d}.json"
         if kind == "matmul":
             tools.set_x2_backend(fault); tools.run_suite(report_path=path)
+        elif kind == "saved":                       # a real failure: its report as it was saved
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(json.dumps(fault, default=str), encoding="utf-8")
         else:
             workloads.set_mapping_transform(fault); tools.run_workloads(report_path=path)
         out, err = None, None
@@ -413,15 +502,17 @@ def main_eval_a3(argv=None):
         finally:
             tools.set_x2_backend(None); workloads.set_mapping_transform(None)
         if out is None:
+            rules_said.append(None)
             rows.append((label, truth, "ERROR", False, False, False, 0, False, err))
             print(f"ERROR after {time.time() - t0:.0f}s: {err}", flush=True); continue
         d = out["diagnosis"] or {}
         got = d.get("cause_id")
+        rules_said.append((out.get("rule_based_baseline") or ["unknown"])[0])
         answers.append({"bug": label, "case": f"eval_a3_case_{i:02d}", "truth": truth, "llm_cause": got, "confidence": d.get("confidence"),
                         "explanation": d.get("explanation"), "proposed_fix": d.get("proposed_fix"),
                         "next_check": d.get("next_check"), "system_cause": out["final_cause"],
                         "system_source": out["final_cause_source"], "llm_error": out["llm_error"],
-                        "raw_answer": out.get("raw_answer")})
+                        "raw_answer": out.get("raw_answer"), "rules_alone": rules_said[-1]})
         if out["llm_error"]:
             got = "LLM-DOWN"
         note = (f"recovered x{out['llm_recovered_answers']} " if out["llm_recovered_answers"] else "") + \
@@ -466,10 +557,38 @@ def main_eval_a3(argv=None):
     print(f"LLM gave no usable answer (step limit / not JSON): {len(no_answer)} {no_answer}")
     print(f"mode: blind={a.blind} unseen={a.unseen} holdout={a.holdout}")
     answered = n - len(down)
+    # G82: what does the model add beyond the rules? The rules alone answer their top candidate (or unknown); the system
+    # can only differ when the model picks another supported cause, or says unknown when the rules have nothing.
+    beyond = beyond_rules(rows, rules_said)
+    print(f"rules alone (no model) correct {beyond['rules_correct']}/{n} | the model added {len(beyond['helped'])} "
+          f"{beyond['helped']} and cost {len(beyond['hurt'])} {beyond['hurt']} | rules had no answer on "
+          f"{len(beyond['rules_unknown'])}, the model's own answer was right on {beyond['model_right_where_rules_unknown']} of them")
     write_summary(raw_correct=sum(r[3] for r in rows), answered=answered, validated=sum(r[4] for r in rows),
-                  system_correct=sum(r[7] for r in rows), wrong_specific=len(wrong_confident), llm_down=len(down))
+                  system_correct=sum(r[7] for r in rows), wrong_specific=len(wrong_confident), llm_down=len(down),
+                  rules_correct=beyond["rules_correct"], model_helped=beyond["helped"], model_hurt=beyond["hurt"],
+                  rules_unknown=beyond["rules_unknown"], model_right_where_rules_unknown=beyond["model_right_where_rules_unknown"])
     print(f"\nRAW LLM correct {sum(r[3] for r in rows)}/{answered} answered | answers validated {sum(r[4] for r in rows)}/{n} | SYSTEM (validated pipeline) correct {sum(r[7] for r in rows)}/{n}"
           f"   [LLM: {a.llm}; evidence level: Python behavioral simulation]")
+
+
+def beyond_rules(rows, rules_said):
+    """rows: (label, truth, llm_said, llm_ok, validated, agrees, steps, system_ok, note); rules_said: the rules' own answer
+    per row (None when the row errored). helped = the system right where the rules alone are wrong; hurt = the reverse;
+    rules_unknown = rows where the rules had no candidate, and how often the model's own answer was right there."""
+    helped, hurt, unknown, right = [], [], [], 0
+    for r, rule in zip(rows, rules_said):
+        if rule is None:
+            continue
+        rule_ok = rule == r[1]
+        if r[7] and not rule_ok:
+            helped.append(r[0])
+        if rule_ok and not r[7]:
+            hurt.append(r[0])
+        if rule == "unknown":
+            unknown.append(r[0])
+            right += bool(r[3])
+    return {"rules_correct": sum(1 for r, rule in zip(rows, rules_said) if rule is not None and rule == r[1]),
+            "helped": helped, "hurt": hurt, "rules_unknown": unknown, "model_right_where_rules_unknown": right}
 
 
 # ====================================================================================================
@@ -495,6 +614,7 @@ def main_eval_a4(argv=None):
         ("zero_last_row", faults.zero_last_row, "holdout"),
         ("LATENT_wrap16", faults.latent_wrap16, "latent"), ("LATENT_long_k", faults.latent_long_k, "latent"),
         ("LATENT_int8_min_clamp", faults.latent_int8_min_clamp, "latent")]
+    CATALOGUE += [(label, fn, "extended") for label, fn in faults.EXTENDED]      # G82: 13 -> 29 planted bugs
 
     llm = {"mock": lambda: MockPlannerLLM(), "openrouter": lambda: OpenRouter(model=a.model), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
     plan = plan_tests(llm)
@@ -634,7 +754,23 @@ def _load(path):
         return None
 
 
+_LAST_A1 = {}
+
+
 def read_a1():
+    """G82: x2c eval a1's summary (every team graph) when it is the newer of the two A1 reports, else x2c agent a1's."""
+    global _LAST_A1
+    _LAST_A1 = {}
+    f_eval, f_one = REPORTS__eval_agents / "eval_a1_summary.json", REPORTS__eval_agents / "mapping_plan.json"
+    newer = f_eval.is_file() and (not f_one.is_file() or f_eval.stat().st_mtime >= f_one.stat().st_mtime)
+    s = _load(f_eval) if newer else None
+    if s is not None:
+        _LAST_A1 = s
+        text = (f"legal plans {s['legal_plans']}/{s['graphs']}; schedule as fast as code's best on "
+                f"{s['as_fast_as_code']}/{s['scored']} (beats it on {s['beats_code']})"
+                + (f"; {s['down']} service down" if s.get("down") else ""))
+        n = s["scored"] - s.get("down", 0)
+        return text, s.get("cost_usd"), (s["as_fast_as_code"], n) if n > 0 else DOWN
     out = _load(REPORTS__eval_agents / "mapping_plan.json")
     if out is None:
         return None, None, None
@@ -657,7 +793,10 @@ def read_a2(rows=None):
     refused = sum(1 for r in cut_rows if "content filter" in str(r.get("llm_error") or ""))
     finished = len(rows) - cut
     what = "designs" if rows and rows[0].get("suite") == "bench" else "operators"
+    proved = [r for r in rows if (r.get("same_as_hand_written") or {}).get("result") == "proved"]
+    checked = any("same_as_hand_written" in r for r in rows)
     text = (f"{ok}/{len(rows)} {what} verified ({tries} submissions)"
+            + (f"; {len(proved)} proven = hand-written (all inputs)" if what == "operators" and checked else "")
             + (f"; {cut - refused} service down" if cut - refused else "")
             + (f"; {refused} refused by the provider's content filter (not counted)" if refused else ""))
     return text, sum(r.get("cost_usd") or 0 for r in rows), (ok, finished) if finished else DOWN
@@ -676,8 +815,10 @@ def read_a3():
         return None, None, None
     if s.get("setup_error"):
         return f"not run: {str(s['setup_error'])[:90]}", s.get("cost_usd"), None
-    text = (f"system {s['system_correct']}/{s['bugs']} correct; LLM {s['raw_correct']}/{s['answered']}, "
-            f"{s['wrong_specific']} wrong specific cause(s)")
+    text = (f"system {s['system_correct']}/{s['bugs']}; LLM {s['raw_correct']}/{s['answered']}, "
+            f"{s['wrong_specific']} wrong specific")
+    if "rules_correct" in s:
+        text += f"; rules alone {s['rules_correct']}, model +{len(s['model_helped'])}/-{len(s['model_hurt'])}"
     if s.get("llm_down"):
         text += f"; {s['llm_down']} service down"
     return text, s.get("cost_usd"), (s["raw_correct"], s["answered"]) if s["answered"] else DOWN
@@ -696,13 +837,13 @@ def read_a4():
 
 
 STEPS = [  # (name, task, x2c command, reader, report files it writes)
-    ("A1", "partition + X2 schedule", ["agent", "a1"], read_a1, ["mapping_plan.json"]),
+    ("A1", "plan + schedule, all team graphs", ["eval", "a1"], read_a1, ["eval_a1_summary.json", "mapping_plan.json"]),
     ("A2", "Verilog for the fabric operators", ["agent", "a2", "--out-dir", str(OUT__eval_agents / "operators")], read_a2,
      ["rtl_agent_report.json"]),
     ("A2B", "Verilog: ALU, MAC, FIFO (bench)",
      ["agent", "a2", "--suite", "bench", "--out-dir", str(OUT__eval_agents / "bench")], read_a2b, ["rtl_bench_report.json"]),
-    ("A3", "causes of 12 injected bugs", ["eval", "a3", "--unseen", "--holdout"], read_a3, ["eval_a3_summary.json", "eval_a3_answers.json"]),
-    ("A4", "generated tests vs 13 planted bugs", ["eval", "a4"], read_a4, ["eval_a4_summary.json"]),
+    ("A3", "causes of injected + real bugs", ["eval", "a3", "--unseen", "--holdout", "--cases"], read_a3, ["eval_a3_summary.json", "eval_a3_answers.json"]),
+    ("A4", "generated tests vs 29 planted bugs", ["eval", "a4"], read_a4, ["eval_a4_summary.json"]),
 ]
 
 
@@ -716,11 +857,11 @@ def money(v):
 
 
 def table(rows):
-    lines = [f"{'agent':5}  {'task':34}  {'result':72}  {'time':>6}  {'cost':>7}"]
+    lines = [f"{'agent':5}  {'task':34}  {'result':80}  {'time':>6}  {'cost':>7}"]
     for r in rows:
-        lines.append(f"{r['agent']:5}  {r['task']:34}  {r['result'][:72]:72}  {r['seconds']:>5}s  {money(r['cost_usd']):>7}")
+        lines.append(f"{r['agent']:5}  {r['task']:34}  {r['result'][:80]:80}  {r['seconds']:>5}s  {money(r['cost_usd']):>7}")
     total_s, total_c = sum(r["seconds"] for r in rows), sum(r["cost_usd"] or 0 for r in rows)
-    lines.append(f"{'TOTAL':5}  {'':34}  {'':72}  {total_s:>5}s  {money(total_c):>7}")
+    lines.append(f"{'TOTAL':5}  {'':34}  {'':80}  {total_s:>5}s  {money(total_c):>7}")
     return lines, total_c
 
 
@@ -736,6 +877,9 @@ def gate_of(name, score):
     """(got, out_of) that must be full for the run to pass, or None for a benchmark-only agent."""
     if name in BENCHMARK_ONLY:
         return None
+    if name == "A1":                                   # the compiler gets a legal plan for every graph (read_a1 just ran)
+        s = _LAST_A1
+        return (s["legal_plans"], s["graphs"]) if "legal_plans" in s else score
     if name == "A3":
         s = _load(REPORTS__eval_agents / "eval_a3_summary.json") or {}
         return (s["system_correct"], s["bugs"]) if "system_correct" in s else score
@@ -745,7 +889,7 @@ def gate_of(name, score):
     return score
 
 
-SCORE_NAME = {"A1": "legal plan", "A2": "operators verified", "A2B": "bench designs verified", "A3": "model's own correct causes",
+SCORE_NAME = {"A1": "schedule as fast as code's", "A2": "operators verified", "A2B": "bench designs verified", "A3": "model's own correct causes",
               "A4": "bugs caught by generated tests"}
 
 
@@ -949,6 +1093,61 @@ def main_eval_agents(argv=None):
     (hist / f"{n}.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"report: {OUT__eval_agents / 'REPORT.md'} (a copy: {hist / (n + '.md')})")
     return 0 if all(row_passes(r) for run in runs for r in run) else 1
+
+
+def compare_models(hist_dir=None):
+    """G82: one line per model from the saved agent runs (reports/agents/history/*.json, the latest file per model):
+    each agent's model-alone rate over that file's runs, and the cost per run. Returns (lines, rows)."""
+    hist = Path(hist_dir) if hist_dir else OUT__eval_agents / "history"
+    latest = {}
+    for p in sorted(hist.glob("*.json")) if hist.is_dir() else []:
+        s = _load(p)
+        if s and s.get("llm") != "mock" and s.get("runs"):
+            latest[s.get("model") or "?"] = (p.name, s)            # sorted by time stamp: the last one wins
+    agents = ["A1", "A2", "A2B", "A3", "A4"]
+    lines = [f"{'model':34}  {'runs':>4}  " + "  ".join(f"{a:>9}" for a in agents) + f"  {'cost/run':>9}  file"]
+    out = []
+    for model, (name, s) in sorted(latest.items()):
+        rates = {}
+        for a in agents:
+            got = tot = 0
+            for run in s["runs"]:
+                r = next((x for x in run if x.get("agent") == a), None)
+                sc = r and r.get("score")
+                if isinstance(sc, (list, tuple)) and len(sc) == 2 and sc[1]:
+                    got, tot = got + sc[0], tot + sc[1]
+            rates[a] = (got, tot)
+        cost = (s.get("total_cost_usd") or 0) / max(1, len(s["runs"]))
+        lines.append(f"{model[:34]:34}  {len(s['runs']):>4}  " + "  ".join(
+            f"{(f'{g}/{t}' if t else '-'):>9}" for g, t in (rates[a] for a in agents)) + f"  {money(cost):>9}  {name}")
+        out.append({"model": model, "runs": len(s["runs"]), "rates": {a: list(v) for a, v in rates.items()}, "cost_per_run": cost,
+                    "file": name})
+    return lines, out
+
+
+_DOC_eval_compare = ("Compare models on the same agent tasks, from the runs already saved (no new cost).\n\n"
+                     "    x2c eval agents --llm openrouter --model qwen/qwen3-coder --repeat 3\n"
+                     "    x2c eval agents --llm openrouter --model openai/gpt-5-mini --repeat 3\n"
+                     "    x2c eval compare                      # one line per model: each agent's model-alone score, cost per run\n\n"
+                     "Reads reports/agents/history/*.json (the latest file per model); writes reports/agents/compare.md.\n"
+                     "The scores are the model's OWN answers; the compiler's results are checked by code whatever the model.")
+
+
+def main_eval_compare(argv=None):
+    ap = argparse.ArgumentParser(description=_DOC_eval_compare, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--history", default=None, help="folder of saved runs (default reports/agents/history)")
+    a = ap.parse_args(argv)
+    lines, rows = compare_models(a.history)
+    if not rows:
+        print("no real-model runs saved yet: run x2c eval agents --llm openrouter --model <name> for each model first")
+        return 1
+    print("\n".join(lines))
+    OUT__eval_agents.mkdir(parents=True, exist_ok=True)
+    (OUT__eval_agents / "compare.md").write_text("# Models compared on the same agent tasks\n\nModel-alone scores, summed over "
+                                                 "each model's latest saved run(s).\n\n```text\n" + "\n".join(lines) + "\n```\n",
+                                                 encoding="utf-8")
+    print(f"written: {OUT__eval_agents / 'compare.md'}")
+    return 0
 
 
 def row_passes(r):

@@ -383,7 +383,7 @@ def run_chip_layers__chip_tools(positions=2, out=LAYERS_PY_REPORT):
 PATTERNS = ["random", "zeros", "ones", "identity_like", "sparse", "max_magnitude", "alternating_sign", "single_nonzero",
             "all_min"]
 ALLOWED_KEYS = {"name", "m", "k", "n", "a_pattern", "b_pattern", "lo", "hi", "seed"}
-MAX_DIM, MAX_SPECS = 12, 40
+MAX_DIM, MAX_SPECS = 32, 40          # 32: one full X2 tile (32 rows); was 12, so no test could fill a tile (G82)
 INT8_MIN, INT8_MAX = -128, 127
 
 SPEC_HELP = {"name": "short id: letters, digits, underscore (<= 40 chars)", "m": f"rows of A, 1..{MAX_DIM}",
@@ -391,7 +391,7 @@ SPEC_HELP = {"name": "short id: letters, digits, underscore (<= 40 chars)", "m":
              "a_pattern": PATTERNS, "b_pattern": PATTERNS, "lo": f"min value, >= {INT8_MIN}",
              "hi": f"max value, <= {INT8_MAX}", "seed": "integer"}
 
-SHAPE_CLASSES = ["single_row_A", "single_col_out", "square", "non_square", "long_k", "tall_m"]
+SHAPE_CLASSES = ["single_row_A", "single_col_out", "square", "non_square", "long_k", "full_tile_k", "tall_m"]
 VALUE_CLASSES = ["all_zero_operand", "all_ones_operand", "identity_like", "sparse_operand", "extreme_values",
                  "int8_min", "alternating_sign", "single_nonzero", "max_accumulator"]
 ALL_CLASSES = SHAPE_CLASSES + VALUE_CLASSES
@@ -459,6 +459,7 @@ def classify(A, B):
     if n == 1: c.add("single_col_out")
     c.add("square" if m == k == n else "non_square")
     if k > 8: c.add("long_k")
+    if k > 16: c.add("full_tile_k")          # more than half of the X2's 32 rows in use
     if m > 8: c.add("tall_m")
     for X in (A, B):
         nz = np__test_planner.count_nonzero(X)
@@ -505,6 +506,7 @@ def baseline_plan():
     if "single_row_A" in miss: add(tag="single_row", m=1, k=4, n=4, a_pattern="random", b_pattern="random")
     if "single_col_out" in miss: add(tag="single_col", m=4, k=4, n=1, a_pattern="random", b_pattern="random")
     if "long_k" in miss: add(tag="long_k", m=2, k=12, n=3, a_pattern="random", b_pattern="random")
+    if "full_tile_k" in miss: add(tag="full_tile_k", m=2, k=32, n=3, a_pattern="random", b_pattern="random")
     if "tall_m" in miss: add(tag="tall_m", m=10, k=3, n=3, a_pattern="random", b_pattern="random")
     if "all_ones_operand" in miss: add(tag="ones", m=3, k=3, n=3, a_pattern="ones", b_pattern="ones")
     if "identity_like" in miss: add(tag="identity", m=4, k=4, n=4, a_pattern="identity_like", b_pattern="random")

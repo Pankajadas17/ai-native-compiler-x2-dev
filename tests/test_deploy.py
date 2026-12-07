@@ -423,7 +423,7 @@ def test_pipeline_engine_is_the_1bit_design_and_run_compares_1bit_with_4bit():
 
 
 def test_stage_order_is_the_pipeline_order():
-    assert [k for k, *_ in P__pipeline.STAGES] == ["environment", "operators", "formal", "engine", "x2-model", "engine-sim",
+    assert [k for k, *_ in P__pipeline.STAGES] == ["environment", "operators", "formal", "engine", "x2-model", "x2-backends", "engine-sim",
                                           "deploy", "replay", "package", "fabric", "run", "status", "tests"]
 
 
@@ -440,21 +440,21 @@ def test_all_pass_gives_one_report(monkeypatch, tmp_path):
     _fake(monkeypatch, tmp_path, {})
     assert P__pipeline.main([]) == 0
     ev = json.loads((tmp_path / "report.json").read_text())
-    assert ev["verdict"] == "PASS" and ev["stages_passed"] == "12/12" and ev["not_proven"]
+    assert ev["verdict"] == "PASS" and ev["stages_passed"] == "13/13" and ev["not_proven"]
     md = (tmp_path / "REPORT.md").read_text()
-    assert md.startswith("# Pipeline report: PASS (12/12 stages)") and "What this does NOT prove" in md
+    assert md.startswith("# Pipeline report: PASS (13/13 stages)") and "What this does NOT prove" in md
     assert "## Tools used" in md
     rec = json.loads((tmp_path / "build.json").read_text())
     assert rec["schema"] == "x2c-build/1" and rec["verdict"] == "PASS" and rec["first_failing_stage"] is None
-    assert len(rec["stages"]) == 13 and {t["tool"] for t in rec["tools"]} >= {"yosys", "iverilog", "FABulous"}
+    assert len(rec["stages"]) == 14 and {t["tool"] for t in rec["tools"]} >= {"yosys", "iverilog", "FABulous"}
 
 
 def test_a_failing_stage_fails_the_pipeline_but_the_rest_still_runs(monkeypatch, tmp_path):
     _fake(monkeypatch, tmp_path, {"formal": False})
     assert P__pipeline.main([]) == 1
     ev = json.loads((tmp_path / "report.json").read_text())
-    assert ev["verdict"] == "FAIL" and ev["stages_passed"] == "11/12"
-    assert [s["status"] for s in ev["stages"]][:12] == ["ran"] * 12
+    assert ev["verdict"] == "FAIL" and ev["stages_passed"] == "12/13"
+    assert [s["status"] for s in ev["stages"]][:13] == ["ran"] * 13
     assert json.loads((tmp_path / "build.json").read_text())["first_failing_stage"] == "formal"
 
 

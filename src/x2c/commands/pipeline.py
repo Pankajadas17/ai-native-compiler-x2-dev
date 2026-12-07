@@ -177,6 +177,14 @@ def st_x2_model(ctx):
     return rc == 0, {"log_tail": tail}, tail[-1][:150] if tail else "no output"
 
 
+def st_x2_backends(ctx):
+    rc, sec = _run("x2-backends", [PY, "-m", "x2c", "backend"], ctx["log"])
+    rep = json.loads((ROOT / "reports" / "x2_backends.json").read_text(encoding="utf-8")) if rc in (0, 1) and \
+        (ROOT / "reports" / "x2_backends.json").is_file() else {"backends": []}
+    states = {b["backend"]: b["status"] for b in rep["backends"]}
+    return rc == 0, {"backends": states}, ", ".join(f"{k}: {v}" for k, v in states.items()) or _tail(ctx["log"])
+
+
 def st_engine_sim(ctx):
     rc, sec = _run("engine-sim", [PY, "-m", "x2c", "sim", "engine2", "--sim"], ctx["log"])
     from x2c.verification.agent_tools import chip_status__chip_tools as chip_status
@@ -452,6 +460,7 @@ STAGES = [
     ("formal", "Formal proofs and lint", "Yosys SAT, SymbiYosys, Verilator", st_formal),
     ("engine", "Deployment engine bitstream", "chip flow + V0 audit", st_engine),
     ("x2-model", "X2 golden vs the X2 developer's model", "Icarus", st_x2_model),
+    ("x2-backends", "X2 software models agree (ours; the team's with $BM_X1_REPO)", "x2c backend", st_x2_backends),
     ("engine-sim", "Two-block engine in simulation", "Icarus + A1 cost model", st_engine_sim),
     ("deploy", "Model deployment (3 models)", "A1 + compiler + X2 path + engine RTL", st_deploy),
     ("replay", "Bundles replayed from their files", "x2c replay", st_replay),
@@ -472,6 +481,7 @@ STAGE_FILES = {      # stage -> the files it saves its results in (globs, relati
     "engine": [f"chip_build/x2_engine2/{f}" for f in ("flow_report.json", "bitstream_audit.json", "x2_engine2.bit",
                                                           "design.pcf", "pnr.log")],
     "x2-model": ["chip_build/x2_check/report.json"],
+    "x2-backends": ["reports/x2_backends.json"],
     "engine-sim": ["chip_build/x2_engine2_sim/report.json", "chip_build/x2_engine2_sim/engine2_*_alternate.log"],
     "deploy": [f"deploy/{wl}/{f}" for wl in WORKLOADS for f in ("report.json", "plan.json", "host_program.json", "x2_program.npz",
                                                                "expected.npz")] + ["deploy/mobilenetv2/engine/x2_engine2.bit"],

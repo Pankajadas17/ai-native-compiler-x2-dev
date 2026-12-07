@@ -33,6 +33,10 @@ def golden_requant(acc):
     return np.clip((acc.astype(np.int64) * REQUANT_M + (1 << (REQUANT_S - 1))) >> REQUANT_S, -128, 127)
 
 
+def golden_max8(a, b):
+    return np.maximum(a.astype(np.int64), b.astype(np.int64))
+
+
 def golden_x2_acc_step(acc_in, count, shift, neg):
     """One X2 recombination step (compiler/x2.py recombine): acc +/- (count << shift), wrapping like 32-bit hardware."""
     v = count.astype(np.int64) << shift.astype(np.int64)
@@ -51,6 +55,10 @@ OPS = {
                        "text": f"y = clip((acc*{REQUANT_M} + {1 << (REQUANT_S - 1)}) >> {REQUANT_S}, -128, 127) for signed 32-bit acc; "
                                "arithmetic shift (round half up); the product needs more than 32 bits.",
                        "golden": lambda v: golden_requant(v["acc"])},
+    "max8": {"top": "max8", "inputs": {"a": 8, "b": 8}, "output": ("y", 8),
+             "text": "y = max(a, b) for signed 8-bit a, b: the building block of max pooling (a 2 x 2 max pool is a tree "
+                     "of three of these). Signed comparison: -1 is smaller than 0.",
+             "golden": lambda v: golden_max8(v["a"], v["b"])},
     "x2_acc_step": {"top": "x2_acc_step", "inputs": {"acc_in": 32, "count": 14, "shift": 4, "neg": 1}, "output": ("acc_out", 32),
                     "unsigned": ("count", "shift", "neg"),
                     "text": "acc_out = acc_in + (neg ? -(count << shift) : (count << shift)), wrapping at 32 bits; acc_in and "
@@ -76,6 +84,9 @@ def vectors_for(op, seed=0):
     names = list(s["inputs"])
     if op == "relu8":
         return {"x": np.arange(-128, 128, dtype=np.int64)}
+    if op == "max8":                    # 2^16 pairs: every input, exhaustive
+        a, b = np.meshgrid(np.arange(-128, 128, dtype=np.int64), np.arange(-128, 128, dtype=np.int64))
+        return {"a": a.ravel(), "b": b.ravel()}
     if op == "add8_sat":
         edge = np.array([-128, -127, -64, -1, 0, 1, 63, 64, 126, 127], dtype=np.int64)
         a, b = np.meshgrid(edge, edge)
@@ -902,6 +913,27 @@ def prove_spec(op, rtl_text, work, env):
     script = _miter([f"read_verilog {op}_spec.v"], [f"read_verilog {op}.v", "proc"], (f"{op}_spec", "gold"), (op, "gate"))
     rc, out, sec = _run__formal(["yosys", "-p", script], work, env)
     (work / "yosys.log").write_text(out, encoding="utf-8")
+    return {**parse_sat(out), "seconds": sec}
+
+
+def prove_same(op, candidate, reference, work=None):
+    """Formal equivalence: the candidate Verilog (A2's) gives the same output as the reference (the hand-written block)
+    for EVERY input (Yosys SAT over a miter), not only the test vectors. Returns {"result": proved | counterexample
+    (with the input values) | error, "seconds"}. Needs only Yosys (yowasp-yosys works)."""
+    import tempfile
+    top = OPS[op]["top"]
+    work = Path(work) if work else Path(tempfile.mkdtemp(prefix=f"prove_{op}_"))
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "reference.v").write_text(reference, encoding="utf-8")
+    (work / "candidate.v").write_text(candidate, encoding="utf-8")
+    script = _miter(["read_verilog reference.v"], ["read_verilog candidate.v", "proc"], (top, "gold"), (top, "gate"))
+    try:
+        rc, out, sec = _run__formal([_yosys(), "-p", script], work, None, timeout=600)
+    except RuntimeError as e:                         # no Yosys
+        return {"result": "error", "error": str(e), "seconds": 0}
+    (work / "yosys.log").write_text(out or "", encoding="utf-8")
+    if rc is None:
+        return {"result": "error", "error": "Yosys timed out", "seconds": sec}
     return {**parse_sat(out), "seconds": sec}
 
 

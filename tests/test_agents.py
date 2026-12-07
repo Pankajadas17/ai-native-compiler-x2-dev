@@ -748,7 +748,7 @@ def test_a_model_with_no_known_price_is_costed_high_so_the_cap_still_works(xx__a
 # test_eval_agents.py: x2c eval agents: runs A1-A4 one after another and collects one table. Here each agent command is replaced by a stand-in
 # ====================================================================================================
 REPORTS = {
-    "agent a1": ("mapping_plan.json", {"llm_plan_legal": True, "final_source": "llm_validated", "cost_usd": 0.004}),
+    "eval a1": ("eval_a1_summary.json", {"graphs": 4, "legal_plans": 4, "scored": 4, "as_fast_as_code": 3, "beats_code": 0, "down": 0, "cost_usd": 0.004}),
     "agent a2": ("rtl_agent_report.json", [{"verified": True, "attempts": 1, "cost_usd": 0.002},
                                            {"verified": True, "attempts": 2, "cost_usd": 0.003},
                                            {"verified": False, "attempts": 4, "cost_usd": 0.005}]),
@@ -786,13 +786,13 @@ def test_one_table_with_every_result_and_the_total(project, capsys, monkeypatch)
     code = ea.main_eval_agents(["--llm", "openrouter", "--model", "openai/gpt-5.6-terra"])
     out = capsys.readouterr().out
     assert code == 1                                                   # not every agent passed
-    assert [c[:2] for c in calls] == [["agent", "a1"], ["agent", "a2"], ["agent", "a2"], ["eval", "a3"], ["eval", "a4"]]
+    assert [c[:2] for c in calls] == [["eval", "a1"], ["agent", "a2"], ["agent", "a2"], ["eval", "a3"], ["eval", "a4"]]
     assert calls[1][2:4] == ["--out-dir", "reports/agents/operators"]           # the hardware folder is never changed
     assert calls[2][2:6] == ["--suite", "bench", "--out-dir", "reports/agents/bench"]
     assert all(c[-4:] == ["--llm", "openrouter", "--model", "openai/gpt-5.6-terra"] for c in calls)
     assert "USES YOUR API KEY" in out
     assert "legal plan" in out and "2/3 operators verified (7 submissions) [exit code 1]" in out
-    assert "system 12/12 correct; LLM 11/12" in out and "3/3 designs verified (3 submissions)" in out
+    assert "system 12/12; LLM 11/12" in out and "3/3 designs verified (3 submissions)" in out
     assert "A4" in out and "FAILED (exit code 1" in out                # the old summary was removed, never reused
     summary = json.loads((tmp / "reports" / "agents" / "summary.json").read_text())
     assert summary["total_cost_usd"] == pytest.approx(0.004 + 0.010 + 0.003 + 0.05)
@@ -802,7 +802,7 @@ def test_one_table_with_every_result_and_the_total(project, capsys, monkeypatch)
 def test_skip_and_no_model(project, capsys):
     tmp, calls = project
     assert ea.main_eval_agents(["--skip", "a2,a2b,a4"]) == 0
-    assert [c[:2] for c in calls] == [["agent", "a1"], ["eval", "a3"]] and all("mock" in c for c in calls)
+    assert [c[:2] for c in calls] == [["eval", "a1"], ["eval", "a3"]] and all("mock" in c for c in calls)
     assert "free" in capsys.readouterr().out
 
 
@@ -824,12 +824,12 @@ def test_repeat_gives_each_runs_score_the_mean_and_the_range(tmp_path, monkeypat
 
     def fake_step(args):
         name = " ".join(args[:2])
-        if name == "agent a1":
+        if name == "eval a1":
             run["n"] += 1
         i = run["n"] - 1
         (tmp_path / "reports").mkdir(exist_ok=True)
-        if name == "agent a1":
-            data = {"llm_plan_legal": True, "final_source": "llm_validated", "cost_usd": 0.01}
+        if name == "eval a1":
+            data = {"graphs": 4, "legal_plans": 4, "scored": 4, "as_fast_as_code": 4, "beats_code": 1, "down": 0, "cost_usd": 0.01}
         elif name == "agent a2":
             data = [{"verified": k < a2_verified[i], "attempts": 1, "cost_usd": 0.002} for k in range(4)]
         elif name == "eval a3":
@@ -840,7 +840,7 @@ def test_repeat_gives_each_runs_score_the_mean_and_the_range(tmp_path, monkeypat
         else:
             data = {"bugs": 13, "either_detected": 13, "generated_detected": [13, 12, 13][i], "only_generated": ["x"],
                     "specs": 8, "cost_usd": 0.003}
-        file = {"agent a1": "mapping_plan.json", "agent a2": "rtl_agent_report.json", "eval a3": "eval_a3_summary.json",
+        file = {"eval a1": "eval_a1_summary.json", "agent a2": "rtl_agent_report.json", "eval a3": "eval_a3_summary.json",
                 "eval a4": "eval_a4_summary.json"}[name]
         (tmp_path / "reports" / file).write_text(json.dumps(data))
         return 0
@@ -2391,3 +2391,119 @@ def test_the_run_fails_only_when_the_compiler_gets_a_wrong_result():
 def test_fifo_spec_says_an_ignored_push_or_pop_changes_nothing():
     from x2c.agents.rtl_agent import describe
     assert "changes nothing: count goes up only for a push that happens" in describe("fifo4x8")["behaviour"]
+
+
+# ================================================================================ G82: the agents made measurable
+import shutil as _shutil
+from x2c.verification import casebook as _cb
+from x2c.verification import x2_checks as _faults
+import x2c.verification.agent_tools as _tools
+
+_HAS_YOSYS = bool(_shutil.which("yowasp-yosys") or _shutil.which("yosys"))
+_HAS_BMSEMI = (Path(__file__).resolve().parents[1] / "BMsemi_Model").exists()
+
+
+def test_max8_is_checked_on_every_input_and_a_signedness_bug_is_caught():
+    ok = rtl_check.check_rtl("max8", REFERENCE_VERILOG["max8"])
+    assert ok["status"] == "pass" and ok["vectors"] == 65536                       # all 2^16 pairs
+    unsigned = REFERENCE_VERILOG["max8"].replace("signed [7:0] a", "[7:0] a").replace("signed [7:0] b", "[7:0] b")
+    assert rtl_check.check_rtl("max8", unsigned)["status"] == "fail"               # -1 > 0 when compared unsigned
+
+
+@pytest.mark.skipif(not _HAS_YOSYS, reason="needs Yosys")
+def test_a2s_design_is_proven_equal_to_the_hand_written_block_for_every_input():
+    for op in rtl_check.OPS:
+        assert rtl_check.prove_same(op, REFERENCE_VERILOG[op], REFERENCE_VERILOG[op])["result"] == "proved", op
+    off = REFERENCE_VERILOG["requant_i32_i8"].replace("48'sd512", "48'sd511")         # passes most vectors, not all inputs
+    r = rtl_check.prove_same("requant_i32_i8", off, REFERENCE_VERILOG["requant_i32_i8"])
+    assert r["result"] == "counterexample" and r["values"]["acc"] == 6656
+
+
+@pytest.mark.skipif(not _HAS_YOSYS, reason="needs Yosys")
+def test_a2_reports_the_equivalence_proof(tmp_path):
+    r = run_rtl_agent(MockRTLLLM("max8"), "max8", out_dir=str(tmp_path), log_path=str(tmp_path / "log.jsonl"))
+    assert r["verified"] and r["same_as_hand_written"]["result"] == "proved"
+    text, _, _ = ea.read_a2([r])
+    assert "1 proven = hand-written (all inputs)" in text
+
+
+def test_a4_has_29_planted_bugs_and_tests_can_fill_a_whole_x2_tile():
+    assert len(_faults.EXTENDED) == 16 and len({n for n, _ in _faults.EXTENDED}) == 16
+    assert _tools.MAX_DIM == 32 and "full_tile_k" in _tools.SHAPE_CLASSES
+    A, B = np.ones((2, 32)), np.ones((32, 3))
+    assert "full_tile_k" in _tools.classify(A, B) and "full_tile_k" not in _tools.classify(np.ones((2, 16)), np.ones((16, 3)))
+    assert any(s["k"] == 32 for s in _tools.baseline_plan())                         # the free planner covers it too
+
+
+def test_what_the_model_adds_beyond_the_rules_is_counted_both_ways():
+    rows = [("a", "c1", "c1", True, True, True, 1, True, ""),       # rules right, system right
+            ("b", "c2", "c2", True, True, False, 1, True, ""),      # rules said c9: the model picked the right candidate
+            ("c", "c3", "c4", False, True, False, 1, False, ""),    # rules right, the model's pick was used: it hurt
+            ("d", "unknown", "unknown", True, True, False, 1, True, ""),
+            ("e", "c5", "ERROR", False, False, False, 0, False, "")]
+    b = ea.beyond_rules(rows, ["c1", "c9", "c3", "unknown", None])
+    assert b["rules_correct"] == 3 and b["helped"] == ["b"] and b["hurt"] == ["c"]
+    assert b["rules_unknown"] == ["d"] and b["model_right_where_rules_unknown"] == 1
+
+
+def test_a_real_failure_goes_to_the_inbox_once_and_joins_the_benchmark_when_confirmed(tmp_path, monkeypatch):
+    monkeypatch.setattr(_cb, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(_cb, "CASES", tmp_path / "cases")
+    rep = tmp_path / "r.json"
+    rep.write_text(json.dumps({"total": 2, "passed": 1, "results": [{"test": "t", "passed": False}]}))
+    cid = _cb.capture(rep, "deploy demo", rules_alone="unknown", a3_cause="unknown", a3_reason="no rule fits")
+    assert cid and _cb.capture(rep, "deploy demo") == cid and len(_cb.inbox()) == 1       # the same failure twice is one case
+    assert _cb.confirmed() == []
+    with pytest.raises(ValueError):
+        _cb.confirm(cid, "not_a_cause")
+    _cb.confirm(cid, "output_sign_inverted")
+    assert _cb.inbox() == [] and [c["truth"] for c in _cb.confirmed()] == ["output_sign_inverted"]
+    assert _cb.capture(rep, "again") == cid and _cb.inbox() == []                          # already confirmed: not re-queued
+    assert _cb.capture(tmp_path / "missing.json", "x") is None                             # never raises
+
+
+@pytest.mark.skipif(not _HAS_BMSEMI, reason="needs the BMsemi_Model clone")
+def test_confirmed_real_cases_are_replayed_by_the_a3_benchmark(tmp_path, monkeypatch, capsys):
+    import x2c.verification.agent_tools as T
+    monkeypatch.setattr(_cb, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(_cb, "CASES", tmp_path / "cases")
+    T.set_x2_backend(_faults.sign_flip)
+    try:
+        T.run_suite(report_path="reports/_real_case_src.json")
+    finally:
+        T.set_x2_backend(None)
+    cid = _cb.capture("reports/_real_case_src.json", "deploy demo")
+    _cb.confirm(cid, "output_sign_inverted")
+    ea.main_eval_a3(["--cases"])
+    out = capsys.readouterr().out
+    s = json.loads(Path("reports/eval_a3_summary.json").read_text())
+    assert f"REAL_{cid}" in out and s["bugs"] == 8 and s["system_correct"] == 8
+
+
+def test_a1_verdict_compares_the_models_schedule_with_codes():
+    def out(proposed=True, legal=True, mine=100, code=100, plan=True, metrics=True):
+        return {"final_plan": {"assignments": {}} if plan else None,
+                "schedule": {"metrics": {"latency_cycles": min(mine, code)} if metrics else None,
+                             "llm": {"proposed": proposed, "legal": legal, "metrics": {"latency_cycles": mine}},
+                             "code_best": {"metrics": {"latency_cycles": code}}}}
+    assert ea.a1_verdict(out(mine=90)) == "beats code" and ea.a1_verdict(out()) == "matches code"
+    assert ea.a1_verdict(out(mine=120)) == "slower than code" and ea.a1_verdict(out(legal=False)) == "schedule rejected"
+    assert ea.a1_verdict(out(proposed=False)) == "no schedule proposed" and ea.a1_verdict(out(plan=False)) == "no legal plan"
+    assert ea.a1_verdict(out(metrics=False)) == "no X2 schedule needed"
+
+
+def test_models_are_compared_from_the_saved_runs(tmp_path):
+    def save(name, model, a3, cost):
+        run = [{"agent": "A1", "score": [3, 4]}, {"agent": "A2", "score": [5, 5]}, {"agent": "A3", "score": a3},
+               {"agent": "A4", "score": [29, 29]}]
+        (tmp_path / f"{name}.json").write_text(json.dumps({"llm": "openrouter", "model": model, "runs": [run, run],
+                                                           "total_cost_usd": cost}))
+    save("20261201-1", "qwen/qwen3-coder", [11, 12], 0.2)
+    save("20261202-1", "qwen/qwen3-coder", [12, 12], 0.2)             # the later run of a model wins
+    save("20261202-2", "openai/gpt-x", [10, 12], 0.5)
+    (tmp_path / "20261203-1.json").write_text(json.dumps({"llm": "mock", "model": "mock", "runs": [[]]}))  # never compared
+    lines, rows = ea.compare_models(tmp_path)
+    by = {r["model"]: r for r in rows}
+    assert set(by) == {"qwen/qwen3-coder", "openai/gpt-x"}
+    assert by["qwen/qwen3-coder"]["rates"]["A3"] == [24, 24] and by["openai/gpt-x"]["rates"]["A3"] == [20, 24]
+    assert by["openai/gpt-x"]["cost_per_run"] == pytest.approx(0.25) and "A2B" in lines[0]

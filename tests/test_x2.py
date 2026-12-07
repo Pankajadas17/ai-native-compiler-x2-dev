@@ -1448,3 +1448,46 @@ def test_programming_accuracy_counts_weak_levels():
     pa = programming_accuracy([a], 4)
     assert (pa["cells"], pa["cells_code14"], pa["cells_code15"], pa["weak_share_percent"]) == (4, 1, 2, 75.0)
     assert pa["warning"] and programming_accuracy([a], 1) is None
+
+
+# ---------------------------------------------------------------- X2 software models behind one contract (chip/backends.py)
+from x2c.chip import backends as XB
+
+TEAM_STUB = os.path.join(os.path.dirname(__file__), "stubs", "team_crossbar.py")
+
+
+@pytest.mark.parametrize("cell_bits", [1, 4])
+def test_our_x2_model_meets_the_backend_contract(cell_bits):
+    rows = XB.check(XB.X2c(cell_bits=cell_bits))
+    assert rows and all(r["exact"] for r in rows), rows
+
+
+def test_team_x2_plugs_in_with_its_own_geometry(monkeypatch):
+    monkeypatch.delenv("X2C_STUB_BUG", raising=False)
+    b = XB.Team(path=TEAM_STUB)
+    assert (b.rows, b.cols) == (16, 6)                     # read from the class, not assumed
+    assert all(r["exact"] for r in XB.check(b)), XB.check(b)
+
+
+def test_older_unsigned_team_crossbar_plugs_in_too():
+    b = XB.Team(path=os.path.join(os.path.dirname(__file__), "stubs", "team_crossbar_unsigned.py"))
+    assert (b.style, b.rows, b.cols) == ("unsigned", 8, 8)
+    assert all(r["exact"] for r in XB.check(b))
+
+
+def test_a_wrong_team_x2_is_caught(monkeypatch):
+    monkeypatch.setenv("X2C_STUB_BUG", "1")
+    rows = XB.check(XB.Team(path=TEAM_STUB))
+    assert not any(r["exact"] for r in rows)
+
+
+def test_team_x2_is_off_until_its_repo_is_set(monkeypatch, tmp_path):
+    monkeypatch.delenv(XB.X1_ENV_VAR, raising=False)
+    monkeypatch.delenv(XB.X1_FILE_ENV_VAR, raising=False)
+    monkeypatch.setattr(XB, "REPORT", tmp_path / "x2_backends.json")
+    with pytest.raises(XB.BackendUnavailable):
+        XB.Team()
+    assert XB.main_backend(["--backend", "team"]) == 1      # asked for by name: missing fails
+    monkeypatch.setenv(XB.X1_FILE_ENV_VAR, TEAM_STUB)
+    assert XB.main_backend(["--backend", "team"]) == 0
+    assert json.loads((tmp_path / "x2_backends.json").read_text())["backends"][0]["status"] == "exact"

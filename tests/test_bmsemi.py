@@ -1313,7 +1313,7 @@ def good(**kw):
 
 # ---------------- validation: a spec can never carry an answer key ----------------
 @pytest.mark.parametrize("bad", [
-    good(expected=[[1, 2], [3, 4]]), good(m=0), good(k=13), good(a_pattern="evil"), good(name="has space"),
+    good(expected=[[1, 2], [3, 4]]), good(m=0), good(k=33), good(a_pattern="evil"), good(name="has space"),
     good(name=""), good(lo=5, hi=1), good(hi=300), good(lo=-300), "not a dict", {"name": "x"}])
 def test_bad_specs_rejected(bad):
     spec, err = tp.validate_spec(bad)

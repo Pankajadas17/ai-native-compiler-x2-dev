@@ -226,7 +226,7 @@ def reference(op):
 def test_pins_and_operators():
     assert cc.chip_pins() == 36
     ok, no = cc.wrappable_ops()
-    assert ok == ["relu8", "add8_sat", "requant_i32_i8"]
+    assert ok == ["relu8", "add8_sat", "requant_i32_i8", "max8"] and cc.chip_layout("max8")["pins"] == 25
     assert "x2_engine" in no["x2_acc_step"] and "84" in no["x2_acc_step"]
     assert cc.chip_layout("relu8")["pins"] == 17 and cc.chip_layout("add8_sat")["pins"] == 25
     lay = cc.chip_layout("requant_i32_i8")

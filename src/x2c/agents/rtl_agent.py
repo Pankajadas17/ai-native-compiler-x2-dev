@@ -98,6 +98,10 @@ endmodule
   assign y = (q > 48'sd127) ? 8'sd127 : (q < -48'sd128) ? -8'sd128 : q[7:0];
 endmodule
 """,
+    "max8": """module max8(input signed [7:0] a, input signed [7:0] b, output signed [7:0] y);
+  assign y = (a > b) ? a : b;
+endmodule
+""",
     "x2_acc_step": """module x2_acc_step(input signed [31:0] acc_in, input [13:0] count, input [3:0] shift, input neg,
                    output signed [31:0] acc_out);
   wire [31:0] v = {18'd0, count} << shift;
@@ -253,11 +257,15 @@ def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, 
     text, stopped, steps, llm_error = run["text"], run["stopped"], run["steps"], run["llm_error"]
     extra = {"end_of_turn_sendbacks": run["continues"], "model": run["model"], "cost_usd": run.get("cost_usd")}
     ok = session.best_pass is not None
-    path = None
+    path, same = None, None
     if ok:
         Path(out_dir).mkdir(parents=True, exist_ok=True)
         path = str(Path(out_dir) / f"{op}.v")
         Path(path).write_text(session.best_pass["verilog"], encoding="utf-8")
+        if suite == "fabric":
+            # beyond the test vectors: is A2's design the same as the hand-written block for EVERY input? (Yosys SAT)
+            from x2c.verification.rtl import prove_same
+            same = prove_same(op, session.best_pass["verilog"], REFERENCE_VERILOG[op])
     last = session.last or {}
     failed_path = None
     if not ok and last.get("verilog"):
@@ -277,4 +285,4 @@ def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, 
             "last_hints": last.get("hints") or [],
             "vectors": (session.best_pass or {}).get("vectors"), "llm_summary_unverified": text[:600],
             "evidence_level": BENCH_EVIDENCE if suite == "bench" else EVIDENCE_LEVEL, "suite": suite,
-            "audit_log": log_path, **extra}
+            "same_as_hand_written": same, "audit_log": log_path, **extra}

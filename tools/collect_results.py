@@ -36,7 +36,8 @@ AREAS = {
                 "chip_build/fabric_sim/*/manifest.json"]),
     "agents": ("agents: A1-A4 runs, debugging, evaluations, the fix agent, mutation testing",
                ["reports/agents/**/*", "reports/*agent*", "reports/rtl_agent_logs/**/*", "reports/a2_failed/**/*", "reports/*chain_debug*", "reports/deploy_debug*", "reports/fix_report.json",
-                "reports/eval_a3_summary.json", "reports/eval_a3_answers.json", "reports/eval_a4_summary.json", "reports/mapping_plan.json", "reports/a4_mutation_report.*",
+                "reports/eval_a3_summary.json", "reports/eval_a3_answers.json", "reports/eval_a4_summary.json", "reports/mapping_plan.json",
+                "reports/eval_a1_summary.json", "reports/eval_a1_logs/*", "reports/a3_inbox/*", "reports/agents/compare.md", "reports/a4_mutation_report.*",
                 "reports/code_mutants/**/*"]),
     "logs": ("the workflow's own step logs", ["demo_logs/*"]),
 }

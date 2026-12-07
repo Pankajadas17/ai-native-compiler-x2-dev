@@ -159,6 +159,77 @@ def latent_int8_min_clamp(A, B):            # INT8 minimum -128 silently treated
     return x2_matmul_report(np__faults.maximum(np__faults.asarray(A, float), -127), np__faults.maximum(np__faults.asarray(B, float), -127))
 
 
+# ---- EXTENDED bugs (G82): hardware- and compiler-style mistakes, to grow A4's benchmark from 13 to 29 planted bugs ----
+_np = np__faults
+
+
+def _inputs(fn_a=None, fn_b=None):
+    def broken(A, B):
+        A, B = _np.asarray(A, float), _np.asarray(B, float)
+        return x2_matmul_report(fn_a(A) if fn_a else A, fn_b(B) if fn_b else B)
+    return broken
+
+
+def _shift_rows(o):                         # results arrive one row late (a pipeline register too many)
+    return _np.vstack([_np.zeros((1, o.shape[1])), o[:-1]]) if o.shape[0] > 1 else _np.zeros_like(o)
+
+def _shift_cols(o):                         # column address off by one
+    return _np.hstack([_np.zeros((o.shape[0], 1)), o[:, :-1]]) if o.shape[1] > 1 else _np.zeros_like(o)
+
+def _copy_first_col(o):                     # column 1 reads column 0's result
+    o = o.copy()
+    if o.shape[1] > 1:
+        o[:, 1] = o[:, 0]
+    return o
+
+def _double_second_half(o):                 # wrong shift for one bank of columns
+    o = o.copy(); o[:, o.shape[1] // 2:] *= 2
+    return o
+
+def _last_col_zero(o):
+    o = o.copy(); o[:, -1] = 0
+    return o
+
+def _even(v):                               # the lowest bit lost (one digit / slice not added back)
+    return _np.floor(v / 2) * 2
+
+def _drop_msb(v):                           # the 64s digit of a value is lost (only for |v| >= 64)
+    return _np.where(_np.abs(v) >= 64, v - _np.sign(v) * 64, v)
+
+def _rows_beyond_16(B):                     # rows past the 16th of the inner dimension never programmed
+    B = B.copy()
+    if B.shape[0] > 16:
+        B[16:] = 0
+    return B
+
+
+ext_row_shift = _mutate(_shift_rows)
+ext_column_shift = _mutate(_shift_cols)
+ext_first_column_copied = _mutate(_copy_first_col)
+ext_second_half_doubled = _mutate(_double_second_half)
+ext_last_column_zero = _mutate(_last_col_zero)
+ext_output_lsb_lost = _mutate(_even)
+ext_relu_applied = _mutate(lambda o: _np.maximum(o, 0))
+ext_abs_output = _mutate(lambda o: _np.abs(o))
+ext_negatives_off_by_one = _mutate(lambda o: _np.where(o < 0, o - 1, o))
+ext_cap_14bit = _mutate(lambda o: _np.clip(o, -8191, 8191))          # a 14-bit count cap leaking into the output
+ext_negative_bank_lost = _inputs(fn_b=lambda B: _np.maximum(B, 0))
+ext_positive_bank_lost = _inputs(fn_b=lambda B: _np.minimum(B, 0))
+ext_input_lsb_lost = _inputs(fn_a=_even)
+ext_weight_lsb_lost = _inputs(fn_b=_even)
+ext_input_msb_lost = _inputs(fn_a=_drop_msb)
+ext_rows_beyond_16_lost = _inputs(fn_b=_rows_beyond_16)
+
+EXTENDED = [("EXT_row_shift", ext_row_shift), ("EXT_column_shift", ext_column_shift),
+            ("EXT_first_column_copied", ext_first_column_copied), ("EXT_second_half_doubled", ext_second_half_doubled),
+            ("EXT_last_column_zero", ext_last_column_zero), ("EXT_output_lsb_lost", ext_output_lsb_lost),
+            ("EXT_relu_applied", ext_relu_applied), ("EXT_abs_output", ext_abs_output),
+            ("EXT_negatives_off_by_one", ext_negatives_off_by_one), ("EXT_cap_14bit", ext_cap_14bit),
+            ("EXT_negative_bank_lost", ext_negative_bank_lost), ("EXT_positive_bank_lost", ext_positive_bank_lost),
+            ("EXT_input_lsb_lost", ext_input_lsb_lost), ("EXT_weight_lsb_lost", ext_weight_lsb_lost),
+            ("EXT_input_msb_lost", ext_input_msb_lost), ("EXT_rows_beyond_16_lost", ext_rows_beyond_16_lost)]
+
+
 # ====================================================================================================
 # x2_adapter: Merged modules: x2_adapter, benchmark.
 # ====================================================================================================
