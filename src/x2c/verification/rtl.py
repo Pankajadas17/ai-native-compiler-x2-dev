@@ -910,7 +910,7 @@ def prove_spec(op, rtl_text, work, env):
     work.mkdir(parents=True, exist_ok=True)
     (work / f"{op}.v").write_text(rtl_text, encoding="utf-8")
     (work / f"{op}_spec.v").write_text(SPECS[op] + "\n", encoding="utf-8")
-    script = _miter([f"read_verilog {op}_spec.v"], [f"read_verilog {op}.v", "proc"], (f"{op}_spec", "gold"), (op, "gate"))
+    script = _miter([f"read_verilog -sv {op}_spec.v"], [f"read_verilog -sv {op}.v", "proc"], (f"{op}_spec", "gold"), (op, "gate"))
     rc, out, sec = _run__formal(["yosys", "-p", script], work, env)
     (work / "yosys.log").write_text(out, encoding="utf-8")
     return {**parse_sat(out), "seconds": sec}
@@ -926,7 +926,7 @@ def prove_same(op, candidate, reference, work=None):
     work.mkdir(parents=True, exist_ok=True)
     (work / "reference.v").write_text(reference, encoding="utf-8")
     (work / "candidate.v").write_text(candidate, encoding="utf-8")
-    script = _miter(["read_verilog reference.v"], ["read_verilog candidate.v", "proc"], (top, "gold"), (top, "gate"))
+    script = _miter(["read_verilog -sv reference.v"], ["read_verilog -sv candidate.v", "proc"], (top, "gold"), (top, "gate"))
     try:
         rc, out, sec = _run__formal([_yosys(), "-p", script], work, None, timeout=600)
     except RuntimeError as e:                         # no Yosys
@@ -988,7 +988,7 @@ def prove_netlist(op, rtl_file, netlist_json, work, env, repo):
     shutil.copyfile(rtl_file, work / f"{op}.v")
     prims = " ".join(str(repo.path(p)) for p in PRIM_MODELS)
     gate = ["read_json gate.json", f"read_verilog -sv {prims}", f"hierarchy -top {op}", "proc", "flatten"]
-    script = _miter([f"read_verilog {op}.v"], gate, (op, "gold"), (op, "gate"))
+    script = _miter([f"read_verilog -sv {op}.v"], gate, (op, "gold"), (op, "gate"))
     rc, out, sec = _run__formal(["yosys", "-p", script], work, env)
     (work / "yosys.log").write_text(out, encoding="utf-8")
     return {**parse_sat(out), "seconds": sec}

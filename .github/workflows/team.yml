@@ -1,20 +1,22 @@
 # The project's GitHub workflow. Actions tab -> team -> Run workflow, then choose what to run:
-#   full      EVERYTHING in one run, in order, using the other fields as chosen: the pipeline (12 stages), the demo
-#             steps, the model step (model / model_file / input / calib), the agents (llm / llm_model: mock is free,
-#             openrouter is paid), then the whole test suite; bmsemi applies to all of it. One summary, one download.
-#             The default.
+#   full      every NORMAL part in one run, in order, using the other fields as chosen: the pipeline (13 stages), the
+#             demo steps, the model step (model / model_file / input / calib), then the whole test suite; bmsemi applies
+#             to all of it. No planted bugs: A3 (and the repairs) run only when a stage really fails. The default.
 #   tests     the whole test suite
-#   pipeline  x2c pipeline --rebuild with the OSS CAD Suite and FABulous (the 12 stages, real team models)
+#   pipeline  x2c pipeline --rebuild with the OSS CAD Suite and FABulous (the 13 stages, real team models)
 #   demo      the pipeline, YOLO26n on the team's bus.jpg (result.png), MNIST on its sample digit (edge_map.png),
 #             TCAM search on the two X2 blocks (also on the Verilog X2), any INT8 model end to end (a MobileNetV2 test
-#             model), the fix agent's free demo
-# Every run: results on the run's summary page, and the download "results-<choice>-<number>": summary.md, summary.json
-# and the files by area (pipeline, tests, models, x2, efpga, formal, agents, logs), made by tools/collect_results.py.
-#   agents    x2c eval agents: llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money;
-#             repeat N runs them N times (each agent's rate and range), N times the cost
-#             (capped per model task by BM_LLM_MAX_USD, default $1); model: an OpenRouter name, empty = the default
+#             model)
 #   model     one model end to end (convert if needed, deploy, run): a team model, all of them, or a file of this repo;
 #             calib = calibration pictures/.npy for an .onnx/.keras file (empty: random values, a poor INT8 model)
+#   proof     the SEPARATE proof that the agents work, on PLANTED bugs (never part of the other choices): the fix agent
+#             on a planted sign bug, then x2c eval agents (A1 plans, A2 Verilog, A3 on 12 planted bugs, A4 on 29).
+#             llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money; repeat N runs
+#             the agents N times (each agent's rate and range), N times the cost (capped per model task by
+#             BM_LLM_MAX_USD, default $1); llm_model: an OpenRouter name, empty = the default
+# Every run: results on the run's summary page, and the download "results-<choice>-<number>": summary.md, summary.json
+# and the files by area (pipeline, tests, models, x2, efpga, formal, agents, logs), made by tools/collect_results.py.
+# summary.md starts with "Real failures": every place a real stage failed and what A3 said (empty when all passed).
 # BMsemi_Model (the team's public repository) is fetched read-only at the commit pinned in config/external_repos.json,
 # or at the team's newest commit with bmsemi = latest (to pin that one: x2c bmsemi pin latest, then commit and push).
 # Secrets (Settings -> Secrets and variables -> Actions): OPENROUTER_API_KEY, only for llm = openrouter.
@@ -28,7 +30,7 @@ on:
       run:
         description: "what to run"
         type: choice
-        options: [full, tests, pipeline, demo, agents, model]
+        options: [full, tests, pipeline, demo, model, proof]
         default: full
       model:
         description: "model and full: which model (file = the path in model_file)"
@@ -53,16 +55,16 @@ on:
         options: [pinned, latest]
         default: pinned
       llm:
-        description: "agents and full: mock (free) or openrouter (paid, uses the OPENROUTER_API_KEY secret)"
+        description: "proof: mock (free) or openrouter (paid, uses the OPENROUTER_API_KEY secret)"
         type: choice
         options: [mock, openrouter]
         default: mock
       llm_model:
-        description: "agents and full: OpenRouter model name (empty = qwen/qwen3-coder)"
+        description: "proof: OpenRouter model name (empty = qwen/qwen3-coder)"
         type: string
         default: ""
       repeat:
-        description: "agents and full: run the agents N times (1-10) for each agent's rate and range; costs N times one run"
+        description: "proof: run the agents N times for each agent's rate and range; costs N times one run"
         type: choice
         options: ["1", "2", "3", "5"]
         default: "1"
@@ -153,12 +155,6 @@ jobs:
           set -o pipefail
           F=$(uv run python -c "from tests.helpers import FIXTURES; print(FIXTURES)")
           uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model "$F/tflite/keras_mobilenet_v2.tflite" --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/06_any_model.txt
-      - name: "Demo: fix agent on a planted bug (free)"
-        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
-        run: |
-          set -o pipefail
-          uv run --with pillow x2c fix --workload deepgate --demo-bug sign 2>&1 | tee demo_logs/07_fix.txt
-          grep -q "RESULT: fixed_demo" demo_logs/07_fix.txt
       - name: Model (one model, or all of them)
         if: env.RUN == 'model' || (env.RUN == 'full' && (success() || failure()))
         run: |
@@ -189,8 +185,15 @@ jobs:
           done
           echo "EXPECT=${EXPECT#,}" >> "$GITHUB_ENV"
           exit $fail
-      - name: Agents
-        if: env.RUN == 'agents' || (env.RUN == 'full' && (success() || failure()))
+      - name: "Proof: fix agent on a planted bug (free)"
+        if: env.RUN == 'proof'
+        run: |
+          mkdir -p demo_logs
+          set -o pipefail
+          uv run --with pillow x2c fix --workload deepgate --demo-bug sign 2>&1 | tee demo_logs/07_fix.txt
+          grep -q "RESULT: fixed_demo" demo_logs/07_fix.txt
+      - name: "Proof: agents on planted bugs"
+        if: env.RUN == 'proof' && (success() || failure())
         env:
           OPENROUTER_API_KEY: ${{ inputs.llm == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
           BM_LLM_IGNORE_PROVIDERS: ${{ vars.BM_LLM_IGNORE_PROVIDERS }}

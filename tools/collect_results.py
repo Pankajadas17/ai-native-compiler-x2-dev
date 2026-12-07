@@ -49,13 +49,13 @@ MANDATORY = {
     "pipeline": ["reports/pipeline/report.json", "reports/pipeline/REPORT.md", "reports/formal/report.json",
                  "reports/chip_chain_report.json", "deploy/mobilenetv2/report.json", "deploy/mnist/report.json",
                  "deploy/deepgate/report.json", "reports/fabric_sim.json", "reports/pipeline/build.json"],
-    "agents": ["reports/agents/summary.json"],
+    "proof": ["reports/agents/summary.json", "reports/fix_report.json"],     # planted bugs: only in this run (G84)
 }
 MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo26n/report.json", "deploy/yolo26n/run/result.png",
-                                             "deploy/mnist/run/edge_map.png", "reports/fix_report.json",
+                                             "deploy/mnist/run/edge_map.png",
                                              "deploy/tcam/report.json", "deploy/tcam/results.json",
                                              "deploy/keras_mobilenet_v2/report.json", "deploy/keras_mobilenet_v2/run/top5.json"]
-MANDATORY["full"] = MANDATORY["demo"] + MANDATORY["agents"] + MANDATORY["tests"]     # everything in one run
+MANDATORY["full"] = MANDATORY["demo"] + MANDATORY["tests"]     # every normal part; the planted-bug proof is its own run
 NOT_IN_PROJECT = {"fp4llm": "FP4LLM (Qwen), the team's language-model research track"}
 
 
@@ -309,6 +309,19 @@ def markdown(s):
          "configured fabric RTL when the pipeline ran) and the real FABulous chip flow. Not timing-annotated, not silicon.", ""]
     if bad:
         L += ["## " + BAD + " What failed", ""] + [f"- {x}" for x in bad] + [""]
+    if s["run"] != "proof":                               # G84: real failures only; planted bugs live in the proof run
+        rf = s.get("real_failures") or []
+        L += ["## Real failures", ""]
+        if isinstance(rf, dict):
+            L += [f"Could not read: {rf.get('error')}", ""]
+        elif not rf:
+            L += ["None: no stage failed, so no debugging was triggered (A3 runs only on a real failure).", ""]
+        else:
+            L += ["| Where | What | A3's cause | Repair |", "|---|---|---|---|"]
+            L += [f"| {x['where']} | {x['what']} | {x.get('a3') or '-'} | {x.get('repair') or '-'} |" for x in rf]
+            L += [""] + [f"- {x['case']}" for x in rf if x.get("case")] + [""]
+    else:
+        L += ["> Proof run: every bug below was planted on purpose to measure the agents; none is a real failure.", ""]
 
     # ---- at a glance
     rows = []
@@ -468,9 +481,35 @@ def markdown(s):
     return "\n".join(L) + "\n"
 
 
+
+def real_failures():
+    """G84: every place a REAL stage failed in this run and what A3 said (no planted bugs here: those are the proof run).
+    Sources: the pipeline's first failing stage, chip-chain operators that did not pass (A3's rule candidates, repairs),
+    and deploy mismatches A3 diagnosed (reports/a3_inbox, the casebook's unconfirmed cases)."""
+    out = []
+    b = _json("reports/pipeline/build.json") or {}
+    if b.get("first_failing_stage"):
+        st = next((x for x in b.get("stages", []) if x.get("key") == b["first_failing_stage"]), {})
+        out.append({"where": f"pipeline stage `{b['first_failing_stage']}`", "what": str(st.get("first_error") or "")[:200],
+                    "a3": None, "repair": None})
+    for r in (_json("reports/chip_chain_report.json") or {}).get("results", []):
+        if r.get("verdict") != "PASS" or r.get("repair"):
+            cands = (r.get("diagnosis") or {}).get("rule_based_candidates")
+            out.append({"where": f"chip chain `{r.get('op')}`", "what": f"verdict {r.get('verdict')}",
+                        "a3": cands[0] if isinstance(cands, list) and cands else cands,
+                        "repair": (r.get("repair") or {}).get("status")})
+    inbox = ROOT / "reports" / "a3_inbox"
+    for f in sorted(inbox.glob("*.json")) if inbox.is_dir() else []:
+        c = _json(str(f.relative_to(ROOT))) or {}
+        out.append({"where": str(c.get("source") or "deploy"), "what": "X2 result differs from the reference",
+                    "a3": c.get("a3_suggested") or c.get("rules_alone"), "repair": None,
+                    "case": f"casebook {c.get('id')} (confirm with: x2c casebook confirm {c.get('id')} <cause>)"})
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", required=True, help="the workflow's choice: full, tests, pipeline, demo, agents or model")
+    ap.add_argument("--run", required=True, help="the workflow's choice: full, tests, pipeline, demo, model or proof")
     ap.add_argument("--out", default="results")
     ap.add_argument("--expect", default="", help="more mandatory outputs, comma separated (the workflow's model run)")
     a = ap.parse_args(argv)
@@ -482,7 +521,7 @@ def main(argv=None):
     s = {"run": a.run, "commit": _commit(), "bmsemi": _bmsemi(), "generated": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
          "missing_mandatory": [m for m in MANDATORY.get(a.run, []) if not (ROOT / m).is_file()],
          "pipeline": safe(pipeline_summary), "fabric": safe(fabric_summary), "tools": safe(tools_summary), "tests": safe(tests_summary), "models": safe(models_summary),
-         "efpga": safe(efpga_summary), "formal": safe(formal_summary), "agents": safe(agents_summary), "not_in_project": NOT_IN_PROJECT,
+         "efpga": safe(efpga_summary), "formal": safe(formal_summary), "agents": safe(agents_summary), "real_failures": safe(real_failures), "not_in_project": NOT_IN_PROJECT,
          "files": {k: len(v) for k, v in copied.items()}, "not_copied": skipped}
     (out / "summary.json").write_text(json.dumps(s, indent=1, default=str) + "\n")
     md = markdown(s)

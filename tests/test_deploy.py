@@ -963,7 +963,7 @@ def test_an_agent_that_did_not_finish_is_shown_as_failed(tmp_path, monkeypatch):
     rows = [{"agent": "A1", "task": "t1", "result": "ok", "score": [1, 1], "cost_usd": 0.01},
             {"agent": "A2", "task": "t2", "result": "FAILED (exit code 1)", "score": None, "cost_usd": None}]
     (tmp_path / "reports/agents/summary.json").write_text(json.dumps({"model": "qwen/qwen3-coder", "llm": "openrouter", "rows": rows}))
-    assert C.main(["--run", "agents", "--out", "results"]) == 0
+    assert C.main(["--run", "proof", "--out", "results"]) == 0
     md = (tmp_path / "results/summary.md").read_text()
     assert "None/None" not in md and "| A2 | t2 | ❌ did not finish |" in md
     assert "did not finish: A2" in md and "| **Agents A1–A4** | ❌ |" in md
@@ -1141,8 +1141,8 @@ def test_team_mobilenet_checkpoint_is_read_right():
 
 
 def test_team_workflow_full_runs_every_part_in_order():
-    """team.yml: run = full (the default) runs the pipeline, the demo steps, the model step, the agents and the tests, in
-    that order, each even if an earlier part failed, with the other fields as chosen; the collector expects every part."""
+    """team.yml: run = full (the default) runs the pipeline, the demo steps, the model step and the tests, in that order,
+    each even if an earlier part failed, with the other fields as chosen; the collector expects every part."""
     yaml = pytest.importorskip("yaml")
     from tools import collect_results as C
     wf = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/team.yml").read_text())
@@ -1151,12 +1151,58 @@ def test_team_workflow_full_runs_every_part_in_order():
     steps = [s for s in wf["jobs"]["run"]["steps"] if "full" in str(s.get("if", ""))]
     names = [s["name"] for s in steps]
     # the parts, in this order (setup steps such as the chip tools may come before the pipeline)
-    parts = ["Pipeline", "Demo:", "Model (one model", "Agents", "Tests"]
+    parts = ["Pipeline", "Demo:", "Model (one model", "Tests"]
     first = [next(i for i, n in enumerate(names) if n.startswith(p)) for p in parts]
     assert first == sorted(first), names
-    assert sum(n.startswith("Demo:") for n in names) == 6
+    assert sum(n.startswith("Demo:") for n in names) == 5
     assert all("failure()" in s["if"] for s in steps[first[1]:])          # every part after the pipeline runs after a failure
-    assert set(C.MANDATORY["demo"] + C.MANDATORY["agents"] + C.MANDATORY["tests"]) <= set(C.MANDATORY["full"])
+    assert set(C.MANDATORY["demo"] + C.MANDATORY["tests"]) <= set(C.MANDATORY["full"])
+
+
+def test_planted_bugs_run_only_in_the_proof_run():
+    """G84: no normal run (full, demo, pipeline, model, tests) plants a bug or runs the agent benchmark; that is its own
+    run, proof. Real failures are debugged where they happen (chain --repair, deploy's A3) and listed in the summary."""
+    yaml = pytest.importorskip("yaml")
+    from tools import collect_results as C
+    wf = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/team.yml").read_text())
+    assert "proof" in wf[True]["workflow_dispatch"]["inputs"]["run"]["options"]
+    assert "agents" not in wf[True]["workflow_dispatch"]["inputs"]["run"]["options"]
+    planted = ("--demo-bug", "eval agents", "eval a3", "eval a4")
+    for st in wf["jobs"]["run"]["steps"]:
+        body = str(st.get("run", ""))
+        if any(x in body for x in planted):
+            assert str(st.get("if", "")).replace(" ", "").startswith("env.RUN=='proof'"), st["name"]
+    assert "reports/fix_report.json" not in C.MANDATORY["full"] + C.MANDATORY["demo"]
+    assert "reports/agents/summary.json" not in C.MANDATORY["full"]
+    assert {"reports/agents/summary.json", "reports/fix_report.json"} <= set(C.MANDATORY["proof"])
+
+
+def test_summary_lists_real_failures_and_says_none_when_all_passed(tmp_path, monkeypatch):
+    import json
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tools import collect_results as C
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    C.main(["--run", "pipeline", "--out", "results"])
+    md = (tmp_path / "results/summary.md").read_text()
+    assert "## Real failures" in md and "no debugging was triggered" in md
+    (tmp_path / "reports/a3_inbox").mkdir(parents=True)
+    (tmp_path / "reports/a3_inbox/abc.json").write_text(json.dumps(
+        {"id": "abc", "source": "deploy deepgate", "a3_suggested": "output_sign_inverted", "rules_alone": "output_sign_inverted"}))
+    (tmp_path / "reports/chip_chain_report.json").write_text(json.dumps({"results": [
+        {"op": "relu8", "verdict": "PASS"},
+        {"op": "max8", "verdict": "FAIL", "diagnosis": {"rule_based_candidates": ["rtl_logic"]}, "repair": {"status": "fixed"}}]}))
+    C.main(["--run", "full", "--out", "results"])
+    md = (tmp_path / "results/summary.md").read_text()
+    assert "| chip chain `max8` | verdict FAIL | rtl_logic | fixed |" in md and "relu8" not in md.split("## Real failures")[1].split("##")[0]
+    assert "| deploy deepgate | X2 result differs from the reference | output_sign_inverted | - |" in md
+    assert "x2c casebook confirm abc" in md
+    C.main(["--run", "proof", "--out", "results"])
+    md = (tmp_path / "results/summary.md").read_text()
+    assert "## Real failures" not in md and "planted on purpose" in md
+
+
 # build record: tool probes, file hashes, first failing stage (G67)
 # ====================================================================================================
 
@@ -1219,12 +1265,31 @@ def test_summary_separates_what_the_compiler_gets_from_the_models_own_score(tmp_
             {"agent": "A3", "task": "t3", "result": "system 12/12", "score": [11, 12], "gate": [12, 12]},
             {"agent": "A4", "task": "t4", "result": "13/13", "score": [13, 13], "gate": [13, 13]}]
     (tmp_path / "reports/agents/summary.json").write_text(json.dumps({"model": "q", "llm": "openrouter", "rows": rows}))
-    assert C.main(["--run", "agents", "--out", "results"]) == 0
+    assert C.main(["--run", "proof", "--out", "results"]) == 0
     md = (tmp_path / "results/summary.md").read_text()
     assert "| **Agents A1–A4** | ✅ | 30/30 results the compiler uses" in md
     assert "model's own answers 31/33" in md and "practice designs (A2B) 2/3" in md
     assert "| A3 | t3 | ✅ 12/12 | 11/12 |" in md and "| A2B | bench | 🟡 practice | 2/3 |" in md
     rows[3]["gate"] = [11, 12]                      # the system itself wrong: still a failure
     (tmp_path / "reports/agents/summary.json").write_text(json.dumps({"model": "q", "llm": "openrouter", "rows": rows}))
-    C.main(["--run", "agents", "--out", "results"])
+    C.main(["--run", "proof", "--out", "results"])
     assert "| **Agents A1–A4** | ❌ |" in (tmp_path / "results/summary.md").read_text()
+
+
+def test_operators_stage_passes_when_every_operator_that_fits_passes(tmp_path, monkeypatch):
+    """GitHub run #50: all 4 operators PASSED (max8 joined in G82) but the stage still expected exactly 3 and failed."""
+    import json as _j
+    from x2c.commands import pipeline as P
+    from x2c.verification.chain import wrappable_ops
+    ops = wrappable_ops()[0]
+    assert "max8" in ops and len(ops) == 4
+    monkeypatch.setattr(P, "ROOT", tmp_path)
+    (tmp_path / "reports").mkdir()
+    rep = {"results": [{"op": o, "verdict": "PASS"} for o in ops]}
+    (tmp_path / "reports/chip_chain_report.json").write_text(_j.dumps(rep))
+    monkeypatch.setattr(P, "_run", lambda name, cmd, log: (0, 1.0))
+    ok, facts, summary = P.st_operators({"log": tmp_path / "op.log"})
+    assert ok, summary
+    rep["results"] = rep["results"][:3]                                     # one operator missing: not a pass
+    (tmp_path / "reports/chip_chain_report.json").write_text(_j.dumps(rep))
+    assert not P.st_operators({"log": tmp_path / "op.log"})[0]

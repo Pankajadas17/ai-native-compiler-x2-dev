@@ -2507,3 +2507,32 @@ def test_models_are_compared_from_the_saved_runs(tmp_path):
     assert set(by) == {"qwen/qwen3-coder", "openai/gpt-x"}
     assert by["qwen/qwen3-coder"]["rates"]["A3"] == [24, 24] and by["openai/gpt-x"]["rates"]["A3"] == [20, 24]
     assert by["openai/gpt-x"]["cost_per_run"] == pytest.approx(0.25) and "A2B" in lines[0]
+
+
+@pytest.mark.skipif(not _HAS_YOSYS, reason="needs Yosys")
+def test_a_systemverilog_design_that_passes_the_checker_is_also_proved():
+    """GitHub run #50: the model wrote add8_sat and x2_acc_step in SystemVerilog (logic, always_comb, signed'()). The checker
+    reads -sv and passed them; the proof read plain Verilog and stopped with 'no SAT verdict'. Both now read -sv."""
+    sv_add = ("module add8_sat (input signed [7:0] a, input signed [7:0] b, output signed [7:0] y);\n"
+              "  logic signed [8:0] sum; logic signed [7:0] y_temp;\n"
+              "  always_comb begin sum = a + b;\n"
+              "    if (sum > 127) y_temp = 127; else if (sum < -128) y_temp = -128; else y_temp = sum[7:0];\n"
+              "    y = y_temp; end\nendmodule\n")
+    sv_acc = ("module x2_acc_step (input signed [31:0] acc_in, input [13:0] count, input [3:0] shift, input neg,\n"
+              "                    output signed [31:0] acc_out);\n"
+              "  wire signed [31:0] s = signed'({{18{1'b0}}, count}) <<< shift;\n"
+              "  assign acc_out = acc_in + (neg ? -s : s);\nendmodule\n")
+    for op, v in (("add8_sat", sv_add), ("x2_acc_step", sv_acc)):
+        assert rtl_check.check_rtl(op, v)["status"] == "pass", op
+        assert rtl_check.prove_same(op, v, REFERENCE_VERILOG[op])["result"] == "proved", op
+
+
+def test_describe_schedule_lists_tile_costs_as_runs_and_loses_nothing():
+    """GitHub run #50: YOLO26n's describe_schedule listed 9,710 tiles one by one (~590,000 characters) and the provider
+    refused the request (error 400). Runs of equal tiles are now one entry with a count; the totals are unchanged."""
+    from x2c.agents.mapping_agent import _runs
+    costs = [{"program": 10, "compute": 2}] * 3 + [{"program": 7, "compute": 2}] + [{"program": 10, "compute": 2}] * 2
+    r = _runs(costs)
+    assert [x["count"] for x in r] == [3, 1, 2] and sum(x["count"] for x in r) == len(costs)
+    expand = [(x["program_cycles_upper"], x["compute_cycles"]) for x in r for _ in range(x["count"])]
+    assert expand == [(c["program"], c["compute"]) for c in costs]

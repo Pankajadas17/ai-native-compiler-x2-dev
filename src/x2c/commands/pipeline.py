@@ -126,7 +126,9 @@ def st_operators(ctx):
                                                                                    {"set_bits": "?", "required_bits": "?"})),
                             "fmax_mhz": [v.get("fmax_mhz") for v in ((r.get("facts") or {}).get("fmax") or {}).values()],
                             "bitstream_bytes": (r.get("facts") or {}).get("bitstream_bytes")} for op, r in res.items()}}
-    ok = rc == 0 and len(v) == 3 and all(x == "PASS" for x in v.values())
+    from x2c.verification.chain import wrappable_ops
+    want = set(wrappable_ops()[0])                          # every operator that fits the chip (4 since G82 added max8)
+    ok = rc == 0 and set(v) == want and all(x == "PASS" for x in v.values())
     if rc != 0 and not diag:
         return False, facts, f"the chain did not run: {_tail(ctx['log'])}"
     return ok, facts, " | ".join(f"{op} {x}" for op, x in sorted(v.items())) + (f" | A3: {diag}" if diag else "") + \

@@ -649,19 +649,21 @@ One workflow, `.github/workflows/team.yml`, run by hand: **Actions → team → 
 
 | choice | what it runs |
 |---|---|
-| `full` (default) | **everything in one run**, in order, with the other fields as chosen: the pipeline, the demo steps, the `model` step (**model** / **model_file** / **input** / **calib**, as below), the agents (`x2c eval agents` with **llm**: `mock` free, `openrouter` paid; **llm_model**), then the whole test suite; **bmsemi** applies to all of it. Each part runs even if an earlier one failed; one summary and one `results-full-<n>` download cover it all (about 45–60 min with `model` = `all`) |
+| `full` (default) | **every normal part in one run**, in order, with the other fields as chosen: the pipeline, the demo steps, the `model` step (**model** / **model_file** / **input** / **calib**, as below), then the whole test suite; **bmsemi** applies to all of it. No planted bugs: A3 and the repairs run only where a stage really fails. Each part runs even if an earlier one failed; one summary and one `results-full-<n>` download cover it all |
 | `tests` | the whole test suite |
 | `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18) and FABulous: the 13 stages with the real team models |
-| `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`), TCAM on the two X2 blocks, a MobileNetV2 test model end to end and the fix agent's free demo; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
-| `agents` | `x2c eval agents`, with `llm` = `mock` (free) or `openrouter` (paid) and an optional `llm_model` |
+| `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`), TCAM on the two X2 blocks and a MobileNetV2 test model end to end; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
+| `proof` | **the separate proof that the agents work, on planted bugs** (never part of the other choices): the fix agent on a planted sign bug, then `x2c eval agents` (A1 plans on every team graph, A2 Verilog, A3 on 12 planted bugs, A4 on 29), with `llm` = `mock` (free) or `openrouter` (paid), an optional `llm_model` and `repeat` |
 | `model` | `x2c pipeline --model M` for the **model** chosen: `all` (yolo26n, mobilenetv2, deepgate, mnist, tcam), one of them, or `file` with **model_file** (a `.tflite`, `.onnx` or `.keras` path in the repository; ONNX/Keras are converted first); **input**: a picture or `.npy` (empty: the team's `bus.jpg` or sample digit, else random data); **calib**: for an `.onnx`/`.keras` file, calibration pictures (folder) or `.npy` for the INT8 conversion (empty: random values, a poor INT8 model) |
+
+**Real failures vs planted bugs.** The normal runs never plant a bug. Debugging is triggered only by a real failure: an operator that fails the chip chain gets A3 and up to 2 repairs (`x2c chain --repair 2`), and a deploy whose X2 result differs from the reference gets A3's diagnosis and is saved to `reports/a3_inbox/` (the casebook: `x2c casebook` to confirm it). `summary.md` starts with a **Real failures** table, or says none were found. Planted bugs exist only in `proof`, to measure the agents.
 
 BMsemi_Model is fetched read-only at the commit pinned in `config/external_repos.json`, or, with **bmsemi** =
 `latest`, at the team's newest commit (their models are still being tuned). The summary names the commit used; present
 results from `pinned` runs. To make a good `latest` commit the pinned one: `x2c bmsemi pin latest`, commit, push
 (`x2c bmsemi status` compares the two). A nightly `latest` run is ready in `team.yml` as a commented `schedule:`. Only
 one run at a time.
-The secret `OPENROUTER_API_KEY` (Settings → Secrets and variables → Actions) is needed only for `agents` or `full` with
+The secret `OPENROUTER_API_KEY` (Settings → Secrets and variables → Actions) is needed only for `proof` with
 `openrouter`; use a key with a small spending limit.
 
 GitHub never shows a secret again and hides it in the logs, but anyone with **write** access to the repository can run

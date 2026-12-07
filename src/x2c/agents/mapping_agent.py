@@ -49,7 +49,7 @@ Rules:
 
 SCHEDULE_PROMPT = """
 Chip schedule (after a legal propose_assignment):
-7. Call describe_schedule. It lists every X2 layer, the program and compute cycles of each tile (calibrated cost model),
+7. Call describe_schedule. It lists every X2 layer, its tile count and the program/compute cycles of its tiles (runs of equal tiles as one entry with a count; calibrated cost model),
    which layers each layer depends on, the resident sets that can be legal, the policies, and the latency of today's schedule.
 8. Call propose_schedule with a resident list and a policy (or an explicit tile list). Programming is far slower than
    computing, so using both blocks so that one programs while the other computes usually wins; but you decide.
@@ -72,6 +72,20 @@ MAPPING_TOOL_SCHEMAS = [
          "tiles": {"type": "array", "description": "optional explicit issue order: [[layer, tile_index, block], ...] covering every X2 tile"},
          "rationale": {"type": "string"}}, "required": ["resident"]}},
 ]
+
+
+def _runs(costs):
+    """A layer's tile costs, lossless but short: consecutive tiles with the same cycles become one entry with a count.
+    (YOLO26n has 9,710 tiles: listed one by one, describe_schedule was ~590,000 characters, more than the model accepts:
+    GitHub run #50, error 400.)"""
+    out = []
+    for c in costs:
+        key = (c["program"], c["compute"])
+        if out and (out[-1]["program_cycles_upper"], out[-1]["compute_cycles"]) == key:
+            out[-1]["count"] += 1
+        else:
+            out.append({"count": 1, "program_cycles_upper": key[0], "compute_cycles": key[1]})
+    return out
 
 
 class _Session:
@@ -114,8 +128,8 @@ class _Session:
         today = xp.materialize(self.g, chip, self.hw, chip["resident"], "single_block")
         _, m = xp.validate_schedule(self.g, chip, self.hw, today)
         return {"blocks": self.hw["x2"]["blocks"], "policies": list(xp.POLICIES), "resident_options": xp.resident_options(chip, self.hw),
-                "layers": [{"name": k, "depends_on": deps[k], "tiles": [{"program_cycles_upper": c["program"], "compute_cycles": c["compute"]}
-                                                                       for c in costs[k]]} for k in xp.layer_order(self.g, costs)],
+                "layers": [{"name": k, "depends_on": deps[k], "tiles": len(costs[k]), "tile_costs": _runs(costs[k])}
+                           for k in xp.layer_order(self.g, costs)],
                 "today": {"resident": chip["resident"], "policy": "single_block", "latency_cycles": (m or {}).get("latency_cycles")},
                 "cost_model": xp.CALIBRATION, "assumptions": xp.ASSUMPTIONS}
 
