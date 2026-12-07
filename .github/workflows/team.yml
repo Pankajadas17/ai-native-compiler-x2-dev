@@ -10,7 +10,8 @@
 #             model), the fix agent's free demo
 # Every run: results on the run's summary page, and the download "results-<choice>-<number>": summary.md, summary.json
 # and the files by area (pipeline, tests, models, x2, efpga, formal, agents, logs), made by tools/collect_results.py.
-#   agents    x2c eval agents: llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money
+#   agents    x2c eval agents: llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money;
+#             repeat N runs them N times (each agent's rate and range), N times the cost
 #             (capped per model task by BM_LLM_MAX_USD, default $1); model: an OpenRouter name, empty = the default
 #   model     one model end to end (convert if needed, deploy, run): a team model, all of them, or a file of this repo;
 #             calib = calibration pictures/.npy for an .onnx/.keras file (empty: random values, a poor INT8 model)
@@ -60,6 +61,11 @@ on:
         description: "agents and full: OpenRouter model name (empty = qwen/qwen3-coder)"
         type: string
         default: ""
+      repeat:
+        description: "agents and full: run the agents N times (1-10) for each agent's rate and range; costs N times one run"
+        type: choice
+        options: ["1", "2", "3", "5"]
+        default: "1"
   # Every night on the team's newest weights (uses GitHub Actions minutes; off until you remove the # signs):
   # schedule:
   #   - cron: "30 20 * * *"            # 20:30 UTC = 02:00 in India; runs run = model, model = all, bmsemi = latest
@@ -76,6 +82,7 @@ jobs:
       RUN: ${{ inputs.run || 'model' }}
       LLM: ${{ inputs.llm || 'mock' }}
       LLM_MODEL: ${{ inputs.llm_model }}
+      REPEAT: ${{ inputs.repeat || '1' }}
       MODEL_CHOICE: ${{ inputs.model || 'all' }}
       MODEL_FILE: ${{ inputs.model_file }}
       INPUT: ${{ inputs.input }}
@@ -193,6 +200,7 @@ jobs:
           fi
           args=(--llm "$LLM")
           if [ -n "$LLM_MODEL" ]; then args+=(--model "$LLM_MODEL"); fi
+          if [ "${REPEAT:-1}" != 1 ]; then args+=(--repeat "$REPEAT"); fi
           mkdir -p demo_logs
           set -o pipefail
           uv run --with yowasp-yosys x2c eval agents "${args[@]}" 2>&1 | tee demo_logs/agents.txt
