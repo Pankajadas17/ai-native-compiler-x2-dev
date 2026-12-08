@@ -1580,7 +1580,7 @@ def test_ir_validator_catches_ordering_and_duplicates(ir):
 # ---------------------------------------------------------------- hardware config: chip numbers, compiler geometry kept apart
 def test_hardware_config_is_derived_from_the_chip_and_keeps_the_compiler_geometry_apart(hw):
     assert hw["version"] == "1.0-chip" and "sky130-reram-fpga" in hw["status"]
-    assert (hw["x2"]["rows"], hw["x2"]["cols"], hw["x2"]["blocks"]) == (32, 32, 2)
+    assert (hw["x2"]["rows"], hw["x2"]["cols"], hw["x2"]["blocks"], hw["x2"]["fabric_bels"]) == (32, 32, 512, 2)   # G87
     assert hw["x2"]["cell_bits"] == 4          # decision following BMsemi DeepGate; the chip model computes 1-bit
     assert (hw["efpga"]["luts"], hw["efpga"]["macc_blocks"], hw["efpga"]["io_pins"]) == (2160, 18, 36)
     assert (hw["compiler_v2"]["pe_rows"], hw["compiler_v2"]["default_tile_cols"]) == (64, 32)   # compiler view only

@@ -373,7 +373,7 @@ CHIP_CAUSES = {
         "fix": "fewer or narrower ports: load wide operands over several ticks (as the two-step wrapper does) or keep data on the fabric",
         "seen": "real (chip example bitslice_acc_parallel, pin pre-check)"},
     "chip_over_capacity": {
-        "suspect": "the design uses more of a resource than the chip has (logic cells, 18 MACC blocks, RAMs, 2 X2 blocks)",
+        "suspect": "the design uses more of a resource than the chip has (logic cells, 18 MACC blocks, RAMs, the fabric's 2 X2 BELs)",
         "fix": "read the utilisation in the flow report; share or time-multiplex the resource, or split the design",
         "seen": "real nextpnr log (chip example macc_over: 20 multipliers on 18 MACC blocks)"},
     "chip_synth_error": {

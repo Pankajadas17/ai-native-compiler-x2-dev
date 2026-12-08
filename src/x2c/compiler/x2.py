@@ -4,12 +4,11 @@ import numpy as np
 import x2c.chip.x2 as x2_facts
 from dataclasses import dataclass
 from dataclasses import field
-from itertools import combinations
 from math import ceil
 
 
 # ====================================================================================================
-# placement: chip view of matrix layers on the real X2 (32 x 32, 1-bit cells, 2 blocks).
+# placement: chip view of matrix layers on the real X2 (32 x 32 crossbars; hw x2.blocks of them, 512 since G87).
 # ====================================================================================================
 
 def cells_per_weight(hw):
@@ -116,24 +115,24 @@ def cycles(hw, a, out_numel, tiles):
             "program_upper": layer_cells(a, hw) * t["program"]}
 
 
-def best_resident_set(layers, blocks):
+def best_resident_set(layers, blocks, keep_free=1):
     """layers: {name: {"tiles": t, "program_upper": c}}. Keep the set of layers programmed that saves the most
-    programming per inference. If any layer is left streamed, one block must stay free to stream into it."""
+    programming per inference. If any layer is left streamed, `keep_free` blocks stay free to stream into it.
+    Exact 0/1 knapsack over tiles (G87: 512 blocks; the old exhaustive search only worked for 2)."""
     names = sorted(layers)
     if sum(layers[n]["tiles"] for n in names) <= blocks:
         return names
-    cap = blocks - 1
-    best = (0, [])
-    def rec(i, used, saved, chosen):                    # tiny exhaustive search (cap is 1 on this chip)
-        nonlocal best
-        if saved > best[0] or (saved == best[0] and chosen < best[1]):
-            best = (saved, list(chosen))
-        for j in range(i, len(names)):
-            t = layers[names[j]]["tiles"]
-            if used + t <= cap:
-                rec(j + 1, used + t, saved + layers[names[j]]["program_upper"], chosen + [names[j]])
-    rec(0, 0, 0, [])
-    return sorted(best[1])
+    cap = max(0, blocks - max(1, keep_free))
+    best = [(0, ())] * (cap + 1)                       # best[c] = (saved, chosen names) using at most c tiles
+    for n in names:
+        t, v = layers[n]["tiles"], layers[n]["program_upper"]
+        if t > cap:
+            continue
+        for c in range(cap, t - 1, -1):
+            cand = (best[c - t][0] + v, best[c - t][1] + (n,))
+            if cand[0] > best[c][0] or (cand[0] == best[c][0] and sorted(cand[1]) < sorted(best[c][1])):
+                best[c] = cand
+    return sorted(best[cap][1])
 
 
 # ====================================================================================================
@@ -381,7 +380,7 @@ def reference(weights, patches, attrs):
 
 
 # ====================================================================================================
-# x2_schedule: X2 tile schedule for one inference on the chip's 2 X2 blocks: which layers stay programmed (resident), which block each
+# x2_schedule: X2 tile schedule for one inference on the X2 blocks (hw x2.blocks: 512 since G87): which layers stay programmed (resident), which block each
 # ====================================================================================================
 
 # cycles; the fitted constants of the BEHAVIORAL model (tests/test_x2.py re-fits them). tile_costs reads the current
@@ -389,7 +388,9 @@ def reference(weights, patches, attrs):
 PROGRAM_CMD, MVM, BEAT = (x2_facts.FACTS[k]["value"] for k in ("program_cycles_per_cell", "mvm_cycles", "beat_cycles"))
 CALIBRATION = ("cycles = 365 * program commands + 511 * MVMs + 3.1 * input beats: least-squares fit to the 4 X2 engine "
                "simulations (conv, dw, pw, fc; BM behavioral X2, 1-bit cells), max error 1.6 cycles")
-ASSUMPTIONS = ["both X2 blocks at once: built (x2_engine2.v) and measured on 4 layers within 0.05 % (BM behavioral X2, 1-bit cells); "
+ASSUMPTIONS = ["512 X2 blocks (the hardware design, G87); blocks run independently and the cost model is the per-block one. "
+               "Only 2 blocks at once are built (x2_engine2.v) and measured, on 4 layers within 0.05 % (BM behavioral X2, 1-bit cells); "
+               "how 512 blocks are addressed and fed is not modelled (host and fabric transfers take 0 cycles); "
                "4-bit cells are timing/size-checked only (the chip's X2 model computes 1-bit)",
                "eFPGA operators between X2 layers and host transfers take 0 cycles (not modelled)",
                "programming = every weight cell of a tile programmed once (the behavioral model); silicon_estimate "
@@ -562,17 +563,28 @@ def materialize(g, chip, hw, resident, policy="earliest_free"):
 
 
 def resident_options(chip, hw):
-    """Every resident set that can be legal: nothing, or layers whose tiles fit in blocks - 1 (all, if everything fits)."""
+    """The resident sets code tries: everything (if it all fits), else nothing, plus, for each share of the blocks
+    left for streaming, the set that saves the most programming (knapsack). Every subset was tried while there were 2
+    blocks; with 512 that is impossible (YOLO26n never finished), so a few shares are tried instead (G87)."""
     costs, blocks = tile_costs(chip, hw), hw["x2"]["blocks"]
     names = sorted(costs)
     total = sum(len(costs[n]) for n in names)
     if total <= blocks:
         return [names]
+    if blocks <= 8:                                     # few blocks: every subset that fits, as before G87
+        from itertools import combinations
+        opts = [[]]
+        for r in range(1, blocks):
+            for combo in combinations(names, r):
+                if sum(len(costs[n]) for n in combo) <= blocks - 1:
+                    opts.append(sorted(combo))
+        return opts
+    layers = {n: {"tiles": len(costs[n]), "program_upper": sum(c["program"] for c in costs[n])} for n in names}
     opts = [[]]
-    for r in range(1, blocks):
-        for combo in combinations(names, r):
-            if sum(len(costs[n]) for n in combo) <= blocks - 1:
-                opts.append(sorted(combo))
+    for free in sorted({1, max(1, blocks // 8), max(1, blocks // 4), max(1, blocks // 2)}):
+        r = best_resident_set(layers, blocks, keep_free=free)
+        if r and r not in opts:
+            opts.append(r)
     return opts
 
 

@@ -1293,3 +1293,50 @@ def test_operators_stage_passes_when_every_operator_that_fits_passes(tmp_path, m
     rep["results"] = rep["results"][:3]                                     # one operator missing: not a pass
     (tmp_path / "reports/chip_chain_report.json").write_text(_j.dumps(rep))
     assert not P.st_operators({"log": tmp_path / "op.log"})[0]
+
+
+def test_proof_run_writes_a_bug_by_bug_log(tmp_path, monkeypatch):
+    """G86: run = proof writes PROOF.md: for each planted bug what was planted, what A3 and A4 did, and the fix agent's
+    plant -> diagnose -> repair -> check, with the diff. Parts that did not run are said to be missing."""
+    import json as _j
+    import sys as _s
+    _s.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tools import collect_results as C
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    C.main(["--run", "proof", "--out", "results"])
+    md = (tmp_path / "results/PROOF.md").read_text()
+    assert md.count("Not run") == 3 and "per-bug rows" in md
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports/fix_report.json").write_text(_j.dumps({
+        "workload": "deepgate", "demo_bug": "sign", "branch": "fix/x", "status": "fixed_demo",
+        "deploy_before": {"verified": False, "a3": {"facts": {"first_failing_step": "fc0", "failing_steps": ["fc0"]},
+                                                    "final_cause": "output_sign_inverted", "rule_based_baseline": ["output_sign_inverted"]}},
+        "edits": [{"path": "src/x2c/compiler/x2.py", "old": "a * -s", "new": "a * s"}],
+        "final_check": {"ok": True, "why": "deploy VERIFIED and the X2-path tests pass"}}))
+    (tmp_path / "reports/eval_a3_answers.json").write_text(_j.dumps([
+        {"bug": "sign_flip", "planted": "every output has the wrong sign (y = -y)", "truth": "output_sign_inverted",
+         "rules_alone": "output_sign_inverted", "llm_cause": "output_sign_inverted", "system_cause": "output_sign_inverted"},
+        {"bug": "HOLDOUT_zero_last_row", "planted": "the last output row is all zeros", "truth": "unknown",
+         "rules_alone": "unknown", "llm_cause": "constant_offset", "system_cause": "constant_offset"}]))
+    (tmp_path / "reports/eval_a4_summary.json").write_text(_j.dumps({"rows": [
+        {"bug": "EXT_rows_beyond_16_lost", "family": "extended", "planted": "weight rows after the 16th are never programmed",
+         "fixed_suite_failed": [0, 25], "generated_failed": [1, 10], "caught_by_generated": ["gen_03_full_tile_k"]}]}))
+    C.main(["--run", "proof", "--out", "results"])
+    md = (tmp_path / "results/PROOF.md").read_text()
+    assert "```diff\n- a * -s\n+ a * s\n```" in md and "`fixed_demo`" in md and "`output_sign_inverted`" in md
+    assert "| `sign_flip` | every output has the wrong sign (y = -y) |" in md and md.count("✅") >= 2 and "❌" in md
+    assert "| 0/25 | 1/10 | ✅ A4 only | `gen_03_full_tile_k` |" in md
+    assert "PROOF.md" in (tmp_path / "results/summary.md").read_text()
+    C.main(["--run", "full", "--out", "results2"])
+    assert not (tmp_path / "results2/PROOF.md").exists()
+
+
+def test_every_planted_bug_has_a_plain_description():
+    import x2c.verification.x2_checks as f
+    from x2c.commands import agents as ag
+    labels = ["sign_flip", "off_by_one", "doubled", "transposed_output", "transposed_weights", "mapper_drop_last_fold",
+              "mapper_drop_last_output_channel", "UNSEEN_clipped_output", "UNSEEN_stale_accumulator",
+              "HOLDOUT_swap_first_two_columns", "HOLDOUT_int8_wraparound", "HOLDOUT_zero_last_row",
+              "LATENT_wrap16", "LATENT_long_k", "LATENT_int8_min_clamp"] + [l for l, _ in f.EXTENDED]
+    assert all(f.planted(l) != "(no description)" for l in labels), [l for l in labels if f.planted(l) == "(no description)"]

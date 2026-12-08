@@ -4,7 +4,8 @@
   "x2": {
     "rows": 32,
     "cols": 32,
-    "blocks": 2,
+    "blocks": 512,
+    "fabric_bels": 2,
     "sites": [
       "X20Y6/A",
       "X20Y14/A"
@@ -19,7 +20,8 @@
     },
     "basis": {
       "rows/cols": "2**width(ROW_INDEX/COL_INDEX) in RERAM_CIM_32x32.v; array_state[0:31] in ip/sky130_bmlabs_reram/verilog/behavioral/sky130_bmlabs_reram__cim32x32.sv",
-      "blocks": "two RERAM_CIM_32x32 BELs in .FABulous/bel.txt (X20Y6, X20Y14)",
+      "blocks": "X2 crossbars the compiler maps onto: 512 (chip/x2.py fact 'blocks' = 512, the hardware design, 2026-12-07; change with x2c chip config --crossbars N)",
+      "fabric_bels": "two RERAM_CIM_32x32 BELs in .FABulous/bel.txt (X20Y6, X20Y14): what the built engine drives",
       "cell_bits": "4: DECISION (user, 2026-11-13) to follow BMsemi DeepGate 4-bit banks (BMsemi_Model/projects/1_foundation/PE/variants/deep_gate/Crossbar_array.py l.127, 165). NOT what the chip repo models: its behavioral X2 computes with 1-bit cells (ip/sky130_bmlabs_reram/verilog/behavioral/sky130_bmlabs_reram__cim32x32.sv l.802, l.847-848), so 4-bit plans cannot be checked in that simulation. Pending team confirmation of the silicon cell precision.",
       "input_bits": "i_pwm_data[7:0] (ip/sky130_bmlabs_reram/verilog/behavioral/sky130_bmlabs_reram__cim32x32.sv l.38), unsigned",
       "timing_cycles": "READ/PROGRAM/COMPUTE_DELAY parameters (ip/sky130_bmlabs_reram/verilog/behavioral/sky130_bmlabs_reram__cim32x32.sv l.14-16): behavioral model, not silicon"

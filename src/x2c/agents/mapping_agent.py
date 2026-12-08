@@ -6,11 +6,11 @@ HONESTY: each node still has exactly one legal target (matrix op -> X2, other op
 matrix ops on the MACC blocks exists yet), so the only legal target plan IS the baseline (the report says so in
 search_space). Every plan is also checked against the FROZEN fabric budget (chip.fabric_budget, G19): measured block
 resources, the 36 pins by role, and how data crosses them; a plan over any budget is illegal. With the chip hardware config (v1.0) every plan also carries
-a chip view (32 x 32 X2, 2 blocks): which layers stay programmed is chosen by code (compiler/x2.best_resident_set) and
+a chip view (32 x 32 X2, hw x2.blocks blocks: 512 since G87): which layers stay programmed is chosen by code (compiler/x2.best_resident_set) and
 checked by validate_partition. Moving matrix ops to the eFPGA needs per-operator resource estimates (RTL).
 
 SCHEDULE (chip config only): the real decision on the chip is the X2 tile schedule (compiler/x2.py): which layers
-stay programmed and which of the 2 blocks programs / computes each streamed tile. The LLM may propose one; validate_schedule
+stay programmed and which block programs / computes each streamed tile. The LLM may propose one; validate_schedule
 decides legality and computes the cycles (calibrated on the X2 engine simulations); code computes its own best_schedule.
 The system keeps the LLM's schedule only if it is legal and at least as fast as code's; otherwise code's.
 """
@@ -52,7 +52,8 @@ Chip schedule (after a legal propose_assignment):
 7. Call describe_schedule. It lists every X2 layer, its tile count and the program/compute cycles of its tiles (runs of equal tiles as one entry with a count; calibrated cost model),
    which layers each layer depends on, the resident sets that can be legal, the policies, and the latency of today's schedule.
 8. Call propose_schedule with a resident list and a policy (or an explicit tile list). Programming is far slower than
-   computing, so using both blocks so that one programs while the other computes usually wins; but you decide.
+   computing, so keeping layers programmed and spreading streamed tiles over many blocks (some program while others
+   compute) usually wins; but you decide.
    The validator computes the latency; code also computes its own best schedule and keeps the faster legal one.
 9. Never state cycle numbers that did not come from a tool. Timing is a calibrated behavioral-model estimate, not silicon."""
 
@@ -65,7 +66,7 @@ MAPPING_TOOL_SCHEMAS = [
          "rationale": {"type": "string"}}, "required": ["targets"]}},
     {"name": "describe_schedule", "description": "Chip only: X2 layers, per-tile program/compute cycles, dependencies, legal resident sets, policies, today's latency.",
      "input_schema": {"type": "object", "properties": {}}},
-    {"name": "propose_schedule", "description": "Chip only: propose which layers stay programmed and how the 2 blocks are used; returns the validator's verdict and cycles. The last proposal counts.",
+    {"name": "propose_schedule", "description": "Chip only: propose which layers stay programmed and how the blocks are used; returns the validator's verdict and cycles. The last proposal counts.",
      "input_schema": {"type": "object", "properties": {
          "resident": {"type": "array", "items": {"type": "string"}, "description": "X2 layers kept programmed"},
          "policy": {"type": "string", "description": "earliest_free | round_robin | single_block (ignored if tiles is given)"},

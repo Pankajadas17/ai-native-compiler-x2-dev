@@ -47,8 +47,13 @@ FACTS = {
         "value": 3, "status": "measured", "unit": "clock cycles per input row of an MVM", "source": "same fit (3.1)",
         "used_by": ["compiler/x2_schedule.tile_costs"], "replace_when": "silicon compute time is known"},
     "blocks": {
-        "value": 2, "status": "model", "unit": "X2 blocks", "source": "two RERAM_CIM_32x32 BELs in .FABulous/bel.txt",
-        "used_by": ["config/hardware_config.json x2.blocks"], "replace_when": "the fabric changes"},
+        "value": 512, "status": "decision", "unit": "X2 crossbars (32 x 32) the compiler maps and schedules onto",
+        "source": ("the hardware design (user, 2026-12-07, marked important): 512 X2 crossbars, not 2. The chip repo's FABulous "
+                   "fabric still instantiates 2 RERAM_CIM_32x32 BELs (.FABulous/bel.txt X20Y6, X20Y14): that is "
+                   "x2.fabric_bels, which the built engine (x2_engine2.v) and its bitstream drive"),
+        "used_by": ["config/hardware_config.json x2.blocks", "compiler/x2 (resident set, schedule)", "compiler/partition",
+                    "agents/mapping_agent (A1)"],
+        "replace_when": "the hardware team gives the final crossbar count or the chip repo instantiates them"},
     "cell_compute_4bit": {
         "value": None, "status": "missing", "unit": "how a 4-bit cell contributes to a column count",
         "source": ("not modelled by the chip repo (its X2 counts a binary cell as on/off). x2c assumes count = sum of "

@@ -261,7 +261,7 @@ def test_every_fact_is_complete():
     for k, f in xf.FACTS.items():
         assert f["status"] in xf.STATUSES and f["source"] and f["unit"] and f["replace_when"] and isinstance(f["used_by"], list), k
         assert (f["value"] is None) == (f["status"] == "missing"), k
-    assert xf.FACTS["cell_bits"]["value"] == 4 and xf.FACTS["blocks"]["value"] == 2
+    assert xf.FACTS["cell_bits"]["value"] == 4 and xf.FACTS["blocks"]["value"] == 512
 
 
 def test_missing_facts_refuse_to_be_used(overrides):
@@ -318,7 +318,7 @@ def test_schedule_reports_microseconds(overrides):
     from tests.helpers import mini
     g, hw = mini(), load_hardware()
     chip = propose_partition_baseline(g, hw)["chip"]
-    _, m = xp.validate_schedule(g, chip, hw, xp.materialize(g, chip, hw, [], "earliest_free"))
+    _, m = xp.validate_schedule(g, chip, hw, xp.materialize(g, chip, hw, chip["resident"], "earliest_free"))
     assert m["clock_mhz"] == 14.0 and m["latency_us"] == round(m["latency_cycles"] / 14.0, 1)
 
 
@@ -886,9 +886,11 @@ FIX__x2_schedule = FIXTURES / "x2_engine"
 
 @pytest.fixture(scope="module")
 def hw__x2_schedule():
-    h = load_hardware()
+    """The schedule mechanics on the 2 X2 the fabric instantiates (the built engine); 512 has its own tests (G87)."""
+    h = copy.deepcopy(load_hardware())
     if "rows" not in h.get("x2", {}):
         pytest.skip("hardware_config.json has no chip X2")
+    h["x2"]["blocks"] = 2
     return h
 
 
@@ -1227,7 +1229,8 @@ def test_mobilenetv2_bundle(tmp_path):
     assert "input" in exp.files and exp["classifier"].shape == (10,)
     assert r["a1"]["schedule_source"] and r["a1"]["latency_us"] > 0
     si = r["a1"]["silicon_estimate"]                      # programming x the team's mean verify pulses per 4-bit cell
-    assert si["verify_pulses_per_cell"] == 2.665 and si["latency_us"] > r["a1"]["latency_us"]
+    assert si["verify_pulses_per_cell"] == 2.665 and si["latency_us"] >= r["a1"]["latency_us"]   # equal: on 512 crossbars
+    assert r["a1"]["latency_us"] < 10_000                 # every tile stays programmed, nothing reprogrammed per image (G87)
     pa = r["programming_accuracy"]                       # weak levels 14/15 of the team's INT4 programming study
     assert pa["cells"] == sum(prog[k].size for k in levels)
     assert pa["cells_code14"] == sum(int((prog[k] == 14).sum()) for k in levels)
@@ -1491,3 +1494,218 @@ def test_team_x2_is_off_until_its_repo_is_set(monkeypatch, tmp_path):
     monkeypatch.setenv(XB.X1_FILE_ENV_VAR, TEAM_STUB)
     assert XB.main_backend(["--backend", "team"]) == 0
     assert json.loads((tmp_path / "x2_backends.json").read_text())["backends"][0]["status"] == "exact"
+
+
+# ------------------------------------------------------------ G87: 512 crossbars and the team's mapping file
+def test_the_compiler_maps_onto_512_crossbars_and_the_fabric_still_has_2():
+    from x2c.compiler.partition import load_hardware
+    hw = load_hardware()
+    assert hw["x2"]["blocks"] == xf.value("blocks") == 512 and hw["x2"]["fabric_bels"] == 2
+
+
+def test_resident_set_is_an_exact_knapsack():
+    """Same answer as trying every subset, on random cases small enough to try them all."""
+    from itertools import combinations
+    rng = np.random.default_rng(87)
+    for _ in range(60):
+        layers = {f"L{i}": {"tiles": int(rng.integers(1, 9)), "program_upper": int(rng.integers(1, 1000))} for i in range(7)}
+        blocks = int(rng.integers(2, 30))
+        names = sorted(layers)
+        if sum(v["tiles"] for v in layers.values()) <= blocks:
+            assert xp.best_resident_set(layers, blocks) == names
+            continue
+        best = max(sum(layers[n]["program_upper"] for n in c) for r in range(len(names) + 1) for c in combinations(names, r)
+                   if sum(layers[n]["tiles"] for n in c) <= blocks - 1)
+        got = xp.best_resident_set(layers, blocks)
+        assert sum(layers[n]["tiles"] for n in got) <= blocks - 1 and sum(layers[n]["program_upper"] for n in got) == best
+
+
+def test_schedule_with_512_crossbars_is_fast_and_legal():
+    """With 2 crossbars every resident subset was tried; at 512 that never finished for YOLO26n. Now a few knapsack
+    shares are tried, the schedule is legal, and a graph that fits stays programmed (no programming per inference)."""
+    from x2c.compiler.partition import load_hardware, propose_partition_baseline
+    g, hw = mini(), load_hardware()
+    chip = propose_partition_baseline(g, hw)["chip"]
+    assert len(xp.resident_options(chip, hw)) <= 5
+    best, m, tried = xp.best_schedule(g, chip, hw)
+    assert best is not None and m["program_cycles_per_inference_upper"] == 0 and set(best["resident"]) == set(chip["layers"])
+    many = copy.deepcopy(hw); many["x2"]["blocks"] = 3                      # too few for everything: a real choice
+    chip3 = propose_partition_baseline(g, many)["chip"]
+    best3, m3, _ = xp.best_schedule(g, chip3, many)
+    assert best3 is not None and xp.validate_schedule(g, dict(chip3, resident=best3["resident"]), many, best3)[0] == []
+
+
+TEAM_M = Path(__file__).resolve().parents[1] / "config" / "mappings" / "yolo26n_auto_full_mapping.m"
+
+
+def test_team_mapping_file_is_read_and_checked():
+    import x2c.compiler.maestro as M
+    m = M.load(TEAM_M)
+    errs, t, findings = M.check(m, 512)
+    assert errs == [] and m["network"] == "Yolo26nano_Full_AutoMapped"
+    assert (t["layers"], t["k_spatial_pes"], t["active_pes"], t["max_pes_one_layer"]) == (102, 1098, 1686, 32)
+    assert t["pe_loads_to_hold_every_weight"] == 6861 and t["weights"] == 2400160 and t["cost_cycles"] == 56592000
+    assert any("64 input rows" in f for f in findings)
+    assert any("needs 16 crossbars at once, there are 2" in e for e in M.check(m, 2)[0])     # the old 2 cannot run it
+    bad = TEAM_M.read_text().replace("K groups=2, C folds=1, C waves=1, row fold=27.", "K groups=2, C folds=2, C waves=1, row fold=27.", 1)
+    assert any("c_folds = 2, but the shape gives 1" in e for e in M.check(M.parse(bad), 512)[0])
+    with pytest.raises(ValueError, match="no layers"):
+        M.parse("Network x { }")
+
+
+def test_yolo26n_uses_the_team_mapping_and_it_matches_the_model():
+    import x2c.compiler.maestro as M
+    try:
+        import x2c.frontend.sources as S
+        from x2c.frontend.bmsemi_models import TEAM_TFLITE
+        from x2c import paths
+        g = S.load(paths.BMSEMI / TEAM_TFLITE["yolo26n"])
+    except Exception as e:  # noqa: BLE001
+        pytest.skip(f"YOLO26n .tflite not available: {e}")
+    p = M.team_plan("yolo26n", g)
+    assert p["source"] == "team mapping file" and p["legal"] and p["matches_model"] and len(p["layers"]) == 102
+    convs = [op.index for op in g.ops if op.type in __import__("x2c.verification.tflite", fromlist=["CONV_OPS"]).CONV_OPS]
+    assert [x["model_op"] for x in p["layers"]] == convs
+    m = M.load(TEAM_M); m["layers"][5]["K"] += 8                                     # one layer that is not the model's
+    assert any("layer 6 Conv2D_5" in e for e in M.match(g, m["layers"]))              # numbered from 1, as x2c mapped
+
+
+# ------------------------------------------------------------ G88: the chip program over the hardware's crossbars
+def _one_bit_layer(seed=2, K=40, C=64):
+    import x2c.compiler.program as cp
+    from x2c.compiler.partition import load_hardware
+    hw = copy.deepcopy(load_hardware()); hw["x2"]["cell_bits"] = 1
+    rng = np.random.default_rng(seed); a = {"K": K, "C": C, "R": 3, "S": 3, "groups": 1}
+    W = rng.integers(-128, 128, size=(K, C, 3, 3))
+    return cp, hw, a, W, xp.pack_layer("t", a, W, hw), rng.integers(0, 256, size=(3, 1, C * 9))
+
+
+def test_select_op_round_trips_and_is_only_sent_beyond_crossbars_0_and_1():
+    import x2c.compiler.program as cp
+    assert cp.decode_op(cp.op_select(255)) == {"op": "SELECT", "pair": 255} and cp.OP_NAMES[4] == "SELECT"
+    with pytest.raises(ValueError):
+        cp.op_select(1 << 27)
+    cp_, hw, a, W, pkg, X = _one_bit_layer()
+    two = cp_.layer_program(pkg, X, blocks=2)
+    assert two.counts["selects"] == 0 and set(two.tile_blocks) == {0, 1}
+    assert two.ops == cp_.layer_program(pkg, X, layout=lambda ti: ti % 2).ops        # the built engine's bytes, as before
+
+
+def test_chip_program_spreads_tiles_over_the_hardware_crossbars_and_stays_exact():
+    from x2c.chip.x2 import X2Config
+    cp, hw, a, W, pkg, X = _one_bit_layer()
+    assert hw["x2"]["blocks"] == 512 and pkg.tiles == 360
+    p = cp.layer_program(pkg, X)                                                    # default: hw x2.blocks crossbars
+    assert p.tile_blocks == list(range(360)) and p.counts["crossbars"] == 360 and p.counts["selects"] > 0
+    vals = cp.execute(cp.from_bytes(cp.to_bytes(p.ops)), hw, X2Config(tdc_time_out=63))
+    assert vals == cp.expected(pkg, X, p) and np.array_equal(cp.rebuild(pkg, X, p, vals), xp.reference(W, X, a))
+    two = cp.layer_program(pkg, X, blocks=2)
+    assert p.counts["estimated_cycles"] * 20 < two.counts["estimated_cycles"]        # many crossbars at once
+
+
+def test_crossbar_count_is_one_setting(tmp_path, monkeypatch):
+    import x2c.commands.chip as C
+    o = tmp_path / "x2_overrides.json"
+    C.set_crossbars(64, o)
+    assert json.loads(o.read_text())["blocks"]["value"] == 64 and xf.value("blocks", o) == 64
+    C.set_crossbars(512, o)                                                         # the fact's own value: no override
+    assert not o.exists() and xf.value("blocks", o) == 512
+    with pytest.raises(SystemExit):
+        C.set_crossbars(0, o)
+
+
+def test_one_yolo26n_layer_runs_on_the_crossbars_as_the_mapping_file_says(tmp_path):
+    """G89: x2c layer. Layer 96 (Conv2D_95: 4 filters, 16 channels, 1x1, 20 x 20) is small enough to run here: one PE
+    of 4 filters on 1 crossbar, every output value equal to TFLite's."""
+    pytest.importorskip("ai_edge_litert")
+    pytest.importorskip("PIL")
+    from x2c.commands import layer as Lc
+    try:
+        rep, out = Lc.run(96, out=tmp_path / "l96")
+    except (FileNotFoundError, StopIteration) as e:
+        pytest.skip(f"BMsemi_Model files not available: {e}")
+    assert rep["name"] == "Conv2D_95" and rep["exact"] and rep["differs_from_tflite"] == 0
+    assert (rep["pes"], rep["crossbars"], rep["positions"]) == (1, 1, 400) and rep["output_shape"] == [20, 20, 4]
+    assert sorted(p.name for p in out.iterdir()) == sorted(rep["files"])
+    with pytest.raises(SystemExit, match="layers 1..102"):
+        Lc.run(103, out=tmp_path / "bad")
+
+
+def test_mapped_run_is_a_workflow_choice_and_in_the_summary(tmp_path, monkeypatch):
+    yaml = pytest.importorskip("yaml")
+    wf = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/team.yml").read_text())
+    ins = wf[True]["workflow_dispatch"]["inputs"]
+    assert "mapped" in ins["run"]["options"] and ins["layers"]["default"] == "all" and len(ins) <= 10   # GitHub's limit
+    step = next(s for s in wf["jobs"]["run"]["steps"] if s.get("if") == "env.RUN == 'mapped'")
+    assert 'x2c mapped "$M" --layers "$LAYERS"' in step["run"] and "file) M=\"$MODEL_FILE\"" in step["run"]
+    import sys as _s
+    _s.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tools import collect_results as C
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    d = tmp_path / "deploy/yolo26n/mapped"
+    d.mkdir(parents=True)
+    (d / "report.json").write_text(json.dumps({"model": "yolo26n", "input": "bus.jpg", "layers_run": 102, "layers_in_file": 102,
+                                               "exact_layers": 102, "all_exact": True, "output_values": 17505600,
+                                               "differs_from_tflite": 0, "max_crossbars_one_layer": 96, "crossbars_hardware": 512,
+                                               "layers_with_c_waves": 60, "layers_more_crossbars_than_file": [36, 89]}))
+    C.main(["--run", "mapped", "--out", "results", "--expect", "deploy/yolo26n/mapped/report.json"])
+    md = (tmp_path / "results/summary.md").read_text()
+    assert "| yolo26n | bus.jpg | 102 of 102 | ✅ 102/102 | 17,505,600 | 96 of 512 crossbars | 60 | layers 36, 89 |" in md
+
+
+def _write_mapping(g, path, filters_per_pe=8, row_fold=64):
+    """A mapping file in the team's MAESTRO format for any .tflite (what every model's file looks like)."""
+    import x2c.verification.tflite as T
+    kind = {"CONV_2D": "Conv", "DEPTHWISE_CONV_2D": "DepthwiseConv", "FULLY_CONNECTED": "FC", "TRANSPOSE_CONV": "TransposeConv"}
+    out = ["Network Test_AutoMapped {"]
+    for i, op in enumerate(o for o in g.ops if o.type in T.CONV_OPS):
+        a = T.matrix_attrs(g, op)
+        C = a["C"] // a["groups"]
+        taps = C * a["R"] * a["S"]
+        rf = min(row_fold, taps)
+        cf = -(-taps // rf)
+        kg = -(-a["K"] // filters_per_pe)
+        if op.type in ("CONV_2D", "DEPTHWISE_CONV_2D"):
+            Y = g.tensors[op.inputs[0]].shape[1]
+            st = op.options["stride"][0]
+        else:
+            Y, st = 1, 1
+        out += [f"    Layer L{i} {{", f"        Type: {kind[op.type]}", f"        Stride {{ X: {st}, Y: {st} }}",
+                f"        Dimensions {{ K: {a['K']}, C: {C}, R: {a['R']}, S: {a['S']}, Y: {Y}, X: {Y} }}",
+                "        Dataflow {", f"            // Optimized cost: {taps * 10} cycles; loop order K->C->RSYX.",
+                f"            // K groups={kg}, C folds={cf}, C waves={cf}, row fold={rf}.",
+                f"            SpatialMap({filters_per_pe},{filters_per_pe}) K;", "        }", "    }", ""]
+    path.write_text("\n".join(out + ["}"]) + "\n")
+
+
+def test_any_model_runs_on_the_crossbars_from_its_own_mapping_file(tmp_path):
+    """G90: not only YOLO26n. The Keras MobileNetV2 test model (conv, depthwise, 1x1 and a fully connected layer) with
+    a mapping file in the same format: checked against the model, layers run as mapped, every value equal to TFLite."""
+    pytest.importorskip("ai_edge_litert")
+    pytest.importorskip("PIL")
+    import shutil
+    import x2c.compiler.maestro as M
+    import x2c.frontend.sources as S
+    from x2c.commands import mapped as Mp
+    from tests.helpers import FIXTURES
+    tfl = tmp_path / "kmv2.tflite"
+    shutil.copy(FIXTURES / "tflite" / "keras_mobilenet_v2.tflite", tfl)
+    g = S.load(tfl)
+    _write_mapping(g, tmp_path / "kmv2.m")                                # found next to the .tflite
+    assert M.mapping_for(str(tfl)) == tmp_path / "kmv2.m"
+    m = M.load(tmp_path / "kmv2.m")
+    assert M.check(m, 512)[0] == [] and M.match(g, m["layers"]) == [] and len(m["layers"]) == 53
+    from PIL import Image
+    img = tmp_path / "pic.png"
+    Image.fromarray(np.random.default_rng(90).integers(0, 256, size=(120, 160, 3), dtype=np.uint8)).save(img)
+    rep, out = Mp.run(str(tfl), "1,2,52,53", str(img), out=tmp_path / "o")
+    assert rep["all_exact"] and rep["layers_run"] == 4
+    kinds = {r["op_type"] for r in rep["layers"]}
+    assert kinds == {"CONV_2D", "DEPTHWISE_CONV_2D", "FULLY_CONNECTED"}
+    big = next(r for r in rep["layers"] if r["layer"] == 52)                  # 1280 filters, 112 rows: 160 PEs
+    assert big["crossbars"] == 160 * 2 and big["fits"] and big["c_waves"] == 2        # 64-row folds: 2 crossbars each
+    bad = (tmp_path / "kmv2.m").read_text().replace("K: 10, C: 1280", "K: 12, C: 1280")
+    (tmp_path / "kmv2.m").write_text(bad)
+    with pytest.raises(SystemExit, match="cannot run"):
+        Mp.run(str(tfl), "53", str(img), out=tmp_path / "o2")

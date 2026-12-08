@@ -65,9 +65,13 @@ def apply(sums, p):
 # chip_program: Deployment package: the exact operations a host sends to the chip's X2 engine for one model, as bytes.
 # ====================================================================================================
 
-OP_CMD, OP_CLEAR, OP_READ, OP_END = 1, 2, 3, 15
-OP_NAMES = {OP_CMD: "CMD", OP_CLEAR: "CLEAR", OP_READ: "READ", OP_END: "END"}
+OP_CMD, OP_CLEAR, OP_READ, OP_SELECT, OP_END = 1, 2, 3, 4, 15
+OP_NAMES = {OP_CMD: "CMD", OP_CLEAR: "CLEAR", OP_READ: "READ", OP_SELECT: "SELECT", OP_END: "END"}
 ENGINE_DESIGN = "x2_engine2"          # the two-block engine with 1-bit cells (x2c build --example x2_engine2)
+BUILT_ENGINE_BLOCKS = 2               # crossbars the built engine (x2_engine2.v) drives: the fabric's 2 RERAM BELs
+# G87/G88: the hardware has hw x2.blocks crossbars (512). A crossbar b is addressed as pair b >> 1 (SELECT, sent only
+# when the pair changes) and b & 1 (the block bit of CMD / CLEAR / READ, as before). A program on crossbars 0 and 1 has
+# no SELECT, so its bytes are exactly the built engine's; SELECT is for the 512-crossbar interface (hardware team).
 ENGINE_SPLIT = {1: 8, 4: 4}           # x2_engine2.v SPLIT: the shift of input slice 1 for each CELL_BITS
 IDLE_CLOCKS = 8
 HOST_PROTOCOL = {
@@ -76,6 +80,9 @@ HOST_PROTOCOL = {
     "CLEAR": f"wait idle[bank]=1 for {IDLE_CLOCKS} clocks; one clock: acc_sel={{bank,000}}, acc_clear=1",
     "READ": f"wait idle[bank]=1 for {IDLE_CLOCKS} clocks; acc_sel={{bank,acc}}; acc_byte with byte_sel=0,1,2,3 is the "
             "int32, least significant byte first (READ_REG=1 designs: wait one clock after acc_sel)",
+    "SELECT": "set the crossbar-pair register to the op's pair (bits 0-26): the next CMD / CLEAR / READ address crossbars "
+              "2*pair and 2*pair+1. Not in the built engine x2_engine2.v (pair 0 only); the 512-crossbar interface is the "
+              "hardware team's",
     "END": "stop",
 }
 
@@ -105,6 +112,12 @@ def op_read(bank, acc):
     return OP_READ << 28 | (bank & 1) << 27 | acc << 24
 
 
+def op_select(pair):
+    if not 0 <= pair < (1 << 27):
+        raise ValueError(f"crossbar pair {pair} out of range")
+    return OP_SELECT << 28 | pair
+
+
 def op_end():
     return OP_END << 28
 
@@ -117,6 +130,8 @@ def decode_op(v):
         return {"op": "CLEAR", "bank": v >> 27 & 1}
     if op == OP_READ:
         return {"op": "READ", "bank": v >> 27 & 1, "acc": v >> 24 & 7}
+    if op == OP_SELECT:
+        return {"op": "SELECT", "pair": v & ((1 << 27) - 1)}
     if op == OP_END:
         return {"op": "END"}
     raise ValueError(f"unknown op {v:#010x}")
@@ -142,7 +157,7 @@ class LayerProgram:
     name: str
     ops: list                          # 32-bit ops, END last
     reads: list                        # per READ, in order: (tile, position, accumulator)
-    tile_blocks: list                  # X2 block of each tile
+    tile_blocks: list                  # X2 crossbar of each tile (0 .. blocks-1)
     counts: dict = field(default_factory=dict)
 
 
@@ -157,10 +172,12 @@ def _queues(pkg, X, layout):
     nacc = pkg.hw["x2"]["cols"] // xp.cells_per_weight(pkg.hw)
     n_slices = -(-8 // pkg.input_split_bits)
     q, reads, blocks = {0: [], 1: []}, {0: [], 1: []}, []
-    state = {b: np.zeros_like(pkg.cells[0]) for b in (0, 1)}
+    state = {}
     for ti in range(pkg.tiles):
         b = layout(ti)
         blocks.append(b)
+        q.setdefault(b, []); reads.setdefault(b, [])
+        state.setdefault(b, np.zeros_like(pkg.cells[0]))
         for m, r, c, p, l, a in xp.program_commands(pkg, ti, state[b]):
             q[b].append((op_cmd(b, 0, cmd_word(m, r, c, p, l, a)), "program"))
         state[b] = pkg.cells[ti].copy()
@@ -176,64 +193,99 @@ def _queues(pkg, X, layout):
 
 
 def _merge(q, reads):
-    """One host stream from the two block queues: each step takes the op that can start first (a time estimate with the
-    schedule's costs), so one block is programmed while the other computes. Any merge that keeps each block's own order
-    gives the same results; only the time differs."""
+    """One host stream from the block queues: each step takes the op that can start first (a time estimate with the
+    schedule's costs), so some blocks are programmed while others compute. Any merge that keeps each block's own order
+    gives the same results; only the time differs. A SELECT goes in front of an op whose crossbar pair differs from the
+    last one sent (never for crossbars 0 and 1: the built engine's bytes are unchanged)."""
+    import heapq
     cost = {"program": xp.PROGRAM_CMD, "beat": xp.BEAT, "last": xp.BEAT + xp.MVM}
     host_time = {"program": 2, "beat": 2, "last": 2, "clear": IDLE_CLOCKS + 1, "read": IDLE_CLOCKS + 4}
-    i, busy, now = {0: 0, 1: 0}, {0: 0, 1: 0}, 0
-    ri = {0: 0, 1: 0}
-    ops, order = [], []
-    while i[0] < len(q[0]) or i[1] < len(q[1]):
-        ready = [(max(now, busy[b]), b) for b in (0, 1) if i[b] < len(q[b])]
-        start, b = min(ready)
+    live = sorted(b for b in q if q[b])
+    i, busy, ri, now = {b: 0 for b in live}, {b: 0 for b in live}, {b: 0 for b in live}, 0
+    ops, order, pair = [], [], 0
+    few = len(live) <= 2                                # the original rule, unchanged for the built engine
+    heap = [] if few else [(0, b) for b in live]       # (busy, crossbar); stale entries are skipped
+    queued = {b: 0 for b in live}                      # the busy time each crossbar's live heap entry carries
+    while (any(i[b] < len(q[b]) for b in live) if few else heap):
+        if few:
+            start, b = min((max(now, busy[b]), b) for b in live if i[b] < len(q[b]))
+        else:
+            t, b = heapq.heappop(heap)
+            if i[b] >= len(q[b]) or t != queued[b]:
+                continue
+            start = max(now, t)
+            # stay on the selected pair while one of its crossbars can start as early (fewer SELECTs, same times)
+            for c in (2 * pair, 2 * pair + 1):
+                if c != b and c in i and i[c] < len(q[c]) and max(now, busy[c]) <= start and b >> 1 != pair:
+                    heapq.heappush(heap, (t, b))
+                    b, start = c, max(now, busy[c])
+                    queued[c] = -1                    # its old heap entry is now stale
+                    break
         op, kind = q[b][i[b]]
         i[b] += 1
+        if b >> 1 != pair:
+            pair = b >> 1
+            ops.append(op_select(pair))
         ops.append(op)
         if kind == "read":
             order.append(reads[b][ri[b]])
             ri[b] += 1
         now = start + host_time[kind]
         busy[b] = start + cost.get(kind, host_time[kind])
+        if not few and i[b] < len(q[b]):
+            queued[b] = busy[b]
+            heapq.heappush(heap, (busy[b], b))
     ops.append(op_end())
     return ops, order, now
 
 
-def layer_program(pkg, X, layout=lambda ti: ti % 2):
-    """The ops for one layer and its input patches X (positions, groups, taps) uint8: tile i on block layout(i)."""
-    q, reads, blocks = _queues(pkg, np.asarray(X), layout)
+def layer_program(pkg, X, layout=None, blocks=None):
+    """The ops for one layer and its input patches X (positions, groups, taps) uint8: tile i on crossbar layout(i),
+    by default i % blocks, blocks = the hardware's crossbars (hw x2.blocks, 512). blocks=BUILT_ENGINE_BLOCKS: bytes for
+    the built two-crossbar engine (x2_engine2.v, RTL replays)."""
+    n = int(blocks or pkg.hw["x2"].get("blocks", BUILT_ENGINE_BLOCKS))
+    q, reads, used = _queues(pkg, np.asarray(X), layout or (lambda ti: ti % n))
     ops, order, est = _merge(q, reads)
-    kinds = [k for b in (0, 1) for _, k in q[b]]
+    kinds = [k for b in q for _, k in q[b]]
     counts = {"ops": len(ops), "bytes": 4 * len(ops), "program_commands": kinds.count("program"),
               "compute_beats": kinds.count("beat") + kinds.count("last"), "mvms": kinds.count("last"),
-              "clears": kinds.count("clear"), "reads": kinds.count("read"), "estimated_cycles": est}
-    return LayerProgram(pkg.name, ops, order, blocks, counts)
+              "clears": kinds.count("clear"), "reads": kinds.count("read"), "selects": sum(1 for v in ops if v >> 28 == OP_SELECT),
+              "crossbars": len(set(used)), "estimated_cycles": est}
+    return LayerProgram(pkg.name, ops, order, used, counts)
 
 
 # ---------------------------------------------------------------- checks
 def execute(ops, hw, cfg):
-    """Run a program's BYTES on a Python model of the engine (x2_engine2.v rules) and two X2 blocks (x2_golden).
-    Returns the int32 value of every READ, in order."""
+    """Run a program's BYTES on a Python model of the engine (x2_engine2.v rules) and its X2 crossbars (x2_golden), as
+    many as the program addresses (SELECT picks the pair). Returns the int32 value of every READ, in order."""
     from x2c.chip.x2 import MODE_COMPUTE, X2Golden
     cb, cpw = hw["x2"]["cell_bits"], xp.cells_per_weight(hw)
     half, nacc, split = cpw // 2, hw["x2"]["cols"] // cpw, ENGINE_SPLIT[cb]
-    blk = [X2Golden(cfg, rows=hw["x2"]["rows"], cols=hw["x2"]["cols"]) for _ in (0, 1)]
-    acc = [[0] * nacc for _ in (0, 1)]
+    blk, acc, pair = {}, {}, 0
+
+    def block(b):
+        if b not in blk:
+            blk[b] = X2Golden(cfg, rows=hw["x2"]["rows"], cols=hw["x2"]["cols"])
+            acc[b] = [0] * nacc
+        return blk[b]
     out = []
     for v in ops:
         d = decode_op(v)
-        if d["op"] == "CMD":
-            b = d["block"]
-            for r in blk[b].command(*decode_word(d["word"])) or []:
+        if d["op"] == "SELECT":
+            pair = d["pair"]
+        elif d["op"] == "CMD":
+            b = 2 * pair + d["block"]
+            for r in block(b).command(*decode_word(d["word"])) or []:
                 if r.mode != MODE_COMPUTE:
                     continue
                 slot = r.col % cpw
                 val = r.count << ((slot % half) * cb + d["slice"] * split)
                 acc[b][r.col // cpw] += -val if slot >= half else val
         elif d["op"] == "CLEAR":
-            acc[d["bank"]] = [0] * nacc
+            block(2 * pair + d["bank"]); acc[2 * pair + d["bank"]] = [0] * nacc
         elif d["op"] == "READ":
-            out.append(((acc[d["bank"]][d["acc"]] + (1 << 31)) % (1 << 32)) - (1 << 31))      # the engine's int32
+            block(2 * pair + d["bank"])
+            out.append(((acc[2 * pair + d["bank"]][d["acc"]] + (1 << 31)) % (1 << 32)) - (1 << 31))      # the engine's int32
         else:
             break
     return out

@@ -248,7 +248,7 @@ def rtl_replay(path, rows, n, x, seed, say):
         L = T.conv_layer(g, op, it.get_tensor(op.inputs[0])[0])
         pkg = xp.pack_layer("layer", {k: L["attrs"][k] for k in ("K", "C", "R", "S", "groups")}, L["w"], hw)
         P = L["u"][np.sort(np.random.default_rng(seed).choice(L["u"].shape[0], size=2, replace=False))]
-        prog = cp.layer_program(pkg, P)
+        prog = cp.layer_program(pkg, P, blocks=cp.BUILT_ENGINE_BLOCKS)      # the RTL engine: 2 crossbars
         vals, cycles, bad = sim.run(f"op{op.index}", prog.ops)
         ok = bad is None and vals == cp.execute(prog.ops, hw, cfg) and np.array_equal(cp.rebuild(pkg, P, prog, vals), _sums(L, P))
         r["rtl"] = {"exact": bool(ok), "cycles": cycles, "tiles": pkg.tiles}

@@ -114,6 +114,32 @@ CELL_BITS = 4
 DEEPGATE = "BMsemi_Model/projects/1_foundation/PE/variants/deep_gate/Crossbar_array.py"
 
 
+def set_crossbars(n, path=None):
+    """The crossbar count, saved as an override of the chip/x2.py fact 'blocks' (G88). n = the fact's own value removes
+    the override."""
+    import x2c.chip.x2 as x2_facts
+    if not 1 <= int(n) <= 1 << 20:
+        raise SystemExit(f"--crossbars {n}: must be between 1 and {1 << 20}")
+    p = Path(path or x2_facts.OVERRIDES)
+    over = x2_facts.load_overrides(p)
+    if int(n) == x2_facts.FACTS["blocks"]["value"]:
+        over.pop("blocks", None)
+    else:
+        over["blocks"] = {"value": int(n), "status": "decision",
+                          "source": f"x2c chip config --crossbars {int(n)} (the hardware's X2 crossbar count)"}
+    if over:
+        p.write_text(json.dumps(over, indent=2) + "\n", encoding="utf-8")
+    elif p.is_file():
+        p.unlink()
+    print(f"X2 crossbars: {int(n)} ({'override in ' + p.name if 'blocks' in over else 'the chip/x2.py fact, no override'})")
+
+
+def x2_blocks():
+    """X2 crossbars the compiler maps onto (G87: 512 by the hardware design; the fabric itself instantiates 2)."""
+    import x2c.chip.x2 as x2_facts
+    return x2_facts.value("blocks")
+
+
 def build(profile, cell_bits=CELL_BITS):
     x2, fab, io = profile["x2"], profile["fabric"]["resources"], profile["io"]
     bm = x2["behavioral_model"]["parameters"]
@@ -123,13 +149,14 @@ def build(profile, cell_bits=CELL_BITS):
                    f"(input digest {profile['source']['input_digest'][:16]}); weights.magnitude_bits and "
                    "weights.sign_factor follow BMsemi_Model DeepGate and are not stated by the chip repo"),
         "x2": {
-            "rows": x2["rows"], "cols": x2["cols"], "blocks": x2["count"], "sites": x2["sites"],
+            "rows": x2["rows"], "cols": x2["cols"], "blocks": x2_blocks(), "fabric_bels": x2["count"], "sites": x2["sites"],
             "cell_bits": cell_bits, "input_bits": x2["pwm_bits"],
             "result_count_bits": next(f["width"] for f in x2["behavioral_model"]["result_format_msb_first"] if f["field"] == "count"),
             "timing_cycles": {"read": bm["READ_DELAY"], "program": bm["PROGRAM_DELAY"], "compute": bm["COMPUTE_DELAY"]},
             "basis": {
                 "rows/cols": "2**width(ROW_INDEX/COL_INDEX) in RERAM_CIM_32x32.v; array_state[0:31] in " + BEHAV,
-                "blocks": "two RERAM_CIM_32x32 BELs in .FABulous/bel.txt (X20Y6, X20Y14)",
+                "blocks": f"X2 crossbars the compiler maps onto: {x2_blocks()} (chip/x2.py fact 'blocks' = 512, the hardware design, 2026-12-07; change with x2c chip config --crossbars N)",
+                "fabric_bels": "two RERAM_CIM_32x32 BELs in .FABulous/bel.txt (X20Y6, X20Y14): what the built engine drives",
                 "cell_bits": (f"{cell_bits}: DECISION (user, 2026-11-13) to follow BMsemi DeepGate 4-bit banks "
                               f"({DEEPGATE} l.127, 165). NOT what the chip repo models: its behavioral X2 computes with "
                               f"1-bit cells ({BEHAV} l.802, l.847-848), so 4-bit plans cannot be checked in that "
@@ -173,7 +200,13 @@ def main_config(argv=None):
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--cell-bits", type=int, choices=(1, 4), default=CELL_BITS,
                     help="bits per X2 cell: 4 = decision following BMsemi DeepGate (default), 1 = chip behavioral model")
+    ap.add_argument("--crossbars", type=int, default=None,
+                    help="set the number of X2 crossbars (the one setting the compiler, the schedule, A1 and the chip "
+                         "program follow): saved in config/x2_overrides.json, then this file is rewritten. Without it: "
+                         "the chip/x2.py fact (512) or its override")
     a = ap.parse_args(argv)
+    if a.crossbars is not None:
+        set_crossbars(a.crossbars)
     profile = json.loads(PROFILE.read_text(encoding="utf-8"))
     text = json.dumps(build(profile, a.cell_bits), indent=2) + "\n"
     if a.check:

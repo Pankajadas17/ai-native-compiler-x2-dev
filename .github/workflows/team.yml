@@ -9,6 +9,10 @@
 #             model)
 #   model     one model end to end (convert if needed, deploy, run): a team model, all of them, or a file of this repo;
 #             calib = calibration pictures/.npy for an .onnx/.keras file (empty: random values, a poor INT8 model)
+#   mapped    a model's layers (field layers: all, N, N-M) on the X2 crossbars exactly as ITS MAPPING FILE says
+#             (config/mappings/<model>.m, or <model>.m next to model_file), on the team's bus.jpg (or input), each
+#             checked value by value against TFLite: deploy/<model>/mapped/report.json, and for up to 5 layers
+#             deploy/<model>/layers/layer<N>/ (output, feature maps, crossbar cells). model = yolo26n (all) or file. Free
 #   proof     the SEPARATE proof that the agents work, on PLANTED bugs (never part of the other choices): the fix agent
 #             on a planted sign bug, then x2c eval agents (A1 plans, A2 Verilog, A3 on 12 planted bugs, A4 on 29).
 #             llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money; repeat N runs
@@ -30,7 +34,7 @@ on:
       run:
         description: "what to run"
         type: choice
-        options: [full, tests, pipeline, demo, model, proof]
+        options: [full, tests, pipeline, demo, model, proof, mapped]
         default: full
       model:
         description: "model and full: which model (file = the path in model_file)"
@@ -63,6 +67,10 @@ on:
         description: "proof: OpenRouter model name (empty = qwen/qwen3-coder)"
         type: string
         default: ""
+      layers:
+        description: "mapped: which layers of the model's mapping file: all, N, N-M or 1-10,20 (1 = the first, on 2 crossbars for YOLO26n)"
+        type: string
+        default: "all"
       repeat:
         description: "proof: run the agents N times for each agent's rate and range; costs N times one run"
         type: choice
@@ -85,6 +93,7 @@ jobs:
       LLM: ${{ inputs.llm || 'mock' }}
       LLM_MODEL: ${{ inputs.llm_model }}
       REPEAT: ${{ inputs.repeat || '1' }}
+      LAYERS: ${{ inputs.layers || 'all' }}
       MODEL_CHOICE: ${{ inputs.model || 'all' }}
       MODEL_FILE: ${{ inputs.model_file }}
       INPUT: ${{ inputs.input }}
@@ -155,6 +164,19 @@ jobs:
           set -o pipefail
           F=$(uv run python -c "from tests.helpers import FIXTURES; print(FIXTURES)")
           uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model "$F/tflite/keras_mobilenet_v2.tflite" --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/06_any_model.txt
+      - name: "Mapped (a model's layers on the X2 crossbars, as its mapping file says)"
+        if: env.RUN == 'mapped'
+        run: |
+          mkdir -p demo_logs
+          case "$MODEL_CHOICE" in
+            file) M="$MODEL_FILE";;
+            all|yolo26n) M=yolo26n;;
+            *) echo "::error::model $MODEL_CHOICE has no mapping file (mapped: yolo26n, or file = a .tflite with its .m)"; exit 1;;
+          esac
+          IMG=(); if [ -n "$INPUT" ]; then IMG=(--image "$INPUT"); fi
+          set -o pipefail
+          uv run --with ai-edge-litert==2.4.1 --with pillow x2c mapped "$M" --layers "$LAYERS" "${IMG[@]}" 2>&1 | tee demo_logs/mapped.txt
+          echo "EXPECT=deploy/$(basename "$M" .tflite)/mapped/report.json" >> "$GITHUB_ENV"
       - name: Model (one model, or all of them)
         if: env.RUN == 'model' || (env.RUN == 'full' && (success() || failure()))
         run: |

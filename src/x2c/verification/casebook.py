@@ -17,6 +17,7 @@ chain use a different A3 path and are not captured yet.
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ from x2c import paths
 from x2c.verification.debug import CAUSE_IDS
 
 INBOX = paths.ROOT / "reports" / "a3_inbox"
+_REAL_INBOX = INBOX
 CASES = paths.ROOT / "tests" / "data" / "a3_cases"
 
 
@@ -33,7 +35,11 @@ def _id(report):
 
 
 def capture(report_path, source, rules_alone=None, a3_cause=None, a3_reason=None):
-    """Save a real failing report to the inbox (once: the same report twice is one case). Never raises."""
+    """Save a real failing report to the inbox (once: the same report twice is one case). Never raises.
+    Not a real failure, so never saved (G85; GitHub run #50 had 4 planted cases in the inbox): a planted bug
+    (X2C_PLANTED_BUG is set, as x2c fix --demo-bug does), or the test suite writing to the project's own inbox."""
+    if os.environ.get("X2C_PLANTED_BUG") or (os.environ.get("PYTEST_CURRENT_TEST") and INBOX == _REAL_INBOX):
+        return None
     try:
         report = json.loads(Path(report_path).read_text(encoding="utf-8"))
         cid = _id(report)

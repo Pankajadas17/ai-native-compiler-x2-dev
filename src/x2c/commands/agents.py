@@ -188,6 +188,18 @@ def main_eval_a1(argv=None):
     rows, t_all = [], time.time()
     for wl in wls:
         t0 = time.time()
+        if wl.id == "bm_yolo26n_int8":               # G87: YOLO26n is mapped by the team's file, not by A1
+            from x2c.compiler.maestro import team_plan
+            tp = team_plan("yolo26n")
+            if tp is not None:
+                t = tp["totals"]
+                rows.append({"graph": wl.id, "legal": tp["legal"], "verdict": "team mapping file (A1 not run)",
+                             "plan_source": "team mapping file", "schedule_source": None, "vs_one_block_percent": None,
+                             "latency_cycles": t["cost_cycles"], "code_best_cycles": None, "llm_cycles": None, "cost_usd": None,
+                             "pes_busiest_layer": t["max_pes_one_layer"], "pes_all_layers": t["active_pes"], "seconds": 0})
+                print(f"{wl.id:34} plan {'legal' if tp['legal'] else 'NOT LEGAL'} | the team's mapping file: "
+                      f"{t['max_pes_one_layer']} of {t['crossbars']} crossbars in the busiest layer (A1 not run)", flush=True)
+                continue
         llm = {"mock": MockMappingLLM, "openrouter": lambda: OpenRouter(model=a.model), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
         try:
             out = run_mapping_agent(llm, build_ir(repo, wl), hw, log_path=f"reports/eval_a1_logs/{wl.id}.jsonl")
@@ -508,7 +520,7 @@ def main_eval_a3(argv=None):
         d = out["diagnosis"] or {}
         got = d.get("cause_id")
         rules_said.append((out.get("rule_based_baseline") or ["unknown"])[0])
-        answers.append({"bug": label, "case": f"eval_a3_case_{i:02d}", "truth": truth, "llm_cause": got, "confidence": d.get("confidence"),
+        answers.append({"bug": label, "planted": faults.planted(label), "case": f"eval_a3_case_{i:02d}", "truth": truth, "llm_cause": got, "confidence": d.get("confidence"),
                         "explanation": d.get("explanation"), "proposed_fix": d.get("proposed_fix"),
                         "next_check": d.get("next_check"), "system_cause": out["final_cause"],
                         "system_source": out["final_cause_source"], "llm_error": out["llm_error"],
@@ -638,12 +650,14 @@ def main_eval_a4(argv=None):
         write_summary(setup_error="no valid specs were produced")
         sys.exit("no valid specs were produced")
 
-    rows = []
+    rows, caught_by = [], []
     for label, fault, family in CATALOGUE:
         fixed = run_all(x2_fn=fault, report_path=f"reports/_tg_fixed_{label}.json")
         tools.reset_generated()
         gen = tools.run_generated_tests(specs, report_path=f"reports/_tg_gen_{label}.json", x2_fn=fault)
         rows.append((label, family, fixed["total"] - fixed["passed"], fixed["total"], len(gen["failed"]), gen["total"]))
+        caught_by.append([str((t.get("name") or t.get("id") or t.get("spec") or t) if isinstance(t, dict) else t)[:80]
+                          for t in gen["failed"][:3]])
 
     print(f"\n{'injected bug':24} {'family':8} {'fixed suite':>12} {'generated':>11}")
     for r in rows:
@@ -653,7 +667,9 @@ def main_eval_a4(argv=None):
     f_ok = [r[0] for r in rows if r[2] > 0]; g_ok = [r[0] for r in rows if r[4] > 0]
     print(f"\nbugs detected - fixed suite: {len(f_ok)}/{n} | generated tests: {len(g_ok)}/{n} | either: {len(set(f_ok) | set(g_ok))}/{n}")
     write_summary(bugs=n, fixed_detected=len(f_ok), generated_detected=len(g_ok), either_detected=len(set(f_ok) | set(g_ok)),
-                  only_generated=sorted(set(g_ok) - set(f_ok)))
+                  only_generated=sorted(set(g_ok) - set(f_ok)),
+                  rows=[{"bug": r[0], "family": r[1], "planted": faults.planted(r[0]), "fixed_suite_failed": [r[2], r[3]],
+                         "generated_failed": [r[4], r[5]], "caught_by_generated": c} for r, c in zip(rows, caught_by)])
     print(f"missed by the fixed suite but caught by generated tests: {sorted(set(g_ok) - set(f_ok))}")
     print(f"missed by both: {sorted(set(r[0] for r in rows) - set(f_ok) - set(g_ok))}")
     print("[evidence level: Python behavioral simulation; the bug catalogue was written by us, so this measures test-suite "

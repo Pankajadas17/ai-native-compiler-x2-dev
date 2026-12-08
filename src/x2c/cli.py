@@ -55,6 +55,9 @@ GROUPS = {
         "chip profile": ("commands.chip:main_profile", ANY, "chip resources read from sky130-reram-fpga -> config/chip_profile.json"),
         "chip config": ("commands.chip:main_config", ANY, "config/hardware_config.json for A1"),
         "chip costs": ("chip.fabric:main_costs", ANY, "measured fabric cost per block (engine, relu, add, requant)"),
+        "mapped": ("commands.mapped:main", ANY, "a model's layers on the X2 crossbars as its mapping file says (any model, all or some layers), checked against TFLite"),
+        "layer": ("commands.layer:main", ANY, "one YOLO26n layer on the X2 crossbars as the team's mapping file says, checked against TFLite"),
+        "mapping": ("compiler.maestro:main", ANY, "a team mapping file (.m): checked against the crossbars and the model (YOLO26n's mapping)"),
         "backend": ("chip.backends:main_backend", ANY, "X2 software models behind one contract (ours; the team's Neuromorphic_X1 with $BM_X1_REPO), each checked exact"),
     },
     "Agents": {

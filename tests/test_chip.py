@@ -813,8 +813,10 @@ def hw_file():
     return hw
 
 
-def with_cells(hw, bits):
-    h = copy.deepcopy(hw); h["x2"]["cell_bits"] = bits
+def with_cells(hw, bits, blocks=2):
+    """blocks=2: the plan mechanics below are checked on the 2 X2 the fabric instantiates (small graphs, where 2
+    blocks make the resident/streamed choice matter); the configured 512 is checked in test_x2.py (G87)."""
+    h = copy.deepcopy(hw); h["x2"]["cell_bits"] = bits; h["x2"]["blocks"] = blocks
     return h
 
 
@@ -853,7 +855,8 @@ def graph():
 def test_hardware_config_comes_from_the_chip_profile(hw_file):
     hw = hw_file
     prof = json.loads((SPEC / "chip_profile.json").read_text())
-    assert (hw["x2"]["rows"], hw["x2"]["cols"], hw["x2"]["blocks"]) == (prof["x2"]["rows"], prof["x2"]["cols"], prof["x2"]["count"]) == (32, 32, 2)
+    assert (hw["x2"]["rows"], hw["x2"]["cols"], hw["x2"]["fabric_bels"]) == (prof["x2"]["rows"], prof["x2"]["cols"], prof["x2"]["count"]) == (32, 32, 2)
+    assert hw["x2"]["blocks"] == 512 and "512" in hw["x2"]["basis"]["blocks"]        # G87: the hardware design's crossbars
     assert hw["x2"]["cell_bits"] == 4 and "DECISION" in hw["x2"]["basis"]["cell_bits"] and "1-bit" in hw["x2"]["basis"]["cell_bits"]
     assert hw["x2"]["input_bits"] == 8 and hw["x2"]["result_count_bits"] == 14
     assert hw["x2"]["timing_cycles"] == {"read": 160, "program": 360, "compute": 450}
@@ -1227,13 +1230,15 @@ def test_the_bytes_compute_the_layer_exactly(hw1, a):
     assert got == cp.expected(pkg, X, prog)
     assert np.array_equal(cp.rebuild(pkg, X, prog, got), xp.reference(W, X, a))
     assert prog.ops[-1] == cp.op_end() and prog.counts["reads"] == len(prog.reads)
-    assert set(prog.tile_blocks) == ({0, 1} if pkg.tiles > 1 else {0})          # tiles alternate over both X2 blocks
+    assert prog.tile_blocks == [ti % hw1["x2"]["blocks"] for ti in range(pkg.tiles)]   # tile i on crossbar i % crossbars
+    two = cp.layer_program(pkg, X, blocks=2)                                     # the built engine: both X2 blocks
+    assert set(two.tile_blocks) == ({0, 1} if pkg.tiles > 1 else {0}) and two.counts["selects"] == 0
 
 
 def test_each_block_keeps_its_own_order(hw1):
     """The merge only interleaves the two blocks: per block, the ops are exactly the single-queue order."""
     pkg, _, X = layer(hw1, SHAPES[0], 3, 4)
-    prog = cp.layer_program(pkg, X)
+    prog = cp.layer_program(pkg, X, blocks=2)                                    # the built engine's two blocks
     q, _, _ = cp._queues(pkg, X, lambda ti: ti % 2)
     for b in (0, 1):
         mine = [v for v in prog.ops[:-1] if (v >> 27) & 1 == b]

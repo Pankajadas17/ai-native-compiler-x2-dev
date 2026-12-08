@@ -2536,3 +2536,18 @@ def test_describe_schedule_lists_tile_costs_as_runs_and_loses_nothing():
     assert [x["count"] for x in r] == [3, 1, 2] and sum(x["count"] for x in r) == len(costs)
     expand = [(x["program_cycles_upper"], x["compute_cycles"]) for x in r for _ in range(x["count"])]
     assert expand == [(c["program"], c["compute"]) for c in costs]
+
+
+def test_planted_bugs_and_the_test_suite_never_fill_the_real_casebook(tmp_path, monkeypatch):
+    """GitHub run #50: 4 planted cases (the test suite's injected deploy bugs and the fix demo) landed in reports/a3_inbox,
+    where they would read as real failures. Only real failures are saved now."""
+    import json as _j
+    from x2c.verification import casebook as _cb
+    rep = tmp_path / "r.json"
+    rep.write_text(_j.dumps({"results": [{"passed": False}], "total": 1}))
+    assert _cb.INBOX == _cb._REAL_INBOX and _cb.capture(rep, "deploy test") is None       # pytest + the real inbox
+    monkeypatch.setattr(_cb, "INBOX", tmp_path / "inbox")
+    monkeypatch.setenv("X2C_PLANTED_BUG", "sign")
+    assert _cb.capture(rep, "fix demo") is None and _cb.inbox() == []                    # a planted bug, anywhere
+    monkeypatch.delenv("X2C_PLANTED_BUG")
+    assert _cb.capture(rep, "a real one") is not None and len(_cb.inbox()) == 1

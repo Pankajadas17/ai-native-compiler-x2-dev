@@ -873,3 +873,48 @@ def validate_compiler_graph(repo, graph_rel=GRAPH, layers_rel=LAYERS):
     errors += layer_mismatch
     return {"ok": not errors, "errors": errors, "node_count": len(nodes), "ops": dict(sorted(ops.items())),
             "layers_checked": len(repo.read_json(layers_rel)["layers"])}
+
+
+# ---- what each planted bug does, in plain words (G86: the proof run's log, results/PROOF.md) ----
+PLANTED = {
+    "sign_flip": "every output has the wrong sign (y = -y)",
+    "off_by_one": "every output is 1 too big (y + 1)",
+    "doubled": "every output is twice as big (2y)",
+    "transposed_output": "the output comes back with rows and columns swapped",
+    "transposed_weights": "the weight matrix is programmed sideways (B transposed)",
+    "drop_last_fold": "the mapper forgets the last row-fold of a big layer, so its partial sum is never added",
+    "drop_last_output_channel": "the mapper leaves out the last filter (output channel)",
+    "clipped_output": "outputs are clipped to -20..20",
+    "stale_accumulator": "each output row also carries the previous row's result (accumulator not cleared)",
+    "swap_first_two_columns": "output columns 0 and 1 are swapped",
+    "int8_wraparound": "outputs wrap around at 8 bits (200 becomes -56)",
+    "zero_last_row": "the last output row is all zeros",
+    "wrap16": "the sum wraps at 16 bits: only outputs of 32,768 or more go wrong",
+    "long_k": "the last weight row is ignored, only when the inner dimension is longer than 8",
+    "int8_min_clamp": "the value -128 is read as -127",
+    "row_shift": "results arrive one row late (a pipeline register too many)",
+    "column_shift": "the column address is off by one",
+    "first_column_copied": "column 1 shows column 0's result",
+    "second_half_doubled": "the second half of the columns is doubled (wrong shift for one bank)",
+    "last_column_zero": "the last output column is zero",
+    "output_lsb_lost": "the lowest bit of every output is lost",
+    "relu_applied": "a ReLU is applied where none belongs (negatives become 0)",
+    "abs_output": "negative outputs come out positive",
+    "negatives_off_by_one": "negative outputs are 1 too small",
+    "cap_14bit": "the 14-bit column-count limit leaks into the output (clipped to +-8191)",
+    "negative_bank_lost": "the negative cell bank is never programmed (negative weights become 0)",
+    "positive_bank_lost": "the positive cell bank is never programmed (positive weights become 0)",
+    "input_lsb_lost": "the lowest bit of every input is lost",
+    "weight_lsb_lost": "the lowest bit of every weight is lost",
+    "input_msb_lost": "the 64s digit of large inputs is lost",
+    "rows_beyond_16_lost": "weight rows after the 16th are never programmed",
+}
+
+
+def planted(label):
+    """Plain description of a planted bug from its benchmark label (UNSEEN_x, HOLDOUT_x, LATENT_x, EXT_x, mapper_x)."""
+    key = label
+    for p in ("UNSEEN_", "HOLDOUT_", "LATENT_", "EXT_", "mapper_"):
+        if key.startswith(p):
+            key = key[len(p):]
+    return PLANTED.get(key, PLANTED.get(key.lower(), "(no description)"))

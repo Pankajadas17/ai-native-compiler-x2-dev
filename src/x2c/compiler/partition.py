@@ -8,7 +8,7 @@ mapper) and boundary traffic (through a different code path than the baseline) i
 Two views of every plan:
   * compiler view: tile counts on the BMsemi compiler's 64-row geometry (hw["compiler_v2"]), checked against the
     compiler's own compiler_expected_tiles. This proves the compiler artifact is read correctly. It is NOT the chip.
-  * chip view (plan["chip"]): the real X2 from sky130-reram-fpga (32 x 32, 1-bit cells, 2 blocks): tiles per layer,
+  * chip view (plan["chip"]): the real X2 from sky130-reram-fpga (32 x 32, 1-bit cells, hw x2.blocks blocks: 512 since G87): tiles per layer,
     which layers stay programmed, and behavioral-model cycle estimates. validate_partition recomputes it.
 
 eFPGA view (plan["efpga"], G19): the blocks the plan needs (X2 engine, requant, add, relu), their MEASURED resources

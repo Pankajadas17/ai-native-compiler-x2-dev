@@ -50,6 +50,7 @@ MANDATORY = {
                  "reports/chip_chain_report.json", "deploy/mobilenetv2/report.json", "deploy/mnist/report.json",
                  "deploy/deepgate/report.json", "reports/fabric_sim.json", "reports/pipeline/build.json"],
     "proof": ["reports/agents/summary.json", "reports/fix_report.json"],     # planted bugs: only in this run (G84)
+    "mapped": [],                                                            # the workflow passes the model's report (G90)
 }
 MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo26n/report.json", "deploy/yolo26n/run/result.png",
                                              "deploy/mnist/run/edge_map.png",
@@ -146,6 +147,11 @@ def models_summary():
             m["host_by_tflite"] = sum(((man.get("split") or {}).get("host_by_tflite_kernel") or {}).values())
             m["reference"] = "TFLite" + (" (every tensor)" if (r.get("checks") or {}).get("chained_exact") else "")
             m["latency_us"] = (man.get("a1") or {}).get("latency_us")
+            mp = man.get("mapping") or {}
+            if mp:                                                    # G87: mapped by the team's file (YOLO26n)
+                t = mp.get("totals") or {}
+                m["mapping"] = (f"team file: {t.get('max_pes_one_layer')}/{t.get('crossbars')} crossbars busiest layer, "
+                                f"{t.get('cost_cycles', 0):,} cycles")
         else:
             m["kind"], m["x2_ops"] = "team model", r.get("x2_layers")
             m["reference"] = "the team's own code"
@@ -309,6 +315,19 @@ def markdown(s):
          "configured fabric RTL when the pipeline ran) and the real FABulous chip flow. Not timing-annotated, not silicon.", ""]
     if bad:
         L += ["## " + BAD + " What failed", ""] + [f"- {x}" for x in bad] + [""]
+    ly = s.get("layers")
+    if isinstance(ly, list) and ly:                       # G90: x2c mapped
+        L += ["## Models on the X2 crossbars, as their mapping files say (x2c mapped)", "",
+              "| Model | Input | Layers | Exact vs TFLite | Values | Busiest layer | C waves | More crossbars than the file counts | Files |",
+              "|---|---|--:|---|--:|---|--:|---|---|"]
+        for r in ly:
+            vs = (f"{OK} {r['exact_layers']}/{r['layers_run']}" if r.get("all_exact")
+                  else f"{BAD} {r['exact_layers']}/{r['layers_run']} ({r['differs_from_tflite']} values differ)")
+            more = ", ".join(map(str, r.get("layers_more_crossbars_than_file") or [])) or "-"
+            L.append(f"| {r['model']} | {r['input']} | {r['layers_run']} of {r['layers_in_file']} | {vs} | {r['output_values']:,} | "
+                     f"{r['max_crossbars_one_layer']} of {r['crossbars_hardware']} crossbars | {r['layers_with_c_waves']} | "
+                     f"{('layers ' + more) if more != '-' else '-'} | `{r['folder']}` |")
+        L += ["", "Evidence: x2c's X2 model per each model's mapping file, checked against TFLite; NOT silicon.", ""]
     if s["run"] != "proof":                               # G84: real failures only; planted bugs live in the proof run
         rf = s.get("real_failures") or []
         L += ["## Real failures", ""]
@@ -399,6 +418,8 @@ def markdown(s):
             lat = ((f"{_us(m['latency_us_1bit'])} · 4-bit {_us(m.get('latency_us'))}" if m.get("latency_us_1bit") is not None
                     else _us(m.get("latency_us")))
                    + (f" · {_us(m['latency_us_silicon_estimate'])} 4-bit est." if m.get("latency_us_silicon_estimate") else ""))
+            if m.get("mapping") and m.get("latency_us") is None:
+                lat = m["mapping"]
             x2 = (f"{m['x2_ops']} matrix op{'s' if m['x2_ops'] != 1 else ''}" if isinstance(m.get("x2_ops"), int)
                   else (m.get("x2_ops") or NA))
             if m.get("host_by_tflite"):
@@ -417,7 +438,7 @@ def markdown(s):
     # ---- chip
     e = s["efpga"]
     if e["designs"] or e["operator_chain"]:
-        L += ["## Chip: FABulous eFPGA + two X2 blocks", "", "| Design | Status | Logic cells | Pins | Fmax | Bitstream audit |",
+        L += ["## Chip: FABulous eFPGA + X2 (the built engine drives the fabric's 2 X2; the compiler plans the hardware's crossbars)", "", "| Design | Status | Logic cells | Pins | Fmax | Bitstream audit |",
               "|---|:-:|--:|--:|--:|--:|"]
         L += [f"| {n} | {_mark(d.get('status') == 'ok')} | {d.get('logic_cells', NA)} | {d.get('pins', NA)} | "
               f"{str(d.get('fmax_mhz')) + ' MHz' if d.get('fmax_mhz') else NA} | {d.get('v0_audit', NA)} |" for n, d in e["designs"].items()]
@@ -482,6 +503,75 @@ def markdown(s):
 
 
 
+
+def proof_log():
+    """G86: results/PROOF.md for run = proof: every planted bug, what it broke, what each agent said and how it ended.
+    Reads only the reports the proof run writes; a part that did not run is said to be missing, never invented."""
+    L = ["# Proof run: planted bugs, what the agents said, how each one ended", "",
+         "Every bug here was planted on purpose, in memory only, to measure the agents. None is a real failure.", ""]
+    fx = _json("reports/fix_report.json")
+    L += ["## 1. Fix agent: plant a bug in the code, find it, repair it", ""]
+    if not isinstance(fx, dict):
+        L += ["Not run (no reports/fix_report.json).", ""]
+    else:
+        before = (fx.get("deploy_before") or {})
+        a3 = before.get("a3") or {}
+        facts = a3.get("facts") or {}
+        L += [f"- **Planted:** demo bug `{fx.get('demo_bug')}` in a throw-away copy of the code (branch `{fx.get('branch')}`)."]
+        L += [f"- **Effect:** the {fx.get('workload')} deploy was {'VERIFIED' if before.get('verified') else 'NOT exact'}; "
+              f"first wrong layer `{facts.get('first_failing_step')}`, wrong layers {facts.get('failing_steps')}; {facts.get('where') or ''}",
+              f"- **A3 said:** `{a3.get('final_cause')}` (rules alone: {a3.get('rule_based_baseline')}; source: {a3.get('final_cause_source')}); "
+              f"known fix: {a3.get('known_fix')}"]
+        for e in fx.get("edits") or []:
+            L += [f"- **Repair** in `{e.get('path')}`:", "", "```diff", f"- {e.get('old')}", f"+ {e.get('new')}", "```", ""]
+        fc = fx.get("final_check") or {}
+        L += [f"- **Checked after the repair:** {'PASS' if fc.get('ok') else 'FAIL'}: {fc.get('why')}",
+              f"- **Result:** `{fx.get('status')}` (the throw-away copy is deleted; nothing reaches main)", ""]
+    ans = _json("reports/eval_a3_answers.json")
+    L += ["## 2. A3: name the cause of each planted bug", ""]
+    if not isinstance(ans, list):
+        L += ["Not run (no reports/eval_a3_answers.json).", ""]
+    else:
+        L += ["\"unknown\" is the right answer for a bug A3's knowledge does not cover; a specific wrong cause is a failure.", "",
+              "| Bug | What was planted | Right answer | Rules alone | Model said | Final answer | |", "|---|---|---|---|---|---|:-:|"]
+        for r in ans:
+            ok = r.get("system_cause") == r.get("truth")
+            L.append(f"| `{r.get('bug')}` | {r.get('planted') or '-'} | `{r.get('truth')}` | `{r.get('rules_alone')}` | "
+                     f"`{r.get('llm_cause')}` | `{r.get('system_cause')}` | {OK if ok else BAD} |")
+        L += ["", "Each answer's explanation, proposed fix and next check: `agents/reports/eval_a3_answers.json`.", ""]
+    a4 = _json("reports/eval_a4_summary.json")
+    L += ["## 3. A4: catch each planted bug with tests", ""]
+    rows = (a4 or {}).get("rows") if isinstance(a4, dict) else None
+    if not rows:
+        L += ["Not run, or run before G86 (no per-bug rows in reports/eval_a4_summary.json).", ""]
+    else:
+        L += ["A bug is caught when at least one test fails on it. \"Fixed suite\" = our hand-written tests; "
+              "\"A4's tests\" = the tests A4 generated.", "",
+              "| Bug | Kind | What was planted | Fixed suite failed | A4's tests failed | Caught | First tests that caught it |",
+              "|---|---|---|--:|--:|:-:|---|"]
+        for r in rows:
+            f, g = r["fixed_suite_failed"], r["generated_failed"]
+            who = ("A4 only" if f[0] == 0 and g[0] else "both" if f[0] and g[0] else "fixed only" if f[0] else "MISSED")
+            L.append(f"| `{r['bug']}` | {r['family']} | {r['planted']} | {f[0]}/{f[1]} | {g[0]}/{g[1]} | "
+                     f"{OK if f[0] or g[0] else BAD} {who} | {', '.join(f'`{c}`' for c in r.get('caught_by_generated') or []) or '-'} |")
+        L.append("")
+    return "\n".join(L) + "\n"
+
+
+
+def layer_summary():
+    """G90: x2c mapped runs (deploy/<model>/mapped/report.json): one row per model."""
+    out = []
+    for f in sorted((ROOT / "deploy").glob("*/mapped/report.json")):
+        r = _json(str(f.relative_to(ROOT))) or {}
+        row = {k: r.get(k) for k in ("model", "input", "layers_run", "layers_in_file", "exact_layers", "all_exact",
+                                     "output_values", "differs_from_tflite", "max_crossbars_one_layer", "crossbars_hardware",
+                                     "layers_with_c_waves", "layers_more_crossbars_than_file")}
+        row["folder"] = str(f.parent.parent.relative_to(ROOT))
+        out.append(row)
+    return out
+
+
 def real_failures():
     """G84: every place a REAL stage failed in this run and what A3 said (no planted bugs here: those are the proof run).
     Sources: the pipeline's first failing stage, chip-chain operators that did not pass (A3's rule candidates, repairs),
@@ -509,7 +599,7 @@ def real_failures():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", required=True, help="the workflow's choice: full, tests, pipeline, demo, model or proof")
+    ap.add_argument("--run", required=True, help="the workflow's choice: full, tests, pipeline, demo, model, proof or mapped")
     ap.add_argument("--out", default="results")
     ap.add_argument("--expect", default="", help="more mandatory outputs, comma separated (the workflow's model run)")
     a = ap.parse_args(argv)
@@ -521,10 +611,13 @@ def main(argv=None):
     s = {"run": a.run, "commit": _commit(), "bmsemi": _bmsemi(), "generated": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
          "missing_mandatory": [m for m in MANDATORY.get(a.run, []) if not (ROOT / m).is_file()],
          "pipeline": safe(pipeline_summary), "fabric": safe(fabric_summary), "tools": safe(tools_summary), "tests": safe(tests_summary), "models": safe(models_summary),
-         "efpga": safe(efpga_summary), "formal": safe(formal_summary), "agents": safe(agents_summary), "real_failures": safe(real_failures), "not_in_project": NOT_IN_PROJECT,
+         "efpga": safe(efpga_summary), "formal": safe(formal_summary), "agents": safe(agents_summary), "real_failures": safe(real_failures), "layers": safe(layer_summary), "not_in_project": NOT_IN_PROJECT,
          "files": {k: len(v) for k, v in copied.items()}, "not_copied": skipped}
     (out / "summary.json").write_text(json.dumps(s, indent=1, default=str) + "\n")
     md = markdown(s)
+    if a.run == "proof":                                  # G86: the proof run's log, bug by bug
+        (out / "PROOF.md").write_text(proof_log())
+        md += "\n**Bug by bug** (what was planted, what each agent said, how it ended): `PROOF.md` in this download.\n"
     (out / "summary.md").write_text(md)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:

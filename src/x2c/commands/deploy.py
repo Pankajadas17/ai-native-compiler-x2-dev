@@ -27,7 +27,7 @@ import x2c.verification.tflite as T
 # ====================================================================================================
 # x2c deploy
 # ====================================================================================================
-_DOC_deploy = "Deploy an AI model onto the BM Labs chip (sky130-reram-fpga: X2 crossbars + FABulous eFPGA) and verify the deployment.\n\n    x2c deploy --workload mobilenetv2                 # VS Code terminal: plan + 4-bit X2 path + bundle\n    x2c deploy --workload deepgate                    #   (real INT8 weights and requantization from BMsemi_Model)\n    x2c deploy --workload mnist\n    x2c deploy --workload mobilenetv2 --sim          # Ubuntu terminal: also every layer on the 1-bit two-block engine\n    x2c deploy --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --synthetic   # without BMsemi_Model\n    x2c deploy --tflite model.tflite                  # ANY fully INT8 .tflite (YOLO26n...): commands/deploy.py\n\nWhat it does (the agents' roles in brackets):\n  1. IR of the model (BMsemi compiler graph / chain workload, or --ir JSON)\n  2. [A1] partition (matrix ops -> X2, the rest -> eFPGA/host) + the X2 tile schedule over both blocks\n  3. INT8 network: module kinds inferred, BN folded, ReLU6 -> clamp, residual adds, pool (compiler/int8_net.py)\n  4. run on the X2 path, every tensor compared with an independent golden model:\n       4-bit cells (the project's setting) in Python, ASSUMED cell rule sum(pwm*level);  --sim: 1-bit on the two-block\n       engine in Icarus (the chip repo's X2 model), cycles measured\n  5. [A4] chip status: the engine bitstream (x2_engine2, 1-bit cells: 35/36 pins, both X2, audited) and what is still missing\n  6. bundle deploy/<workload>/: plan.json, host_program.json, x2_program.npz (cell levels per tile), expected.npz,\n     report.json, and the engine bitstream when it has been built (Ubuntu: x2c build --example x2_engine2)\nThe engine bitstream is the same for every model; a model is deployed by programming the X2 cells and running the host program.\nEvidence: Python X2 model (4-bit) + RTL simulation with the BM behavioral X2 (1-bit); NOT the configured fabric, NOT silicon."
+_DOC_deploy = "Deploy an AI model onto the BM Labs chip (sky130-reram-fpga: X2 crossbars + FABulous eFPGA) and verify the deployment.\n\n    x2c deploy --workload mobilenetv2                 # VS Code terminal: plan + 4-bit X2 path + bundle\n    x2c deploy --workload deepgate                    #   (real INT8 weights and requantization from BMsemi_Model)\n    x2c deploy --workload mnist\n    x2c deploy --workload mobilenetv2 --sim          # Ubuntu terminal: also every layer on the 1-bit two-block engine\n    x2c deploy --workload mobilenetv2 --ir reports/ir_mobilenetv2.json --synthetic   # without BMsemi_Model\n    x2c deploy --tflite model.tflite                  # ANY fully INT8 .tflite (YOLO26n...): commands/deploy.py\n\nWhat it does (the agents' roles in brackets):\n  1. IR of the model (BMsemi compiler graph / chain workload, or --ir JSON)\n  2. [A1] partition (matrix ops -> X2, the rest -> eFPGA/host) + the X2 tile schedule over the crossbars (hw x2.blocks)\n  3. INT8 network: module kinds inferred, BN folded, ReLU6 -> clamp, residual adds, pool (compiler/int8_net.py)\n  4. run on the X2 path, every tensor compared with an independent golden model:\n       4-bit cells (the project's setting) in Python, ASSUMED cell rule sum(pwm*level);  --sim: 1-bit on the two-block\n       engine in Icarus (the chip repo's X2 model), cycles measured\n  5. [A4] chip status: the engine bitstream (x2_engine2, 1-bit cells: 35/36 pins, both X2, audited) and what is still missing\n  6. bundle deploy/<workload>/: plan.json, host_program.json, x2_program.npz (cell levels per tile), expected.npz,\n     report.json, and the engine bitstream when it has been built (Ubuntu: x2c build --example x2_engine2)\nThe engine bitstream is the same for every model; a model is deployed by programming the X2 cells and running the host program.\nEvidence: Python X2 model (4-bit) + RTL simulation with the BM behavioral X2 (1-bit); NOT the configured fabric, NOT silicon."
 
 ROOT = paths.ROOT
 
@@ -77,7 +77,7 @@ def plan(g, hw, llm_name, log):
 
 
 def latency_1bit(g, hw1, a1):
-    """A1's final plan scheduled with 1-bit cells (16 cells per weight instead of 4): code's best schedule over both blocks.
+    """A1's final plan scheduled with 1-bit cells (16 cells per weight instead of 4): code's best schedule over the X2 crossbars.
     The chip's X2 stores 1 bit, so this is the latency of the hardware; the 4-bit figure is the software setting."""
     try:
         from x2c.compiler.partition import chip_view
@@ -568,7 +568,18 @@ def main_tflite(argv=None):
     if tfk:
         print(f"  host ops with no kernel here, run by TFLite's own kernel on the host: {tfk}")
     from x2c.compiler.ir import build_ir_from_tflite
-    a1 = plan(build_ir_from_tflite(g, name), load_hardware(), a.llm, out / "a1_log.jsonl")
+    from x2c.compiler.maestro import team_plan
+    team = team_plan(name, g)                       # G87: a model with a team mapping file (YOLO26n) is mapped by that file
+    if team is not None:
+        (out / "plan.json").write_text(json.dumps(team, indent=1, default=str), encoding="utf-8")
+        t = team["totals"]
+        print(f"  mapping: the team's file {team['file']} ({'LEGAL' if team['legal'] else 'NOT LEGAL'}, "
+              f"{'matches the model layer by layer' if team.get('matches_model') else 'does NOT match the model'}): "
+              f"{t['max_pes_one_layer']} of {t['crossbars']} crossbars in the busiest layer, {t['active_pes']} over all layers, "
+              f"{t['cost_cycles']:,} cycles (its cost model); x2c's own A1 plan is not used")
+        a1 = {"final_source": "team mapping file", "schedule": None}
+    else:
+        a1 = plan(build_ir_from_tflite(g, name), load_hardware(), a.llm, out / "a1_log.jsonl")
     sched = (a1.get("schedule") or {}).get("metrics") or {}
     pkgs, hw = pack_all(g, 1)
     save_cells(out / "cells.npz", pkgs)
@@ -576,8 +587,8 @@ def main_tflite(argv=None):
     print(f"  packed: {sum(p.tiles for p in pkgs.values())} X2 tiles (1-bit cells); per input: {size['mvms']:,} MVMs, "
           f"{size['compute_beats']:,} beats, about {size['host_bytes'] / 1e9:.2f} GB of host bytes")
     lat = sched.get("latency_us")
-    print(f"  A1 schedule (4-bit plan, both X2 blocks): {lat / 1e6:.1f} s per input at {sched.get('clock_mhz')} MHz"
-          if lat else "  A1 schedule: none")
+    print(f"  A1 schedule (4-bit plan, {load_hardware()['x2']['blocks']} X2 crossbars): {lat / 1e6:.1f} s per input at {sched.get('clock_mhz')} MHz"
+          if lat else "  A1 schedule: not used (the team's mapping file)" if team is not None else "  A1 schedule: none")
     res, y_tfl = verify(g, path, x, pkgs, hw, a.samples, a.random, say=lambda s: print(s, flush=True))
     meta = {str(i): {"attrs": p.attrs, "input_split_bits": p.input_split_bits,
                      "required_tdc_time_out": p.required_tdc_time_out, "tiles": p.tiles} for i, p in pkgs.items()}
@@ -591,7 +602,9 @@ def main_tflite(argv=None):
                 "hw": {"x2": {k: hw["x2"][k] for k in ("rows", "cols", "cell_bits", "input_bits")}, "weights": hw["weights"]},
                 "convs": meta, "per_input": size,
                 "a1": {"final_source": a1.get("final_source"), "latency_us": sched.get("latency_us"),
-                       "clock_mhz": sched.get("clock_mhz")}}
+                       "clock_mhz": sched.get("clock_mhz")},
+                **({"mapping": {k: team.get(k) for k in ("source", "file", "legal", "matches_model", "totals", "findings")}}
+                   if team is not None else {})}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
     np.savez_compressed(out / "expected.npz", input=x, output=y_tfl)
     report = {"ok": res["ok"], "checks": res, "seconds": round(time.time() - t0, 1),
@@ -796,12 +809,17 @@ def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, s
         arrays[f"{L.name}__read_to_output"] = np.asarray([m if m else [-1, -1] for m in rmap], dtype=np.int64)
         rtl = None
         if replay is not None:
-            if len(prog.ops) > max_sim_ops:
-                rtl = {"skipped": f"{len(prog.ops)} ops > --max-sim-ops {max_sim_ops}"}
+            # the built engine drives 2 crossbars: a program over more is replayed as the same cells on those 2 (G88)
+            built = prog.counts["selects"] == 0 and max(prog.tile_blocks) < cp.BUILT_ENGINE_BLOCKS
+            rprog = prog if built else cp.layer_program(pkg, X, blocks=cp.BUILT_ENGINE_BLOCKS)
+            rexp = exp if built else cp.expected(pkg, X, rprog)
+            if len(rprog.ops) > max_sim_ops:
+                rtl = {"skipped": f"{len(rprog.ops)} ops > --max-sim-ops {max_sim_ops}"}
             else:
-                vals, cyc, bad = replay.run(f"{i:02d}", prog.ops)
-                rtl = {"reads_match": vals == exp, "reads": len(vals), "cycles": cyc,
-                       "estimated_cycles": prog.counts["estimated_cycles"], **({"bad_op": bad} if bad else {})}
+                vals, cyc, bad = replay.run(f"{i:02d}", rprog.ops)
+                rtl = {"reads_match": vals == rexp, "reads": len(vals), "cycles": cyc,
+                       "estimated_cycles": rprog.counts["estimated_cycles"], **({"bad_op": bad} if bad else {}),
+                       **({} if built else {"layout": f"the same cells on the built {cp.BUILT_ENGINE_BLOCKS}-crossbar engine"})}
         row["rtl"] = rtl
         row["ok"] = row["python"]["reads_match_model"] and y_ok and (rtl is None or "skipped" in rtl or rtl["reads_match"])
         r = rtl or {}
@@ -818,9 +836,15 @@ def package(net, x, gold, out, positions=None, sim=False, max_sim_ops=300_000, s
                    "bitstream": str(bit.relative_to(ROOT)) if bit.is_file() else None,
                    "build": None if bit.is_file() else "Ubuntu: x2c build --example x2_engine2",
                    "x2_config": {n.lower(): v for n, v in zip(X2_PARAMS, cfg.as_list())}},
-        "hw": {"x2": {k: hw1["x2"][k] for k in ("rows", "cols", "cell_bits", "input_bits")}, "weights": hw1["weights"]},
+        "hw": {"x2": {**{k: hw1["x2"][k] for k in ("rows", "cols", "cell_bits", "input_bits")},
+                      "blocks": hw1["x2"].get("blocks", cp.BUILT_ENGINE_BLOCKS)}, "weights": hw1["weights"]},
+        "crossbars": {"hardware": hw1["x2"].get("blocks", cp.BUILT_ENGINE_BLOCKS), "built_engine": cp.BUILT_ENGINE_BLOCKS,
+                      "used": len({b for r in layers if r.get("tile_blocks") for b in r["tile_blocks"]}),
+                      "note": "tile i of a layer on crossbar i % hardware; the built engine x2_engine2.v drives crossbars "
+                              "0 and 1 (a program there has no SELECT); SELECT is for the hardware team's interface"},
         "op_format": {"word": "32-bit little-endian", "bits_31_28": cp.OP_NAMES,
-                      "CMD": "bit 27 block, bit 26 input slice, bits 21..0 X2 command word",
+                      "CMD": "bit 27 block (within the selected pair), bit 26 input slice, bits 21..0 X2 command word",
+                      "SELECT": "bits 26..0 crossbar pair: the next ops address crossbars 2*pair + bit 27 (sent only when the pair changes)",
                       "CLEAR": "bit 27 bank", "READ": "bit 27 bank, bits 26..24 accumulator",
                       "x2_command_word": "bits 1..0 mode, 6..2 row, 11..7 column, 19..12 pwm, 20 last, 21 all columns"},
         "host_protocol": cp.HOST_PROTOCOL,
@@ -1062,11 +1086,12 @@ def run(folder, x, engine="python", out=None, say=lambda s: None):
         P, hwd = N.im2col(N._src(t, L), L)
         if P.min() < 0 or P.max() > 255:
             raise ValueError(f"{L.name}: X2 inputs outside uint8 ({P.min()}..{P.max()}): this input is out of range")
-        lp = cp.layer_program(pkg, P)                                               # the bytes for THIS input
+        nb = cp.BUILT_ENGINE_BLOCKS if engine == "rtl" else None                     # the RTL engine drives 2 crossbars
+        lp = cp.layer_program(pkg, P, blocks=nb)                                    # the bytes for THIS input
         y_u = cp.rebuild(pkg, P, lp, eng.run(L.name, cp.from_bytes(cp.to_bytes(lp.ops))))
         g, taps, _ = xp.layer_shape(L.attrs)
         ones = np.ones((1, g, taps), dtype=np.int64)
-        lw = cp.layer_program(pkg, ones)
+        lw = cp.layer_program(pkg, ones, blocks=nb)
         w_sum = cp.rebuild(pkg, ones, lw, eng.run(L.name + "__weight_sums", lw.ops))[0]   # measured, not read from a file
         acc = (y_u - (L.in_zp + L.model_zp) * w_sum).T
         acc = acc.reshape(-1) if hwd is None else acc.reshape(-1, *hwd)
@@ -1347,6 +1372,8 @@ def main_fix(argv=None):
     extra = (["--ir", str(Path(a.ir).resolve())] if a.ir else []) + (["--synthetic"] if a.synthetic else [])
     print(f"FIX AGENT  workload={a.workload}  llm={a.llm}" + (" (stand-in: NOT a real model)" if a.llm == "mock" else "")
           + (f"  demo bug={a.demo_bug}" if a.demo_bug else ""))
+    if a.demo_bug:                                   # a planted bug: never a real case in the casebook (G85)
+        os.environ["X2C_PLANTED_BUG"] = a.demo_bug
     rec = fa.fix(a.workload, llm, demo_bug=a.demo_bug, deploy_extra=extra, push=not a.no_push,
                  max_checks=a.max_checks, keep=a.keep)
     ag = rec.get("agent") or {}
