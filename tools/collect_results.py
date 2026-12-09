@@ -51,6 +51,7 @@ MANDATORY = {
                  "deploy/deepgate/report.json", "reports/fabric_sim.json", "reports/pipeline/build.json"],
     "proof": ["reports/agents/summary.json", "reports/fix_report.json"],     # planted bugs: only in this run (G84)
     "mapped": [],                                                            # the workflow passes the model's report (G90)
+    "compare": [],                                                           # the workflow passes the compare report (G91)
 }
 MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo26n/report.json", "deploy/yolo26n/run/result.png",
                                              "deploy/mnist/run/edge_map.png",
@@ -318,16 +319,33 @@ def markdown(s):
     ly = s.get("layers")
     if isinstance(ly, list) and ly:                       # G90: x2c mapped
         L += ["## Models on the X2 crossbars, as their mapping files say (x2c mapped)", "",
-              "| Model | Input | Layers | Exact vs TFLite | Values | Busiest layer | C waves | More crossbars than the file counts | Files |",
-              "|---|---|--:|---|--:|---|--:|---|---|"]
+              "| Model | Input | Layers | Exact vs TFLite | Values | Busiest layer | On the fabricated crossbars | C waves | More rows per PE than the file counts | Files |",
+              "|---|---|--:|---|--:|---|---|--:|---|---|"]
         for r in ly:
             vs = (f"{OK} {r['exact_layers']}/{r['layers_run']}" if r.get("all_exact")
                   else f"{BAD} {r['exact_layers']}/{r['layers_run']} ({r['differs_from_tflite']} values differ)")
             more = ", ".join(map(str, r.get("layers_more_crossbars_than_file") or [])) or "-"
             L.append(f"| {r['model']} | {r['input']} | {r['layers_run']} of {r['layers_in_file']} | {vs} | {r['output_values']:,} | "
-                     f"{r['max_crossbars_one_layer']} of {r['crossbars_hardware']} crossbars | {r['layers_with_c_waves']} | "
+                     + (f"{r['max_pes_at_once']} PEs at once (of {r['pes_planned']} planned) | " if r.get("max_pes_at_once") is not None
+                        else f"{r['max_crossbars_one_layer']} of {r['crossbars_hardware']} crossbars | ")
+                     + (f"{r['rounds_on_fabricated_chip_total']:,} rounds on {r['fabricated_crossbars']} (up to {r['max_rounds_on_fabricated_chip']:,} per layer) | "
+                        if r.get("rounds_on_fabricated_chip_total") is not None else "- | ")
+                     + f"{r['layers_with_c_waves']} | "
                      f"{('layers ' + more) if more != '-' else '-'} | `{r['folder']}` |")
-        L += ["", "Evidence: x2c's X2 model per each model's mapping file, checked against TFLite; NOT silicon.", ""]
+        L += ["", "A PE is a job of the mapping file (512 planned), not silicon: the fabricated chip has 2 crossbars, so the "
+              "jobs take turns on them (rounds counted in x2c's 32 x 32 units; the fabricated size is to be confirmed). "
+              "Evidence: x2c's X2 model per each model's mapping file, checked against TFLite; NOT silicon.", ""]
+    cp = s.get("compare")
+    if isinstance(cp, list) and cp:                       # G91: x2c compare
+        L += ["## Layers on the X2 vs the team's float embedding values (x2c compare)", "",
+              "| Model | Layer | Reference | Input | Activation | Correlation | Mean diff | Max diff | Verdict |",
+              "|---|---|---|---|---|--:|--:|--:|---|"]
+        for r in cp:
+            vs = f"{OK} match (within INT8 rounding)" if r.get("match") else f"{BAD} different: check model file, input, resize, layer"
+            L.append(f"| {r['model']} | {r['layer']} {r['name']} | `{Path(str(r['embedding'])).name}` | {r['input']}, {r['resize']} | "
+                     f"{r['activation_applied']} | {r['corr']} | {r['mean_diff']} | {r['max_diff']} ({r['max_diff_in_int8_steps']} INT8 steps) | {vs} |")
+        L += ["", "The X2 result is INT8 (exact against TFLite); the reference keeps decimals, so about one INT8 step of "
+              "difference is expected. Evidence: x2c's X2 model and TFLite; NOT silicon.", ""]
     if s["run"] != "proof":                               # G84: real failures only; planted bugs live in the proof run
         rf = s.get("real_failures") or []
         L += ["## Real failures", ""]
@@ -566,9 +584,22 @@ def layer_summary():
         r = _json(str(f.relative_to(ROOT))) or {}
         row = {k: r.get(k) for k in ("model", "input", "layers_run", "layers_in_file", "exact_layers", "all_exact",
                                      "output_values", "differs_from_tflite", "max_crossbars_one_layer", "crossbars_hardware",
-                                     "layers_with_c_waves", "layers_more_crossbars_than_file")}
+                                     "layers_with_c_waves", "layers_more_crossbars_than_file", "pes_planned", "max_pes_at_once",
+                                     "pe_jobs_total", "fabricated_crossbars", "max_rounds_on_fabricated_chip",
+                                     "rounds_on_fabricated_chip_total")}
         row["folder"] = str(f.parent.parent.relative_to(ROOT))
         out.append(row)
+    return out
+
+
+def compare_summary():
+    """G91: x2c compare runs (deploy/<model>/compare/layer<N>.json): a layer on the X2 vs a reference's embedding."""
+    out = []
+    for f in sorted((ROOT / "deploy").glob("*/compare/layer*.json")):
+        r = _json(str(f.relative_to(ROOT))) or {}
+        out.append({k: r.get(k) for k in ("model", "layer", "name", "embedding", "input", "resize", "activation_applied",
+                                          "x2_exact_vs_tflite", "corr", "mean_diff", "max_diff", "max_diff_in_int8_steps",
+                                          "match")} | {"file": str(f.relative_to(ROOT))})
     return out
 
 
@@ -599,7 +630,7 @@ def real_failures():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", required=True, help="the workflow's choice: full, tests, pipeline, demo, model, proof or mapped")
+    ap.add_argument("--run", required=True, help="the workflow's choice: full, tests, pipeline, demo, model, proof, mapped or compare")
     ap.add_argument("--out", default="results")
     ap.add_argument("--expect", default="", help="more mandatory outputs, comma separated (the workflow's model run)")
     a = ap.parse_args(argv)
@@ -611,7 +642,7 @@ def main(argv=None):
     s = {"run": a.run, "commit": _commit(), "bmsemi": _bmsemi(), "generated": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
          "missing_mandatory": [m for m in MANDATORY.get(a.run, []) if not (ROOT / m).is_file()],
          "pipeline": safe(pipeline_summary), "fabric": safe(fabric_summary), "tools": safe(tools_summary), "tests": safe(tests_summary), "models": safe(models_summary),
-         "efpga": safe(efpga_summary), "formal": safe(formal_summary), "agents": safe(agents_summary), "real_failures": safe(real_failures), "layers": safe(layer_summary), "not_in_project": NOT_IN_PROJECT,
+         "efpga": safe(efpga_summary), "formal": safe(formal_summary), "agents": safe(agents_summary), "real_failures": safe(real_failures), "layers": safe(layer_summary), "compare": safe(compare_summary), "not_in_project": NOT_IN_PROJECT,
          "files": {k: len(v) for k, v in copied.items()}, "not_copied": skipped}
     (out / "summary.json").write_text(json.dumps(s, indent=1, default=str) + "\n")
     md = markdown(s)

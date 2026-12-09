@@ -568,6 +568,26 @@ model; each layer compared with TFLite's. A depthwise or grouped PE needs more c
 filter reads its own inputs: 8 filters x 9 taps = 72 rows); the report lists those layers. `x2c deploy` of a .tflite
 with a mapping file writes it as `plan.json` instead of A1's plan.
 
+**PEs are jobs; the fabricated chip has 2 crossbars (G92).** A PE in a mapping file is a unit of work (a filter group
+x a fold of the inputs), planned for 512 PEs, not a piece of silicon: the chip sent for fabrication has 2 ReRAM
+crossbars, so every PE job takes its turn on them. `x2c mapped` reports, per layer, the PEs at once (as the file
+plans), the PE jobs (filter groups x C folds) and the rounds on the fabricated crossbars (`x2.fabric_bels`, 2; counted
+in x2c's 32 x 32 units until the fabricated size is confirmed). The results do not depend on this: every job runs as
+the file says, in turn, and stays exact.
+
+**Checking against the team's float embeddings (G91).** The team maps models in its own tools and saves, per mapped
+layer, the layer's output in float after its activation ("embedding values": a CSV `y,x,c0,c1,...` or an `.npy` of
+shape H x W x K). `x2c compare M --embedding FILE` runs that layer as x2c does (the model's mapping file as it is, the
+X2 crossbar model, exact against TFLite in INT8), turns the INT8 result into float with the layer's scale and zero
+point, applies the same activation (SiLU when the model follows the layer with LOGISTIC and MUL) and compares value by
+value: correlation, mean and largest difference, per channel. **MATCH** = correlation at least 0.999 and the largest
+difference within 1.5 INT8 steps (the reference keeps decimals that INT8 rounds). The input must be prepared as the
+reference's: `--resize stretch` (default; OpenCV bilinear, as the team's layer-0 script) or `letterbox`; `--image`
+(default: `Yolo26_INT8_mac/bus.jpg`, the picture that script used); `--layer N` (default: the layer whose output shape
+matches). YOLO26n layer 1 vs the team's `yolo26n_layer0_embedding_values.csv`: MATCH, correlation 0.99949, mean
+difference 0.093, largest 0.31 (0.55 INT8 steps). Writes `deploy/<model>/compare/layer<N>.json`. A DIFFERENT result
+almost always means another model file, picture, resize or layer: check those first.
+
 **YOLO26n's mapping comes from the team's file** `config/mappings/yolo26n_auto_full_mapping.m` (MAESTRO style), not
 from A1. `x2c mapping --model yolo26n` reads it, recomputes every number it derives, checks that every layer's PEs fit
 the crossbars and that layer *i* is YOLO26n's convolution *i*, and writes `reports/mapping_check.json`. `x2c deploy
@@ -686,6 +706,7 @@ One workflow, `.github/workflows/team.yml`, run by hand: **Actions → team → 
 | `pipeline` | `x2c pipeline --rebuild` with the pinned OSS CAD Suite (2026-11-18) and FABulous: the 13 stages with the real team models |
 | `demo` | the pipeline, then YOLO26n on the team's `bus.jpg` (`result.png`), MNIST on its sample digit (`edge_map.png`), TCAM on the two X2 blocks and a MobileNetV2 test model end to end; the results are on the run's summary page and in the `results` download (never the `.tflite`) |
 | `mapped` | **a model's layers on the X2 crossbars, exactly as its mapping file says** (field `layers`: all, N, N-M; `model` = yolo26n, or file with `model_file` a .tflite whose .m sits next to it or in `config/mappings/`), each layer checked value by value against TFLite: `deploy/<model>/mapped/report.json` (+ per-layer files for up to 5 layers). Free; locally: `uv run --with ai-edge-litert==2.4.1 --with pillow x2c mapped yolo26n` |
+| `compare` | **one layer on the X2 crossbars vs the team's float embedding values** (field `embedding`: the CSV or `.npy` path in this repository, e.g. `config/embeddings/yolo26n_layer0.csv`; `layers`: the layer number, `all` = find it by shape; `resize`: stretch or letterbox, as the reference; `input`: the picture, empty = `Yolo26_INT8_mac/bus.jpg`): MATCH within INT8 rounding, or DIFFERENT. `deploy/<model>/compare/report.json`. Free; locally: `uv run --with ai-edge-litert==2.4.1 --with pillow --with opencv-python-headless x2c compare yolo26n --embedding FILE` |
 | `proof` | **the separate proof that the agents work, on planted bugs** (never part of the other choices): the fix agent on a planted sign bug, then `x2c eval agents` (A1 plans on every team graph, A2 Verilog, A3 on 12 planted bugs, A4 on 29), with `llm` = `mock` (free) or `openrouter` (paid), an optional `llm_model` and `repeat` |
 | `model` | `x2c pipeline --model M` for the **model** chosen: `all` (yolo26n, mobilenetv2, deepgate, mnist, tcam), one of them, or `file` with **model_file** (a `.tflite`, `.onnx` or `.keras` path in the repository; ONNX/Keras are converted first); **input**: a picture or `.npy` (empty: the team's `bus.jpg` or sample digit, else random data); **calib**: for an `.onnx`/`.keras` file, calibration pictures (folder) or `.npy` for the INT8 conversion (empty: random values, a poor INT8 model) |
 

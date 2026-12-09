@@ -109,6 +109,7 @@ def run_layer(g, op, Lm, it, hw, x2="bit"):
         per = max(Kg, per // Kg * Kg)                          # a PE holds whole groups (depthwise: 1 filter each)
     sums, pes, cells, t0 = [], [], {}, time.time()
     nb = hw["x2"]["blocks"]
+    fab = int(hw["x2"].get("fabric_bels") or 2)                 # the crossbars on the fabricated chip (G92)
     rf, cluster = Lm["row_fold"], Lm["cluster"]
     run_one = (lambda pkg, uu: xp.run_layer(pkg, uu)[0]) if x2 == "bit" else xp.layer_sums
     slot = 0                                                    # crossbar slots in use at once, over all PEs
@@ -166,7 +167,11 @@ def run_layer(g, op, Lm, it, hw, x2="bit"):
            "filter_groups": len(pes), "pes": sum(x["folds_at_once"] for x in pes), "crossbars": used,
            "file_crossbars": Lm["k_groups"] * Lm["cluster"] * math.ceil(Lm["row_fold"] / hw["x2"]["rows"]),
            "c_waves": waves, "fits": used <= nb,
-           "crossbar_rounds": math.ceil(used / nb), "per_pe": pes,
+           "crossbar_rounds": math.ceil(used / nb),
+           # G92: a PE is a job of the mapping file, not silicon. pe_jobs = filter groups x C folds; the fabricated chip
+           # has hw x2.fabric_bels crossbars (2), so every job takes its turn on them: rounds counted in x2c's 32 x 32 units
+           "pe_jobs": Lm["k_groups"] * Lm["c_folds"], "fabricated_crossbars": fab,
+           "rounds_on_fabricated_chip": math.ceil(used * waves / fab), "per_pe": pes,
            "positions": int(u.shape[0]), "output_shape": list(y.shape), "output_values": int(y.size),
            "output_range": [int(y.min()), int(y.max())], "differs_from_tflite": differ, "exact": differ == 0,
            "x2_model": x2, "seconds": round(time.time() - t0, 1)}
@@ -211,7 +216,8 @@ def run(model="yolo26n", layers="all", image=None, mapping=None, x2="auto", out=
         waves = "" if row["c_waves"] == 1 else f", {row['c_waves']} C waves"
         waves += "" if row["fits"] else f", {row['crossbar_rounds']} rounds of {hw['x2']['blocks']}"
         note = "" if row["crossbars"] == row["file_crossbars"] else f" (file: {row['file_crossbars']})"
-        print(f"  layer {n:3} {row['name']:22} {row['op_type']:18} {row['pes']:3} PEs on {row['crossbars']:4} crossbars{note}{waves}"
+        print(f"  layer {n:3} {row['name']:22} {row['op_type']:18} {row['pes']:3} PEs at once, {row['pe_jobs']:4} PE jobs"
+              f" | {row['rounds_on_fabricated_chip']:5} rounds on the {row['fabricated_crossbars']} fabricated crossbars{waves}"
               f" | {row['positions']:7,} positions | {'exact' if row['exact'] else str(row['differs_from_tflite']) + ' values differ'}"
               f" ({row['seconds']} s)", flush=True)
         if save:
@@ -231,7 +237,11 @@ def run(model="yolo26n", layers="all", image=None, mapping=None, x2="auto", out=
            "crossbars_hardware": hw["x2"]["blocks"], "cell_bits": 4, "x2_model": x2, "layers_run": len(rows),
            "layers_in_file": len(m["layers"]), "exact_layers": sum(r["exact"] for r in rows),
            "all_exact": all(r["exact"] for r in rows),
-           "max_crossbars_one_layer": max(r["crossbars"] for r in rows), "layers_over_crossbars": sum(not r["fits"] for r in rows),
+           "max_crossbars_one_layer": max(r["crossbars"] for r in rows),
+           "pes_planned": hw["x2"]["blocks"], "max_pes_at_once": max(r["pes"] for r in rows),
+           "pe_jobs_total": sum(r["pe_jobs"] for r in rows), "fabricated_crossbars": rows[0]["fabricated_crossbars"],
+           "max_rounds_on_fabricated_chip": max(r["rounds_on_fabricated_chip"] for r in rows),
+           "rounds_on_fabricated_chip_total": sum(r["rounds_on_fabricated_chip"] for r in rows), "layers_over_crossbars": sum(not r["fits"] for r in rows),
            "layers_with_c_waves": sum(r["c_waves"] > 1 for r in rows),
            "layers_more_crossbars_than_file": [r["layer"] for r in rows if r["crossbars"] > r["file_crossbars"]],
            "output_values": sum(r["output_values"] for r in rows), "differs_from_tflite": sum(r["differs_from_tflite"] for r in rows),
@@ -258,10 +268,11 @@ def main(argv=None):
         sys.exit(f"{e}: run it as  uv run --with ai-edge-litert==2.4.1 --with pillow x2c mapped ...")
     print(f"{'EXACT' if rep['all_exact'] else 'NOT EXACT'}: {rep['exact_layers']} of {rep['layers_run']} layers of {rep['model']} "
           f"exact ({rep['differs_from_tflite']} of {rep['output_values']:,} values differ from TFLite) | busiest layer "
-          f"{rep['max_crossbars_one_layer']} of {rep['crossbars_hardware']} crossbars"
-          + (f", {rep['layers_over_crossbars']} layers need more than {rep['crossbars_hardware']}" if rep["layers_over_crossbars"] else "")
+          f"{rep['max_pes_at_once']} PEs at once of {rep['pes_planned']} planned, {rep['pe_jobs_total']:,} PE jobs in all | on the "
+          f"{rep['fabricated_crossbars']} fabricated crossbars: {rep['rounds_on_fabricated_chip_total']:,} rounds in all, up to "
+          f"{rep['max_rounds_on_fabricated_chip']:,} in one layer"
           + f", {rep['layers_with_c_waves']} layers reprogram in C waves"
-          + (f", {len(rep['layers_more_crossbars_than_file'])} layers need more crossbars than the file counts "
+          + (f", {len(rep['layers_more_crossbars_than_file'])} layers need more rows per PE than the file counts "
              "(depthwise/grouped: each filter reads its own inputs)" if rep["layers_more_crossbars_than_file"] else "")
           + f" | {rep['seconds']} s | {out / 'mapped' / 'report.json'} [{EVIDENCE}]")
     return 0 if rep["all_exact"] else 1

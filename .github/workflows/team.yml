@@ -13,6 +13,10 @@
 #             (config/mappings/<model>.m, or <model>.m next to model_file), on the team's bus.jpg (or input), each
 #             checked value by value against TFLite: deploy/<model>/mapped/report.json, and for up to 5 layers
 #             deploy/<model>/layers/layer<N>/ (output, feature maps, crossbar cells). model = yolo26n (all) or file. Free
+#   compare   one layer on the X2 crossbars (as the model's mapping file says) against a reference's float embedding
+#             values (field embedding: a CSV y,x,c0.. or .npy path in this repository; layers: the layer N, all = find
+#             it by shape; resize: how the reference prepared the picture; input: the picture, empty = the team's
+#             Yolo26_INT8_mac/bus.jpg). MATCH = within INT8 rounding. deploy/<model>/compare/report.json. Free
 #   proof     the SEPARATE proof that the agents work, on PLANTED bugs (never part of the other choices): the fix agent
 #             on a planted sign bug, then x2c eval agents (A1 plans, A2 Verilog, A3 on 12 planted bugs, A4 on 29).
 #             llm "mock" is free; llm "openrouter" USES the OPENROUTER_API_KEY secret and costs money; repeat N runs
@@ -34,7 +38,7 @@ on:
       run:
         description: "what to run"
         type: choice
-        options: [full, tests, pipeline, demo, model, proof, mapped]
+        options: [full, tests, pipeline, demo, model, proof, mapped, compare]
         default: full
       model:
         description: "model and full: which model (file = the path in model_file)"
@@ -71,6 +75,15 @@ on:
         description: "mapped: which layers of the model's mapping file: all, N, N-M or 1-10,20 (1 = the first, on 2 crossbars for YOLO26n)"
         type: string
         default: "all"
+      embedding:
+        description: "compare: the reference's float embedding values, a CSV (y,x,c0..) or .npy path in this repository"
+        type: string
+        default: ""
+      resize:
+        description: "compare: how the reference resized the picture (stretch = the team's layer-0 script; letterbox = YOLO grey bars)"
+        type: choice
+        options: [stretch, letterbox]
+        default: stretch
       repeat:
         description: "proof: run the agents N times for each agent's rate and range; costs N times one run"
         type: choice
@@ -98,6 +111,8 @@ jobs:
       MODEL_FILE: ${{ inputs.model_file }}
       INPUT: ${{ inputs.input }}
       CALIB: ${{ inputs.calib }}
+      EMBEDDING: ${{ inputs.embedding }}
+      RESIZE: ${{ inputs.resize || 'stretch' }}
       BMSEMI: ${{ inputs.bmsemi || (github.event_name == 'schedule' && 'latest') || 'pinned' }}
     steps:
       - uses: actions/checkout@v4
@@ -177,6 +192,22 @@ jobs:
           set -o pipefail
           uv run --with ai-edge-litert==2.4.1 --with pillow x2c mapped "$M" --layers "$LAYERS" "${IMG[@]}" 2>&1 | tee demo_logs/mapped.txt
           echo "EXPECT=deploy/$(basename "$M" .tflite)/mapped/report.json" >> "$GITHUB_ENV"
+      - name: "Compare (a layer on the X2 crossbars vs a reference's float embedding values)"
+        if: env.RUN == 'compare'
+        run: |
+          mkdir -p demo_logs
+          case "$MODEL_CHOICE" in
+            file) M="$MODEL_FILE";;
+            all|yolo26n) M=yolo26n;;
+            *) echo "::error::model $MODEL_CHOICE has no mapping file (compare: yolo26n, or file = a .tflite with its .m)"; exit 1;;
+          esac
+          [ -n "$EMBEDDING" ] && [ -e "$EMBEDDING" ] || { echo "::error::embedding: give the path of the CSV/.npy in this repository (got '$EMBEDDING')"; exit 1; }
+          ARGS=(--embedding "$EMBEDDING" --resize "$RESIZE")
+          if [ "$LAYERS" != all ]; then ARGS+=(--layer "$LAYERS"); fi
+          if [ -n "$INPUT" ]; then ARGS+=(--image "$INPUT"); fi
+          set -o pipefail
+          uv run --with ai-edge-litert==2.4.1 --with pillow --with opencv-python-headless x2c compare "$M" "${ARGS[@]}" 2>&1 | tee demo_logs/compare.txt
+          echo "EXPECT=deploy/$(basename "$M" .tflite)/compare/report.json" >> "$GITHUB_ENV"
       - name: Model (one model, or all of them)
         if: env.RUN == 'model' || (env.RUN == 'full' && (success() || failure()))
         run: |
