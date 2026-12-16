@@ -1,20 +1,13 @@
 # The project's GitHub workflow. Actions tab -> team -> Run workflow, then choose what to run:
-#   full      every NORMAL part in one run, in order, using the other fields as chosen: the pipeline (13 stages), the
-#             demo steps, the model step (model / model_file / input / calib), then the whole test suite; bmsemi applies
-#             to all of it. No planted bugs: A3 (and the repairs) run only when a stage really fails. The default.
+#   full      pipeline, model runs, and the complete test suite in one run; uses the other fields as chosen
 #   tests     the whole test suite
 #   pipeline  x2c pipeline --rebuild with the OSS CAD Suite and FABulous (the 13 stages, real team models)
-#   model     one model end to end (convert if needed, deploy, run): a team model, all of them, or a file of this repo;
-#             calib = calibration pictures/.npy for an .onnx/.keras file (empty: random values, a poor INT8 model)
-#   mapped    a model's layers (field layers: all, N, N-M) on the X2 crossbars exactly as ITS MAPPING FILE says
-#             (config/mappings/<model>.m, or <model>.m next to model_file), on the team's bus.jpg (or input), each
-#             checked value by value against TFLite: deploy/<model>/mapped/report.json, and for up to 5 layers
-#             deploy/<model>/layers/layer<N>/ (output, feature maps, crossbar cells). model = yolo26n (all) or file. Free
-# Every run: results on the run's summary page, and the download "results-<choice>-<number>": summary.md, summary.json
-# and the files by area (pipeline, tests, models, x2, efpga, formal, agents, logs), made by tools/collect_results.py.
-# summary.md starts with "Real failures": every place a real stage failed and what A3 said (empty when all passed).
-# BMsemi_Model (the team's public repository) is fetched read-only at the commit pinned in config/external_repos.json,
-# or at the team's newest commit with bmsemi = latest (to pin that one: x2c bmsemi pin latest, then commit and push).
+#   model     one model end to end (convert if needed, deploy, run): a team model, all of them, or a file in this repo
+#   mapped    run selected layers of a model on the X2 crossbars as specified by its mapping file; currently yolo26n or file
+# Results appear on the run summary page and in the downloadable artifact:
+# results-<choice>-<number> (summary.md, summary.json, and files by area).
+# BMsemi_Model is fetched read-only at the commit pinned in config/external_repos.json,
+# or at the newest commit with bmsemi = latest.
 name: team
 
 on:
@@ -51,12 +44,12 @@ on:
         description: "mapped: which layers of the model's mapping file: all, N, N-M or 1-10,20 (1 = the first, on 2 crossbars for YOLO26n)"
         type: string
         default: "all"
-  # Every night on the team's newest weights (uses GitHub Actions minutes; off until you remove the # signs):
+  # Optional nightly run on the newest BMsemi_Model weights (enable by uncommenting):
   # schedule:
-  #   - cron: "30 20 * * *"            # 20:30 UTC = 02:00 in India; runs run = model, model = all, bmsemi = latest
+  #   - cron: "30 20 * * *"            # 20:30 UTC = 02:00 in India
 
 concurrency:
-  group: team                       # one run at a time: two paid runs never overlap
+  group: team
   cancel-in-progress: false
 
 jobs:
@@ -82,7 +75,7 @@ jobs:
           git clone https://github.com/mole99/sky130-reram-fpga sky130-reram-fpga
           git -C sky130-reram-fpga checkout "$COMMIT"
           git -C sky130-reram-fpga submodule update --init --recursive
-      - name: BMsemi_Model (the team's repository, read-only; pinned commit, or the newest with bmsemi = latest)
+      - name: BMsemi_Model (read-only; pinned commit, or newest with bmsemi = latest)
         run: |
           REMOTE=$(python3 -c "import json; print(json.load(open('config/external_repos.json'))['BMsemi_Model']['remote'])")
           COMMIT=$(python3 -c "import json; print(json.load(open('config/external_repos.json'))['BMsemi_Model']['commit'])")
@@ -95,7 +88,7 @@ jobs:
         if: env.RUN == 'pipeline' || env.RUN == 'full'
         uses: YosysHQ/setup-oss-cad-suite@v3
         with:
-          version: "2026-11-18"          # pinned: the engine's fmax depends on the nextpnr build (15.31 MHz with this one)
+          version: "2026-11-18"
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Python environment (uv)
         run: uv sync --locked --all-extras
@@ -107,36 +100,36 @@ jobs:
           /tmp/fabenv/bin/pip install -q "$PKG"
           echo "X2C_FABULOUS_PYTHON=/tmp/fabenv/bin/python" >> "$GITHUB_ENV"
       - name: Pipeline
-        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
+        if: env.RUN == 'pipeline' || env.RUN == 'full'
         run: |
           mkdir -p demo_logs
           set -o pipefail; uv run x2c pipeline --rebuild 2>&1 | tee demo_logs/01_pipeline.txt
-      - name: "Demo: YOLO26n deployed from the team's .tflite"
+      - name: "Full: deploy YOLO26n from the team's .tflite"
         if: env.RUN == 'full' && (success() || failure())
         run: |
           set -o pipefail
           uv run --with ai-edge-litert==2.4.1 x2c deploy yolo26n 2>&1 | tee demo_logs/02_yolo_deploy.txt
-      - name: "Demo: YOLO26n on a photo (the team's bus.jpg)"
-        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
+      - name: "Full: run YOLO26n on a photo (the team's bus.jpg)"
+        if: env.RUN == 'full' && (success() || failure())
         run: |
           set -o pipefail
           uv run --with ai-edge-litert==2.4.1 --with pillow x2c run deploy/yolo26n --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/03_yolo_run.txt
-      - name: "Demo: MNIST on the team's sample digit"
-        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
+      - name: "Full: run MNIST on the team's sample digit"
+        if: env.RUN == 'full' && (success() || failure())
         run: |
           set -o pipefail
           uv run --with pillow x2c run deploy/mnist --image BMsemi_Model/projects/2_building_blocks/Neuromorphic_compiler_V2/artifacts/sample_digit.png 2>&1 | tee demo_logs/04_mnist_run.txt
-      - name: "Demo: TCAM search on the two X2 blocks (the team's bus.jpg)"
-        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
+      - name: "Full: TCAM search on the two X2 blocks"
+        if: env.RUN == 'full' && (success() || failure())
         run: |
           uv run --with pillow --with opencv-python-headless x2c tcam --sim 2>&1 | tee demo_logs/05_tcam.txt
-      - name: "Demo: any INT8 .tflite model (a Keras MobileNetV2 test model) end to end"
-        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
+      - name: "Full: end-to-end INT8 Keras MobileNetV2 test model"
+        if: env.RUN == 'full' && (success() || failure())
         run: |
           set -o pipefail
           F=$(uv run python -c "from tests.helpers import FIXTURES; print(FIXTURES)")
           uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model "$F/tflite/keras_mobilenet_v2.tflite" --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/06_any_model.txt
-      - name: "Mapped (a model's layers on the X2 crossbars, as its mapping file says)"
+      - name: "Mapped (model layers on the X2 crossbars, using its mapping file)"
         if: env.RUN == 'mapped'
         run: |
           mkdir -p demo_logs
@@ -171,7 +164,7 @@ jobs:
               mnist|mobilenetv2) IMG="${IMG:-$DIGIT}" ;;
               yolo26n|tcam|*.tflite|*.onnx|*.keras|*.h5) IMG="${IMG:-$BUS}" ;;
             esac
-            EXTRA=(); CAL=(); case "$M" in *.onnx|*.keras|*.h5) EXTRA=("${CONVERT[@]}"); CAL=(${CALIB:+--calib "$CALIB"}) ;; esac
+            EXTRA=(); CAL=(); case "$M" in *.onnx|*.keras|*.h5) EXTRA=("${CONVERT[@]}"); CAL=("${CALIB:+--calib "$CALIB"}") ;; esac
             NAME=$(basename "$M"); NAME="${NAME%.*}"
             EXPECT="$EXPECT,deploy/$NAME/report.json"
             set -o pipefail
