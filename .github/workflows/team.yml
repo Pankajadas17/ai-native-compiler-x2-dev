@@ -19,20 +19,20 @@ on:
         options: [full, tests, pipeline, model, mapped]
         default: full
       model:
-        description: "model and full: which model (file = the path in model_file)"
+        description: "Model to run: all team models, one listed model, or file for your own model (set model_file below)."
         type: choice
         options: [all, yolo26n, mobilenetv2, deepgate, mnist, tcam, file]
         default: all
       model_file:
-        description: "model and full, model = file: a .tflite, .onnx or .keras path in this repository"
+        description: "Your model's repository path; used only when Model = file. Supported: .tflite, .onnx, .keras."
         type: string
         default: ""
       input:
-        description: "model and full: a picture or .npy path (empty: the team's bus.jpg / sample digit, or random data)"
+        description: "Input for the model: image file or .npy data path. Leave blank to use the model's sample image, or generated test data."
         type: string
         default: ""
       calib:
-        description: "model and full, .onnx/.keras file: calibration data for the INT8 conversion, a pictures folder or .npy path (empty: random values, a poor INT8 model)"
+        description: "INT8 conversion data for custom .onnx/.keras models: path to representative images or .npy data. Leave blank for random calibration."
         type: string
         default: ""
       bmsemi:
@@ -117,7 +117,6 @@ jobs:
       - name: "Full: run MNIST on the team's sample digit"
         if: env.RUN == 'full' && (success() || failure())
         run: |
-          set -o pipefail
           uv run --with pillow x2c run deploy/mnist --image BMsemi_Model/projects/2_building_blocks/Neuromorphic_compiler_V2/artifacts/sample_digit.png 2>&1 | tee demo_logs/04_mnist_run.txt
       - name: "Full: TCAM search on the two X2 blocks"
         if: env.RUN == 'full' && (success() || failure())
