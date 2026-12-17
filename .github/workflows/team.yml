@@ -23,6 +23,10 @@ on:
         type: choice
         options: [all, yolo26n, mobilenetv2, deepgate, mnist, tcam, file]
         default: all
+      llm_model:
+        description: "Agent model on OpenRouter (e.g. qwen/qwen3-coder, deepseek/deepseek-r1, openai/gpt-oss-20b). Enter any supported model ID."
+        type: string
+        default: "qwen/qwen3-coder"
       model_file:
         description: "Your model's repository path; used only when Model = file. Supported: .tflite, .onnx, .keras."
         type: string
@@ -60,6 +64,7 @@ jobs:
       RUN: ${{ inputs.run || 'model' }}
       LAYERS: ${{ inputs.layers || 'all' }}
       MODEL_CHOICE: ${{ inputs.model || 'all' }}
+      BM_LLM_MODEL: ${{ inputs.llm_model || 'qwen/qwen3-coder' }}
       MODEL_FILE: ${{ inputs.model_file }}
       INPUT: ${{ inputs.input }}
       CALIB: ${{ inputs.calib }}
