@@ -717,7 +717,7 @@ results from `pinned` runs. To make a good `latest` commit the pinned one: `x2c 
 (`x2c bmsemi status` compares the two). A nightly `latest` run can be added to `full.yml` or `pipeline.yml` with a `schedule:` trigger. Paid runs (`agents`,
 `llm_benchmark`, and the proof job of `full`) never overlap; each other workflow queues behind its own earlier run.
 The secret `OPENROUTER_API_KEY` (Settings → Secrets and variables → Actions) is needed only for the proof with
-`openrouter` and for `llm_benchmark` (which also uses `DASHSCOPE_API_KEY`); use a key with a small spending limit.
+`openrouter` and for `llm_benchmark` (all three hosted models default to OpenRouter; `DASHSCOPE_API_KEY` / `GROQ_API_KEY` only for the provider overrides); use a key with a small spending limit.
 
 GitHub never shows a secret again and hides it in the logs, but anyone with **write** access to the repository can run
 the workflow and could change it to read a secret: give write access only to people you trust.

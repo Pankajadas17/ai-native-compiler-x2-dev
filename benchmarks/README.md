@@ -6,7 +6,7 @@ Six models, the same 66 tasks, graded by code (golden models, Yosys, Icarus). Si
 |---|---|---|
 | Nemotron 3 Ultra | GitHub Actions | OpenRouter |
 | GPT-OSS-120B | GitHub Actions | OpenRouter (or Groq) |
-| Qwen3-Coder-30B | GitHub Actions | Alibaba DashScope (or OpenRouter) |
+| Qwen3-Coder-30B | GitHub Actions | OpenRouter (or Alibaba DashScope) |
 | CodeV-R1-7B, SiliconMind-V1 Qwen3-8B, GPT-OSS-20B (experimental) | Colab T4 | llama.cpp, 4-bit (Q4_K_M) |
 
 ## Tasks
@@ -25,8 +25,9 @@ Six models, the same 66 tasks, graded by code (golden models, Yosys, Icarus). Si
 
 ## GitHub Actions (workflow `llm_benchmark`)
 
-Secrets: `OPENROUTER_API_KEY`, `DASHSCOPE_API_KEY`, optionally `GROQ_API_KEY`. If your Alibaba key belongs to another
-region, set the repository variable `DASHSCOPE_BASE_URL` to its OpenAI-compatible URL.
+Secret: `OPENROUTER_API_KEY` (all three hosted models use it by default). Optional: `DASHSCOPE_API_KEY` (provider
+`qwen3-coder-30b=dashscope`; for another region set the repository variable `DASHSCOPE_BASE_URL`) and `GROQ_API_KEY`
+(`gpt-oss-120b=groq`).
 
 1. `mode = mock`: free, checks the harness.
 2. `mode = preflight`: free, checks keys and model IDs and prints the cost estimate. It does not try inference.
