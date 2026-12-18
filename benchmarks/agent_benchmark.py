@@ -522,7 +522,7 @@ def merge(dirs, out):
 
 def version(cmd):
     exe = shutil.which(cmd)
-    return subprocess.run([exe, "-V"], capture_output=True, text=True).stdout.strip() if exe else "not found"
+    return (subprocess.run([exe, "-V"], capture_output=True, text=True).stdout.strip().splitlines() or ["?"])[0] if exe else "not found"
 
 
 def main():

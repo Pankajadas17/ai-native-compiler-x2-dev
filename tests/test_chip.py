@@ -1292,7 +1292,7 @@ def test_rtl_replay_of_one_layer(tmp_path, hw1):
     except (SystemExit, FileNotFoundError) as e:
         pytest.skip(f"chip repo / Icarus: {e}")
     pkg, _, X = layer(hw1, SHAPES[2], 2, 7)
-    prog = cp.layer_program(pkg, X)
+    prog = cp.layer_program(pkg, X, blocks=cp.BUILT_ENGINE_BLOCKS)         # the replayed engine has 2 crossbars; 512 needs SELECT
     vals, cycles, bad = rp.run("t", prog.ops)
     assert bad is None and cycles and vals == cp.expected(pkg, X, prog)
 
