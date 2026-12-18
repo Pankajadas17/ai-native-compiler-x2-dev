@@ -125,19 +125,20 @@ export X2C_FABULOUS_PYTHON=~/.fabenv/bin/python
 
 ## Run on GitHub
 
-All of the above runs in GitHub Actions without a local setup. Go to **Actions → team → Run workflow** and select:
+All of the above runs in GitHub Actions without a local setup. Each workflow is its own entry in the **Actions** tab
+(**Actions → name → Run workflow**) and offers only the options it uses:
 
-|    run     |                                           Description                                           |
-|:----------:|:-----------------------------------------------------------------------------------------------:|
-| `full`     | Everything in one run (the default): pipeline, demo, models, agents and tests, using every field. |
-| `model`    | Deploy and run `all` models, one of them, or a `file` from the repository on an optional input. |
-| `demo`     | The pipeline, then YOLO26n, MNIST, TCAM and a converted Keras model on sample inputs.           |
-| `pipeline` | The complete pipeline.                                                                          |
-| `tests`    | The test suite.                                                                                 |
-| `agents`   | The agent evaluation, with free stand-ins (`mock`) or a hosted model (`openrouter`, paid).      |
+| Workflow | What it runs | Options |
+|:--|:--|:--|
+| `full` | Everything normal in one run: pipeline, demo steps, optionally a mapped or compare operation, models, tests; optionally the agent proof afterwards, as its own job | all of them |
+| `pipeline` | `pipeline` (13 stages), `demo` (+ YOLO26n, MNIST, TCAM, a Keras model) or `model` (`all`, one, or a `file`) | model, model file, input, calibration, BMsemi revision |
+| `mapped` | A model's layers on the X2 crossbars as its mapping file says (`mapped`), or one layer against a reference's embedding values (`compare`) | operation, model, model file, input, layers, embedding, resize, BMsemi revision |
+| `agents` | The proof that A1-A4 work, on planted bugs: free stand-ins (`mock`) or a hosted model (`openrouter`, paid) | provider, LLM model, repeat, BMsemi revision |
+| `llm_benchmark` | The same A1-A4 tasks for several models, to choose a model per agent (see `benchmarks/README.md`) | mode, model, provider, agents, repeat, spending cap, BMsemi revision |
+| `test` | The test suite | BMsemi revision |
 
-Set `bmsemi` to `latest` to use the team's newest model weights instead of the pinned commit. The results appear on
-the run's summary page and in the `results-…` artifact.
+Set the BMsemi revision to `latest` to use the team's newest model weights instead of the pinned commit. The results
+appear on the run's summary page and in the `results-…` artifact.
 
 ### Artifacts
 

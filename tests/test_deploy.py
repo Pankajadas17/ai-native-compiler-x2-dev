@@ -1140,15 +1140,20 @@ def test_team_mobilenet_checkpoint_is_read_right():
         assert all(r["exact"] for r in rows)
 
 
-def test_team_workflow_full_runs_every_part_in_order():
-    """team.yml: run = full (the default) runs the pipeline, the demo steps, the model step and the tests, in that order,
-    each even if an earlier part failed, with the other fields as chosen; the collector expects every part."""
+def _workflows():
     yaml = pytest.importorskip("yaml")
+    d = Path(__file__).resolve().parents[1] / ".github/workflows"
+    return {f.stem: yaml.safe_load(f.read_text()) for f in d.glob("*.yml")}
+
+
+def test_full_workflow_runs_every_part_in_order():
+    """full.yml calls the shared steps (_run.yml) with run = full: the pipeline, the demo steps, the model step and the
+    tests, in that order, each even if an earlier part failed, with the other fields as chosen; the collector expects
+    every part. The agent proof is a separate job with its own results."""
     from tools import collect_results as C
-    wf = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/team.yml").read_text())
-    run = wf[True]["workflow_dispatch"]["inputs"]["run"]
-    assert run["default"] == "full" and "full" in run["options"]
-    steps = [s for s in wf["jobs"]["run"]["steps"] if "full" in str(s.get("if", ""))]
+    wfs = _workflows()
+    assert wfs["full"]["jobs"]["full"]["with"]["run"] == "full" and "run" not in wfs["full"][True]["workflow_dispatch"]["inputs"]
+    steps = [s for s in wfs["_run"]["jobs"]["run"]["steps"] if "full" in str(s.get("if", ""))]
     names = [s["name"] for s in steps]
     # the parts, in this order (setup steps such as the chip tools may come before the pipeline)
     parts = ["Pipeline", "Demo:", "Model (one model", "Tests"]
@@ -1161,14 +1166,16 @@ def test_team_workflow_full_runs_every_part_in_order():
 
 def test_planted_bugs_run_only_in_the_proof_run():
     """G84: no normal run (full, demo, pipeline, model, tests) plants a bug or runs the agent benchmark; that is its own
-    run, proof. Real failures are debugged where they happen (chain --repair, deploy's A3) and listed in the summary."""
-    yaml = pytest.importorskip("yaml")
+    run, proof (agents.yml, or the separate proof job of full.yml). Real failures are debugged where they happen
+    (chain --repair, deploy's A3) and listed in the summary."""
     from tools import collect_results as C
-    wf = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/team.yml").read_text())
-    assert "proof" in wf[True]["workflow_dispatch"]["inputs"]["run"]["options"]
-    assert "agents" not in wf[True]["workflow_dispatch"]["inputs"]["run"]["options"]
+    wfs = _workflows()
+    assert wfs["agents"]["jobs"]["run"]["with"]["run"] == "proof"
+    assert wfs["full"]["jobs"]["proof"]["with"]["run"] == "proof" and wfs["full"]["jobs"]["proof"]["needs"] == "full"
+    assert wfs["full"]["jobs"]["proof"]["concurrency"]["group"] == wfs["agents"]["concurrency"]["group"]   # paid runs never overlap
+    assert wfs["pipeline"][True]["workflow_dispatch"]["inputs"]["run"]["options"] == ["pipeline", "demo", "model"]
     planted = ("--demo-bug", "eval agents", "eval a3", "eval a4")
-    for st in wf["jobs"]["run"]["steps"]:
+    for st in wfs["_run"]["jobs"]["run"]["steps"]:
         body = str(st.get("run", ""))
         if any(x in body for x in planted):
             assert str(st.get("if", "")).replace(" ", "").startswith("env.RUN=='proof'"), st["name"]

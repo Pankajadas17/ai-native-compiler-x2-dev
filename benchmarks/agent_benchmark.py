@@ -1,0 +1,623 @@
+"""Benchmark LLMs on A1-A4. Production code is imported, never changed. Code (checkers, Yosys, golden models)
+grades every task; a model's own claim is never evidence.
+
+    uv run --all-extras python benchmarks/agent_benchmark.py --mock                  # free: checks the harness only
+    uv run --all-extras python benchmarks/agent_benchmark.py --preflight             # free: keys, model IDs, cost estimate
+    uv run --all-extras python benchmarks/agent_benchmark.py --approve-paid          # PAID hosted models
+    uv run --all-extras python benchmarks/agent_benchmark.py --merge DIR DIR --out DIR
+Local models run in Google Colab: see benchmarks/colab_local.py.
+"""
+import argparse, csv, hashlib, json, math, os, platform, shutil, subprocess, sys, time, traceback
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import rtl_tasks
+ROOT = HERE.parent
+VERSION = "2"
+MAX_STEPS = 8
+MAX_TOKENS = 8000
+
+A2_OPS = ["relu8", "add8_sat", "max8", "requant_i32_i8", "x2_acc_step", "alu8", "mac8", "fifo4x8"]
+TB_OPS = ["add8_sat", "requant_i32_i8", "x2_acc_step", "mac8"]
+EST_TOKENS = (8000, 3000)          # assumed average per task (input, output), only for the estimate
+# A3 repair bugs: id -> (operator, correct text, buggy text)
+BUGS = {
+    "syntax": ("relu8", ": x;", ": x"),
+    "width": ("add8_sat", "wire signed [8:0] s", "wire signed [7:0] s"),
+    "signedness": ("max8", "input signed [7:0] a, input signed [7:0] b", "input [7:0] a, input [7:0] b"),
+    "arithmetic": ("requant_i32_i8", " + 48'sd512", ""),
+    "control": ("x2_acc_step", "neg ? acc_in -", "!neg ? acc_in -"),
+    "shift": ("requant_i32_i8", "p >>> 10", "p >> 10"),
+}
+# A3 diagnosis: id -> (fault function in x2_checks, true cause). None = healthy X2.
+DIAG = {
+    "sign": ("sign_flip", "output_sign_inverted"), "offset": ("off_by_one", "constant_offset"),
+    "scale": ("doubled", "output_scaled"), "out_t": ("transposed_output", "output_transposed"),
+    "weight_t": ("transposed_weights", "weight_orientation_transposed"),
+    "unseen_clip": ("clipped_output", "unknown"), "unseen_wrap": ("int8_wraparound", "unknown"),
+    "healthy": (None, "unknown"),
+}
+A4_FAULTS = ["sign_flip", "off_by_one", "doubled", "transposed_output", "transposed_weights", "clipped_output",
+             "stale_accumulator", "swap_first_two_columns", "int8_wraparound", "zero_last_row", "latent_wrap16",
+             "latent_long_k", "latent_int8_min_clamp"]
+# A4 stimulus: operator -> planted bugs the model's own test inputs should expose
+STIM = {
+    "add8_sat": [("8'sd127 :", "8'sd126 :"), ("? -8'sd128", "? -8'sd127"), ("(s > 9'sd127)", "(s > 9'sd128)")],
+    "requant_i32_i8": [("48'sd127)", "48'sd128)"), ("48'sd19", "48'sd18"), (" + 48'sd512", " + 48'sd511")],
+    "x2_acc_step": [("{18'd0, count} << shift", "{18'd0, count} << shift[2:0]"),
+                    ("{18'd0, count}", "{19'd0, count[12:0]}"), ("acc_in + $signed(v)", "acc_in + $signed(v[23:0])")],
+}
+# A1 tile arithmetic: (K outputs, C inputs, R, S, groups)
+CALC = {"conv3x3": (16, 3, 3, 3, 1), "depthwise": (32, 32, 3, 3, 32), "pointwise": (64, 24, 1, 1, 1),
+        "fc": (10, 784, 1, 1, 1)}
+
+
+def tasks(mock):
+    out = [("A1", f"calc:{k}") for k in CALC]
+    if (ROOT / "BMsemi_Model").is_dir():
+        from x2c.frontend.bmsemi_models import all_workloads
+        from x2c.frontend.sources import ReadOnlyRepo
+        out += [("A1", f"plan:{w.id}") for w in all_workloads(ReadOnlyRepo())]
+    out += [("A2", f"rtl:{o}") for o in A2_OPS]
+    out += [("A2", f"gen:{o}") for o in A2_OPS]
+    bugs = [*BUGS, *rtl_tasks.SEQ_BUGS]
+    out += [("A3", f"{k}:{b}") for k in ("fix", "repair", "classify") for b in bugs] + [("A3", f"diag:{d}") for d in DIAG]
+    out += [("A4", "plan:x2")] + [("A4", f"stim:{o}") for o in STIM]
+    out += [("A4", f"tb:{o}") for o in TB_OPS] + [("A4", f"sva:{o}") for o in STIM]
+    return out
+
+
+class Scripted:
+    """Offline stand-in: makes the given tool calls once, then gives the given answer."""
+    def __init__(self, calls=(), text=""):
+        self.calls, self.text = list(calls), text
+
+    def start(self, goal, schemas, system_prompt=None):
+        from x2c.agents.llm import Action
+        return Action(kind="tool_calls", calls=self.calls) if self.calls else Action(kind="final", text=self.text)
+
+    def send_tool_results(self, results, force_final=False):
+        from x2c.agents.llm import Action
+        return Action(kind="final", text=self.text)
+
+
+def ask(llm, system, question):
+    """One question, no tools, parsed as a JSON object."""
+    import x2c.agents.llm as h
+    r = h.run(llm, system, question, tools={"schemas": [], "call": lambda n, a: {"error": "no tools"}}, max_steps=2)
+    return h.parse_json_object(r["text"]) or {}
+
+
+def run_task(agent, task, model, out):
+    """Runs in its own process. Returns {passed, score, first_try, false_positive, detail}."""
+    import x2c.agents.llm as h
+    kind, name = task.split(":", 1)
+    mock = model == "mock"
+    bugs = {**BUGS, **rtl_tasks.SEQ_BUGS}
+    events, usage = [], {"input": 0, "output": 0, "cost": 0.0, "errors": []}
+    real_run, real_converse = h.run, h.converse
+
+    def run(llm, system, question, *, tools, **kw):
+        def call(n, a, inner=tools["call"]):
+            res = inner(n, a)
+            events.append({"tool": n, "arguments": a, "result": res})
+            return res
+        events.append({"system": system, "task": question})
+        r = real_run(llm, system, question, tools={**tools, "call": call}, **kw)
+        events.append({"reply": r.get("text"), "stopped": r.get("stopped"), "llm_error": r.get("llm_error")})
+        if r.get("llm_error"):
+            usage["errors"].append(r["llm_error"])
+        return r
+
+    def converse(*a, **kw):
+        r = real_converse(*a, **kw)
+        for k in ("input", "output"):
+            usage[k] += r["tokens"][k]
+        usage["cost"] += r["cost_usd"]
+        return r
+    h.run, h.converse = run, converse
+    spec = {} if mock else json.loads(os.environ["BENCH_SPEC"])
+    if not mock:
+        import agents, openai
+        agents.ModelSettings = partial(agents.ModelSettings, temperature=0)
+        openai.AsyncOpenAI = partial(openai.AsyncOpenAI, timeout=spec["request_timeout"])
+        price = spec["price"]
+        h.estimate_usd = lambda m, i, o: (i * price[0] + o * price[1]) / 1e6
+        if spec["provider"] != "openrouter":
+            h.provider_routing = lambda m=None: {}           # an OpenRouter-only request field
+        # the production client reads this variable; here it carries the chosen provider's key to its base_url
+        os.environ["OPENROUTER_API_KEY"] = os.environ.get(spec["key_env"] or "", "") or "local"
+
+    def llm(stand_in):
+        if mock:
+            return stand_in()
+        return h.OpenRouter(model=spec["id"], groq_fallback=False, max_tokens=MAX_TOKENS, base_url=spec["base_url"],
+                            max_usd=float(os.environ["BENCH_TASK_USD"]))
+
+    def answer(stand_in_text, system, question):
+        r = h.run(llm(lambda: Scripted(text=stand_in_text)), system, question,
+                  tools={"schemas": [], "call": lambda n, a: {"error": "no tools"}}, max_steps=2)
+        return r["text"] or ""
+
+    work = f"reports/bench/{os.getpid()}"            # the debug tools only accept paths under reports/
+    Path(work).mkdir(parents=True, exist_ok=True)
+    res = {"passed": False, "score": 0.0, "first_try": None, "false_positive": False, "detail": {}}
+    try:
+        if agent == "A1" and kind == "calc":
+            from x2c.compiler.partition import load_hardware
+            from x2c.compiler.x2 import cells_per_weight, layer_shape
+            hw = load_hardware()
+            K, C, R, S, g = CALC[name]
+            rows, cols = hw["x2"]["rows"], hw["x2"]["cols"]
+            gg, taps, outs = layer_shape({"K": K, "C": C, "R": R, "S": S, "groups": g})
+            ocols = outs * cells_per_weight(hw)
+            truth = {"rows_per_group": taps, "cols_per_group": ocols,
+                     "tiles": gg * math.ceil(taps / rows) * math.ceil(ocols / cols)}
+            w = hw["weights"]
+            q = (f"Layer: K={K} output channels, C={C} input channels, kernel {R}x{S}, groups={g}. Crossbar {rows}x{cols}, "
+                 f"{hw['x2']['cell_bits']}-bit cells; weights have {w['magnitude_bits']} magnitude bits and separate "
+                 f"banks (sign factor {w['sign_factor']}). Each group is its own matrix: rows = inputs seen by one output, "
+                 "columns = cells for all outputs of the group. No packing of groups into one crossbar. Reply with ONLY "
+                 'JSON {"rows_per_group": int, "cols_per_group": int, "tiles": int}.')
+            got = ask(llm(lambda: Scripted(text=json.dumps(truth))), "You do exact hardware mapping arithmetic.", q)
+            res.update(score=sum(got.get(k) == v for k, v in truth.items()) / 3, detail={"truth": truth, "got": got})
+            res["passed"] = res["first_try"] = res["score"] == 1.0
+        elif agent == "A1":
+            from x2c.agents.mapping_agent import run_mapping_agent
+            from x2c.commands.agents import build_ir
+            from x2c.compiler.partition import load_hardware
+            from x2c.frontend.bmsemi_models import all_workloads
+            from x2c.frontend.sources import ReadOnlyRepo
+            repo = ReadOnlyRepo()
+            wl = {w.id: w for w in all_workloads(repo)}[name]
+            r = run_mapping_agent(llm(h.MockMappingLLM), build_ir(repo, wl), load_hardware(),
+                                  max_steps=MAX_STEPS, log_path=f"{work}/a1.jsonl")
+            ok = bool(r["llm_plan_legal"])
+            res.update(passed=ok, score=float(ok), first_try=ok and not r.get("end_of_turn_sendbacks"),
+                       detail={"final_source": r["final_source"], "errors": r["llm_errors"][:5]})
+        elif agent == "A2" and kind == "gen":
+            from x2c.agents.rtl_agent import describe
+            ref = rtl_tasks.reference_of(name)
+            code = rtl_tasks.verilog_of(answer(ref, "You write synthesizable Verilog.",
+                                               f"Specification: {json.dumps(describe(name), default=str)}\nReply with ONLY "
+                                               "the complete module in one ```verilog block."))
+            g = rtl_tasks.grade_rtl(name, code)
+            ok = g["sim"] and g["formal"] is not False
+            res.update(passed=ok, score=float(ok), first_try=ok, compile=g["compile"], sim=g["sim"], formal=g["formal"],
+                       detail={"errors": g["errors"]})
+        elif agent == "A3" and kind in ("repair", "classify"):
+            from x2c.agents.rtl_agent import describe
+            op, good, bad = bugs[name]
+            ref = rtl_tasks.reference_of(op)
+            assert good in ref, "bug does not apply to the reference"
+            buggy = ref.replace(good, bad, 1)
+            assert not rtl_tasks.grade_rtl(op, buggy)["sim"], "planted bug is not detected by the checker"
+            context = f"Specification: {json.dumps(describe(op), default=str)}\nThis module has one bug:\n{buggy}\n"
+            if kind == "repair":
+                code = rtl_tasks.verilog_of(answer(ref, "You debug synthesizable Verilog.",
+                                                   context + "Reply with ONLY the corrected module in one ```verilog block."))
+                g = rtl_tasks.grade_rtl(op, code)
+                ok = g["sim"] and g["formal"] is not False
+                res.update(passed=ok, score=float(ok), first_try=ok, compile=g["compile"], sim=g["sim"],
+                           formal=g["formal"], detail={"errors": g["errors"]})
+            else:
+                truth = rtl_tasks.BUG_CLASS[name]
+                got = h.parse_json_object(rtl_tasks.strip_think(answer(
+                    json.dumps({"bug_class": truth}), "You debug synthesizable Verilog.",
+                    context + 'Which kind of bug is it? Reply with ONLY JSON {"bug_class": one of "syntax", "width", '
+                    '"signedness", "arithmetic", "control", "shift"}.'))) or {}
+                ok = got.get("bug_class") == truth
+                res.update(passed=ok, score=float(ok), first_try=ok, detail={"truth": truth, "got": got})
+        elif agent == "A4" and kind == "tb":
+            from x2c.agents.rtl_agent import describe
+            mutants = STIM.get(name) or rtl_tasks.TB_EXTRA[name]
+            example = "module tb; initial begin $finish; end endmodule"
+            q = (f"Specification of the design under test: {json.dumps(describe(name), default=str)}\nWrite a self-checking "
+                 "Verilog testbench, module name tb, that instantiates the design by its top module name. Compute expected "
+                 "values from the specification. On any mismatch print TEST_FAIL. After all checks, if there was no "
+                 "mismatch, print TEST_PASS, then call $finish. Do not include the design. Use no file or system tasks "
+                 "except $display, $finish, $random, $signed, $unsigned, $time. Reply with ONE ```verilog block.")
+            g = rtl_tasks.grade_tb(rtl_tasks.verilog_of(answer(example, "You verify Verilog designs.", q)), name, mutants)
+            res.update(score=g["score"], passed=g["score"] == 1.0, first_try=g["score"] == 1.0, compile=g["compile"],
+                       sim=g["sim"], false_positive=g.get("false_positive", False), detail={"errors": g["errors"]})
+        elif agent == "A4" and kind == "sva":
+            from x2c.agents.rtl_agent import describe
+            stand_in = {"add8_sat": "assert (y <= 8'sd127);", "requant_i32_i8": "assert (y <= 8'sd127);",
+                        "x2_acc_step": "assert (count != 0 || acc_out == acc_in);"}[name]
+            q = (f"Specification: {json.dumps(describe(name), default=str)}\nWrite SystemVerilog IMMEDIATE assertions "
+                 "(assert (expression);) that are true for every correct implementation and fail for buggy ones. They are "
+                 "placed inside `always @*` where every port name is a signal. Helper variables cannot be declared. Reply "
+                 "with ONLY the assert statements in one ```verilog block.")
+            g = rtl_tasks.grade_sva(answer(stand_in, "You write hardware assertions.", q), name, STIM[name])
+            res.update(score=g["score"], passed=g["score"] == 1.0, first_try=g["score"] == 1.0, compile=g["compile"],
+                       formal=g["formal"], false_positive=g.get("false_positive", False), detail={"errors": g["errors"]})
+        elif agent == "A2":
+            from x2c.agents.rtl_agent import MockRTLLLM, run_rtl_agent
+            r = run_rtl_agent(llm(lambda: MockRTLLLM(name)), name, out_dir=f"{work}/rtl", max_steps=MAX_STEPS,
+                              log_path=f"{work}/a2.jsonl", failed_dir=f"{work}/failed")
+            proof = (r.get("same_as_hand_written") or {}).get("result")
+            res.update(passed=r["verified"], score=float(r["verified"]), first_try=r["verified"] and r["attempts"] == 1,
+                       sim=r["verified"], compile=r["verified"] or r["last_stage"] == "function",
+                       formal=None if name in ("alu8", "mac8", "fifo4x8") else proof == "proved",
+                       detail={k: r[k] for k in ("attempts", "draft_tests", "last_stage", "last_errors")})
+        elif agent == "A3" and kind == "fix":
+            from x2c.agents import rtl_agent as ra
+            from x2c.agents.rtl_agent import _Session, end_check, reference, suite_of, check
+            op, good, bad = bugs[name]
+            assert good in reference(op), "bug does not apply to the reference"
+            buggy = reference(op).replace(good, bad, 1)
+            assert check(op, buggy)["status"] != "pass", "planted bug is not detected by the checker"
+            s = _Session(op)
+            q = (f"This Verilog for operator '{op}' is wrong. Call get_spec, find the bug, and submit a corrected "
+                 f"module with submit_verilog.\n\n{buggy}")
+            system = ra.BENCH_PROMPT if suite_of(op) == "bench" else ra.RTL_PROMPT
+            h.run(llm(lambda: Scripted([("submit_verilog", {"verilog": reference(op)})])), system, q,
+                  max_steps=MAX_STEPS, max_model_calls=MAX_STEPS + 4, max_continues=ra.MAX_SUBMISSIONS - 1,
+                  end_check=lambda reply, used: end_check(s, used),
+                  tools={"schemas": ra.RTL_TOOL_SCHEMAS, "call": s.call})
+            ok = s.best_pass is not None
+            res.update(passed=ok, score=float(ok), first_try=ok and s.attempts == 1, sim=ok, detail={"attempts": s.attempts})
+        elif agent == "A3":
+            import x2c.verification.agent_tools as tools
+            import x2c.verification.debug as dbg
+            import x2c.verification.x2_checks as faults
+            from x2c.agents.debug import run_debug_agent
+            fault, truth = DIAG[name]
+            dbg.set_blind_mode(True)
+            path = f"{work}/case.json"                  # neutral name: no hint about the bug
+            tools.set_x2_backend(getattr(faults, fault) if fault else None)
+            rep = tools.run_suite(report_path=path)
+            assert (rep["passed"] == rep["total"]) == (fault is None), "case does not match its planted bug"
+            r = run_debug_agent(llm(h.MockDebugLLM), path, max_steps=MAX_STEPS, log_path=f"{work}/a3.jsonl")
+            said = (r["diagnosis"] or {}).get("cause_id")     # the MODEL's answer, not the rules fallback
+            res.update(passed=said == truth, score=float(said == truth),
+                       false_positive=said not in (truth, "unknown", None),
+                       first_try=said == truth and not r.get("end_of_turn_sendbacks"),
+                       detail={"truth": truth, "model_said": said, "system_said": r["final_cause"]})
+        elif agent == "A4" and kind == "plan":
+            import x2c.verification.agent_tools as tools
+            import x2c.verification.x2_checks as faults
+            from x2c.agents.verification_agent import plan_tests
+            specs = plan_tests(llm(h.MockPlannerLLM), max_steps=MAX_STEPS, log_path=f"{work}/a4.jsonl")["specs"]
+            caught, false_fail = [], 0
+            if specs:
+                tools.reset_generated()
+                false_fail = len(tools.run_generated_tests(specs, report_path=f"{work}/healthy.json")["failed"])
+                for f in A4_FAULTS:
+                    tools.reset_generated()
+                    if tools.run_generated_tests(specs, report_path=f"{work}/f.json", x2_fn=getattr(faults, f))["failed"]:
+                        caught.append(f)
+            res.update(score=len(caught) / len(A4_FAULTS), passed=len(caught) == len(A4_FAULTS) and not false_fail,
+                       false_positive=false_fail > 0,
+                       detail={"specs": len(specs), "caught": caught, "failures_on_healthy": false_fail})
+        else:
+            from x2c.agents.rtl_agent import REFERENCE_VERILOG
+            from x2c.verification.rtl import OPS, check_rtl, describe_op, try_vectors
+            q = (f"Operator spec: {json.dumps(describe_op(name), default=str)}\nChoose at most 64 test inputs that would "
+                 "expose likely bugs (boundaries, rounding, overflow, sign). Ports: " + ", ".join(OPS[name]["inputs"]) +
+                 '. Reply with ONLY JSON {"inputs": [{port: integer or hex string}, ...]}.')
+            default = {"inputs": [{p: 1 for p in OPS[name]["inputs"]}]}
+            got = ask(llm(lambda: Scripted(text=json.dumps(default))), "You write hardware verification stimulus.", q)
+            caught = 0
+            try:
+                vec = try_vectors(name, got.get("inputs") or None) if got.get("inputs") else None
+                if vec is not None:
+                    for good, bad in STIM[name]:
+                        ref = REFERENCE_VERILOG[name]
+                        assert good in ref, f"bug does not apply: {good}"
+                        caught += check_rtl(name, ref.replace(good, bad, 1), vectors=vec)["status"] != "pass"
+            except (ValueError, TypeError, KeyError) as e:
+                res["detail"]["invalid_inputs"] = str(e)[:200]
+            res.update(score=caught / len(STIM[name]), passed=caught == len(STIM[name]))
+            res["first_try"] = res["passed"]
+            res["detail"]["caught"] = f"{caught}/{len(STIM[name])}"
+        res["status"] = "llm_error" if usage["errors"] else "ok"
+    except Exception as e:  # noqa: BLE001  (recorded: one broken task must not stop the run)
+        api = getattr(e, "status_code", None)                 # the provider refused the request: not a harness bug
+        res.update(status="llm_error" if api else "harness_error", detail={"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-1500:]})
+    finally:
+        text = json.dumps(events, indent=1, default=str)
+        key = os.environ.get("OPENROUTER_API_KEY")
+        (out / "raw_logs" / f"{slug(model, agent, task)}.json").write_text(text.replace(key, "***") if key else text)
+        shutil.rmtree(work, ignore_errors=True)
+    res.update(tokens_in=usage["input"], tokens_out=usage["output"], cost_usd=round(usage["cost"], 6),
+               llm_errors=usage["errors"][:3])
+    return res
+
+
+def slug(model, agent, task):
+    return f"{model}__{agent}__{task}".replace("/", "-").replace(":", "-")
+
+
+def one(model, agent, task, rep, out, timeout, spec=None, resume=False):
+    """One task in a child process, with a hard time limit. resume: keep an earlier finished result."""
+    path = out / "task_results" / f"{slug(model, agent, task)}__r{rep}.json"
+    if resume and path.exists():
+        old = json.loads(path.read_text())
+        if old.get("status") == "ok":
+            return old
+    env = {k: v for k, v in os.environ.items() if k not in ("BM_LLM_FALLBACKS", "BM_LLM_MODEL", "GROQ_API_KEY")}
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), str(ROOT)])      # ROOT: where BMsemi_Model is imported from
+    if spec:
+        env["BENCH_SPEC"] = json.dumps(spec)
+    t0, started = time.time(), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        p = subprocess.run([sys.executable, __file__, "--worker", model, agent, task, str(out)], cwd=ROOT, env=env,
+                           capture_output=True, text=True, timeout=timeout)
+        r = json.loads(p.stdout.strip().splitlines()[-1])
+    except subprocess.TimeoutExpired:
+        r = {"status": "timeout", "detail": {"limit_s": timeout}}
+    except Exception as e:  # noqa: BLE001
+        r = {"status": "harness_error", "detail": {"error": str(e), "stderr": p.stderr[-1500:]}}
+    r = {"model": model, "agent": agent, "task": task, "repeat": rep, "seconds": round(time.time() - t0, 1),
+         "started_at": started, "provider": (spec or {}).get("provider", "mock"), "model_id": (spec or {}).get("id", "mock"),
+         "environment": ENVIRONMENT, "compile": None, "sim": None, "formal": None,
+         "passed": False, "score": 0.0, "first_try": False, "false_positive": False, "cost_usd": 0.0,
+         "tokens_in": 0, "tokens_out": 0, **r}
+    path.write_text(json.dumps(r, indent=1, default=str))
+    print(f"{model:36} {agent} {task:28} {r['status']:13} score {r['score']:.2f}  {r['seconds']}s  ${r['cost_usd']:.4f}", flush=True)
+    return r
+
+
+ENVIRONMENT = os.environ.get("BENCH_ENV") or ("github-actions" if os.environ.get("GITHUB_ACTIONS") else "local")
+
+
+def resolve(key, cfg, provider_override):
+    """Model config (models.json) + provider config (providers.json) -> what one request needs."""
+    m = cfg[key]
+    provider = provider_override.get(key, m["default_provider"])
+    p = json.loads((HERE / "providers.json").read_text())[provider]
+    return {"provider": provider, "id": m["providers"][provider]["id"], "price": m["providers"][provider]["price"],
+            "base_url": os.environ.get(p.get("base_url_env") or "") or p["base_url"], "key_env": p["key_env"],
+            "request_timeout": 600 if provider == "local" else 120}
+
+
+def preflight(specs):
+    """Keys, model IDs and quota, without any model call. Returns {model: {ok, why, ...}}."""
+    import urllib.request
+
+    def get(url, key):
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}", "User-Agent": "x2c-benchmark"})
+        with urllib.request.urlopen(req, timeout=30) as f:
+            return json.load(f)
+    out = {}
+    for m, s in specs.items():
+        r = {"ok": False, "provider": s["provider"], "id": s["id"]}
+        key = os.environ.get(s["key_env"] or "", "")
+        try:
+            if s["key_env"] and not key:
+                r["why"] = f"{s['key_env']} is not set"
+            else:
+                if s["provider"] == "openrouter":          # /models needs no key, so check the key itself too
+                    d = get(s["base_url"] + "/key", key)["data"]
+                    r["key_limit_remaining_usd"] = d.get("limit_remaining")
+                ids = [x["id"] for x in get(s["base_url"] + "/models", key or "local")["data"]]
+                r["ok"] = s["provider"] == "local" or s["id"] in ids
+                r["why"] = "listed (inference not tried)" if r["ok"] else "model ID not in the provider's list"
+        except Exception as e:  # noqa: BLE001
+            r["why"] = f"{type(e).__name__}: {str(e)[:150]}"
+        out[m] = r
+    return out
+
+
+def estimate(specs, n_tasks, per_task_cap):
+    return {m: round(min(per_task_cap, (EST_TOKENS[0] * s["price"][0] + EST_TOKENS[1] * s["price"][1]) / 1e6) * n_tasks, 2)
+            for m, s in specs.items()}
+
+
+def fingerprint(task_list):
+    """Runs are comparable only with the same tasks, settings, harness and agent/checker code."""
+    h = hashlib.sha256(json.dumps([VERSION, MAX_STEPS, MAX_TOKENS, sorted(task_list)]).encode())
+    files = [HERE / "agent_benchmark.py", HERE / "rtl_tasks.py", *sorted((ROOT / "src" / "x2c").rglob("*.py"))]
+    for f in files:
+        h.update(f.read_bytes().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:16]
+
+
+def rate(rows, key):
+    v = [bool(x[key]) for x in rows if x.get(key) is not None]
+    return round(sum(v) / len(v), 3) if v else None
+
+
+def report(rows, models, out, blocked, expected=None):
+    """expected: {agent: number of task runs each model must have}. A model with less is INCOMPLETE and not ranked."""
+    expected = expected or {}
+    metrics = []
+    for m in models:
+        for agent in ("A1", "A2", "A3", "A4"):
+            r = [x for x in rows if x["model"] == m and x["agent"] == agent]
+            if not r:
+                continue
+            n = max(len(r), expected.get(agent, 0))
+            done = sum(x["status"] == "ok" for x in r)
+            metrics.append({"agent": agent, "model": m, "model_id": r[0].get("model_id"), "provider": r[0].get("provider"),
+                            "environment": r[0].get("environment"), "status": "COMPLETE" if done == n else "INCOMPLETE",
+                            "tasks": n, "completed": done, "passed": sum(x["passed"] for x in r),
+                            "failed": n - sum(x["passed"] for x in r), "score": round(sum(x["score"] for x in r) / n, 3),
+                            "compile_rate": rate(r, "compile"), "sim_rate": rate(r, "sim"), "formal_rate": rate(r, "formal"),
+                            "first_try_rate": round(sum(bool(x["first_try"]) for x in r) / n, 3),
+                            "false_positives": sum(x["false_positive"] for x in r),
+                            "timeouts": sum(x["status"] == "timeout" for x in r),
+                            "mean_seconds": round(sum(x["seconds"] for x in r) / len(r), 1),
+                            "tokens_in": sum(x["tokens_in"] for x in r), "tokens_out": sum(x["tokens_out"] for x in r),
+                            "cost_usd": round(sum(x["cost_usd"] for x in r), 4)})
+    overall = []
+    for m in models:
+        r = [x for x in metrics if x["model"] == m]
+        if len(r) == 4:
+            overall.append({"model": m, "status": "COMPLETE" if all(x["status"] == "COMPLETE" for x in r) else "INCOMPLETE",
+                            "score": round(sum(x["score"] for x in r) / 4, 3), "cost_usd": round(sum(x["cost_usd"] for x in r), 4)})
+    (out / "metrics.json").write_text(json.dumps({"by_agent": metrics, "overall": overall, "blocked": blocked}, indent=1))
+    (out / "results.json").write_text(json.dumps(rows, indent=1, default=str))
+    if metrics:
+        with open(out / "results.csv", "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(metrics[0]))
+            w.writeheader(); w.writerows(metrics)
+    pct = lambda v: "-" if v is None else f"{v:.0%}"
+    md = ["# Agent model benchmark", "", "Graded by code. Simulation and Yosys only, not silicon.", ""]
+    if "mock" in models:
+        md += ["**MOCK RUN: tests the harness only. These are not model results.**", ""]
+    for agent in ("A1", "A2", "A3", "A4"):
+        rank = sorted((x for x in metrics if x["agent"] == agent),
+                      key=lambda x: (x["status"] != "COMPLETE", -x["score"], -x["first_try_rate"], x["false_positives"],
+                                     x["cost_usd"], x["mean_seconds"]))
+        if not rank:
+            continue
+        md += [f"## {agent}", "", "| Model | Provider | Status | Score | Passed | Compile | Sim | Formal | False pos. | Mean s | Cost $ |",
+               "|---|---|---|---|---|---|---|---|---|---|---|"]
+        md += [f"| {x['model']} | {x['provider']} | {x['status']} | {x['score']:.0%} | {x['passed']}/{x['tasks']} | "
+               f"{pct(x['compile_rate'])} | {pct(x['sim_rate'])} | {pct(x['formal_rate'])} | {x['false_positives']} | "
+               f"{x['mean_seconds']} | {x['cost_usd']} |" for x in rank]
+        full = [x for x in rank if x["status"] == "COMPLETE"]
+        md += ["", (f"Top: **{full[0]['model']}**" + (f", then {full[1]['model']}" if len(full) > 1 else "")
+                    if full else "No model completed every task: no winner."), ""]
+    if overall:
+        md += ["## Overall (mean of A1-A4)", "", "| Model | Status | Score | Cost $ |", "|---|---|---|---|"]
+        md += [f"| {x['model']} | {x['status']} | {x['score']:.0%} | {x['cost_usd']} |"
+               for x in sorted(overall, key=lambda x: (x["status"] != "COMPLETE", -x["score"]))]
+        md += [""]
+    reasons = [f"- {x['model']} {x['agent']} {x['task']}: {x['status']}" for x in rows if x["status"] != "ok"]
+    untested = [m for m in models if m not in {x["model"] for x in rows} and m not in blocked]
+    if blocked or untested:
+        md += ["## Blocked or untested", ""] + [f"- {k}: BLOCKED, {v}" for k, v in blocked.items()] \
+              + [f"- {m}: UNTESTED" for m in untested] + [""]
+    if reasons:
+        md += ["## Tasks that did not finish", "", *reasons[:60], ""]
+    md += ["Small task set: a gap of one or two tasks is not a real difference. Repeat before switching models."]
+    (out / "summary.md").write_text("\n".join(md) + "\n")
+
+
+def merge(dirs, out):
+    """Combine runs (GitHub artifact folder, Colab folders) only when their fingerprints match."""
+    out.mkdir(parents=True, exist_ok=True)
+    rows, blocked, models, prints, expected, seen = [], {}, [], {}, {}, set()
+    for d in map(Path, dirs):
+        if (d / "blocked.json").exists():
+            blocked.update(json.loads((d / "blocked.json").read_text()))
+        if not (d / "run_config.json").exists():
+            continue
+        cfg = json.loads((d / "run_config.json").read_text())
+        if "mock" in cfg["models"]:
+            sys.exit(f"{d} is a mock run: mock results are never merged")
+        prints[str(d)] = cfg["fingerprint"]
+        expected = cfg["expected"]
+        models += [m for m in cfg["models"] if m not in models]
+        for f in sorted((d / "task_results").glob("*.json")):
+            r = json.loads(f.read_text())
+            key = (r["model"], r["agent"], r["task"], r["repeat"])
+            if key in seen:
+                sys.exit(f"the same result is in two folders: {key}")
+            seen.add(key)
+            rows.append(r)
+    if len(set(prints.values())) > 1:
+        sys.exit(f"not comparable (different code, tasks or settings): {prints}")
+    models += [m for m in blocked if m not in models]
+    report(rows, models, out, blocked, expected)
+    print((out / "summary.md").read_text())
+    return 0
+
+
+def version(cmd):
+    exe = shutil.which(cmd)
+    return subprocess.run([exe, "-V"], capture_output=True, text=True).stdout.strip() if exe else "not found"
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--worker":
+        _, _, model, agent, task, out = sys.argv
+        real, sys.stdout = sys.stdout, sys.stderr
+        r = run_task(agent, task, model, Path(out))
+        print(json.dumps(r, default=str), file=real)
+        return 0
+    cfg = {k: v for k, v in json.loads((HERE / "models.json").read_text()).items() if not k.startswith("_")}
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mock", action="store_true")
+    ap.add_argument("--preflight", action="store_true", help="check keys and model IDs, print the cost estimate, stop")
+    ap.add_argument("--approve-paid", action="store_true", help="required before any paid model call")
+    ap.add_argument("--models", default="", help="comma separated keys of models.json; default: all hosted")
+    ap.add_argument("--provider", default="", help="override, e.g. gpt-oss-120b=groq,qwen3-coder-30b=openrouter")
+    ap.add_argument("--agents", default="A1,A2,A3,A4")
+    ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--max-usd", type=float, default=3.0)
+    ap.add_argument("--max-usd-per-model", type=float, default=1.0)
+    ap.add_argument("--max-usd-per-task", type=float, default=0.15)
+    ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--jobs", type=int, default=3)
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--merge", nargs="+", default=None)
+    ap.add_argument("--out", default="bench_results")
+    a = ap.parse_args()
+    out = (ROOT / a.out).resolve()
+    if a.merge:
+        return merge(a.merge, out)
+    sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
+    a.max_usd = min(a.max_usd, 3.0)                                  # the hard cap
+    models = ["mock"] if a.mock else ([m.strip() for m in a.models.split(",") if m.strip()]
+                                      or [k for k, v in cfg.items() if v["group"] == "hosted"])
+    if not a.mock and set(models) - set(cfg):
+        sys.exit(f"unknown model(s) {sorted(set(models) - set(cfg))}; known: {sorted(cfg)}")
+    override = dict(x.split("=", 1) for x in a.provider.split(",") if x)
+    specs = {} if a.mock else {m: resolve(m, cfg, override) for m in models}
+    task_list = [t for t in tasks(a.mock) if t[0] in a.agents.split(",")]
+    for d in ("raw_logs", "task_results"):
+        (out / d).mkdir(parents=True, exist_ok=True)
+    checks, blocked = {}, {}
+    if not a.mock:
+        est = estimate(specs, len(task_list) * a.repeat, a.max_usd_per_task)
+        checks = preflight(specs)
+        print(f"{len(task_list)} tasks x {a.repeat} repeat(s) per model; assumed {EST_TOKENS} tokens per task")
+        for m in models:
+            print(f"  {m:26} {specs[m]['provider']:11} estimate ${est[m]:.2f}  {'OK' if checks[m]['ok'] else 'BLOCKED'}: {checks[m]['why']}")
+        print(f"estimated total ${sum(est.values()):.2f} | hard cap ${a.max_usd:.2f}")
+        (out / "preflight_api.json").write_text(json.dumps({"checks": checks, "estimate_usd": est}, indent=1))
+        blocked = {m: checks[m]["why"] for m in models if not checks[m]["ok"]}
+        if a.preflight:
+            return 0
+        if any(sum(specs[m]["price"]) > 0 for m in models if m not in blocked) and not a.approve_paid:
+            sys.exit("paid inference not approved: check the estimate, then add --approve-paid")
+    os.environ["BENCH_TASK_USD"] = str(a.max_usd_per_task)
+    from x2c.verification.x2_checks import run_all                  # the graders must work before any model is paid for
+    healthy = run_all(report_path=str(out / "preflight.json"))
+    if healthy["passed"] != healthy["total"]:
+        sys.exit(f"preflight failed: healthy X2 passes only {healthy['passed']}/{healthy['total']} (see preflight.json)")
+    live = [m for m in models if m not in blocked]
+    todo = [(m, ag, t, r) for r in range(a.repeat) for ag, t in task_list for m in live]
+    expected = {ag: a.repeat * sum(t[0] == ag for t in task_list) for ag in ("A1", "A2", "A3", "A4")}
+    git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    (out / "run_config.json").write_text(json.dumps({
+        "version": VERSION, "fingerprint": fingerprint(task_list), "commit": git, "run_id": os.environ.get("GITHUB_RUN_ID"),
+        "environment": ENVIRONMENT, "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "models": models,
+        "specs": specs, "temperature": 0, "max_output_tokens": MAX_TOKENS, "max_steps": MAX_STEPS, "args": vars(a),
+        "expected": expected, "tasks": sorted(task_list)}, indent=1))
+    (out / "environment.txt").write_text(f"python {platform.python_version()}\n{platform.platform()}\n"
+                                         + "".join(f"{c}: {version(c)}\n" for c in ("yosys", "yowasp-yosys", "iverilog")))
+    spent, errors, rows = {m: 0.0 for m in live}, {m: 0 for m in live}, []
+
+    def guarded(job):
+        m = job[0]
+        empty = {"model": m, "agent": job[1], "task": job[2], "repeat": job[3], "passed": False, "score": 0.0,
+                 "first_try": False, "false_positive": False, "seconds": 0, "cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0}
+        if spent[m] >= a.max_usd_per_model or sum(spent.values()) >= a.max_usd:
+            return {**empty, "status": "skipped_budget"}
+        if errors[m] >= 4:                                    # four provider errors in a row: stop paying for them
+            return {**empty, "status": "blocked"}
+        r = one(*job, out, a.timeout, specs.get(m), a.resume)
+        errors[m] = errors[m] + 1 if r["status"] == "llm_error" else 0
+        # a killed task reports no cost: count its cap, so the total budget still holds
+        paid = bool(specs) and sum(specs[m]["price"]) > 0
+        spent[m] += a.max_usd_per_task if r["status"] == "timeout" and paid else r["cost_usd"]
+        return r
+    with ThreadPoolExecutor(a.jobs) as pool:
+        rows = list(pool.map(guarded, todo))
+    report(rows, models, out, blocked, expected)
+    print((out / "summary.md").read_text())
+    broken = [r for r in rows if r["status"] == "harness_error"]
+    print(f"harness errors: {len(broken)} | estimated spend: ${sum(spent.values()):.3f}")
+    return 1 if broken or not rows else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

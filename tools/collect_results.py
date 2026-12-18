@@ -1,6 +1,6 @@
 """Collect one run's results into results/: the files, grouped by area, and summary.md + summary.json.
 
-    python3 tools/collect_results.py --run demo --out results       # in the team workflow (after every step)
+    python3 tools/collect_results.py --run demo --out results       # in the workflows (after every step)
 
 Only files that this run really wrote are collected; nothing is assumed. For the chosen run, the outputs it must
 produce are "mandatory": one that is missing is listed (and the workflow shows a warning); every other output is

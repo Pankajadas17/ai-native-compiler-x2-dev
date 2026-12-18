@@ -1633,10 +1633,14 @@ def test_one_yolo26n_layer_runs_on_the_crossbars_as_the_mapping_file_says(tmp_pa
 
 def test_mapped_run_is_a_workflow_choice_and_in_the_summary(tmp_path, monkeypatch):
     yaml = pytest.importorskip("yaml")
-    wf = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/team.yml").read_text())
+    d = Path(__file__).resolve().parents[1] / ".github/workflows"
+    wf = yaml.safe_load((d / "mapped.yml").read_text())
     ins = wf[True]["workflow_dispatch"]["inputs"]
-    assert "mapped" in ins["run"]["options"] and ins["layers"]["default"] == "all" and len(ins) <= 10   # GitHub's limit
-    step = next(s for s in wf["jobs"]["run"]["steps"] if s.get("if") == "env.RUN == 'mapped'")
+    assert ins["operation"]["options"] == ["mapped", "compare"] and ins["layers"]["default"] == "all"
+    assert len(ins) <= 25                                       # GitHub's limit since 2025-12-04
+    shared = yaml.safe_load((d / "_run.yml").read_text())
+    step = next(s for s in shared["jobs"]["run"]["steps"] if s.get("name", "").startswith("Mapped"))
+    assert "env.RUN == 'mapped'" in step["if"] and "env.MAP_OP == 'mapped'" in step["if"]       # alone, or inside full
     assert 'x2c mapped "$M" --layers "$LAYERS"' in step["run"] and "file) M=\"$MODEL_FILE\"" in step["run"]
     import sys as _s
     _s.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -1651,7 +1655,7 @@ def test_mapped_run_is_a_workflow_choice_and_in_the_summary(tmp_path, monkeypatc
                                                "layers_with_c_waves": 60, "layers_more_crossbars_than_file": [36, 89]}))
     C.main(["--run", "mapped", "--out", "results", "--expect", "deploy/yolo26n/mapped/report.json"])
     md = (tmp_path / "results/summary.md").read_text()
-    assert "| yolo26n | bus.jpg | 102 of 102 | ✅ 102/102 | 17,505,600 | 96 of 512 crossbars | 60 | layers 36, 89 |" in md
+    assert "| yolo26n | bus.jpg | 102 of 102 | ✅ 102/102 | 17,505,600 | 96 of 512 crossbars | - | 60 | layers 36, 89 |" in md
 
 
 def _write_mapping(g, path, filters_per_pe=8, row_fold=64):
