@@ -1,0 +1,230 @@
+# The steps behind every workflow of this project. It has no button of its own: full.yml, pipeline.yml, mapped.yml,
+# agents.yml and test.yml call it with the choices they offer (a choice they do not offer stays empty = its default).
+#   run      full | tests | pipeline | demo | model | mapped | compare | proof
+#   map_op   full only: mapped | compare | (empty = neither), run after the demo steps
+# The collector (tools/collect_results.py) writes summary.md and the files by area; the download is results-<run>-<number>.
+name: run (steps shared by the workflows)
+
+on:
+  workflow_call:
+    inputs:
+      run:
+        type: string
+        default: ""
+      model:
+        type: string
+        default: ""
+      model_file:
+        type: string
+        default: ""
+      input:
+        type: string
+        default: ""
+      calib:
+        type: string
+        default: ""
+      bmsemi:
+        type: string
+        default: ""
+      layers:
+        type: string
+        default: ""
+      embedding:
+        type: string
+        default: ""
+      resize:
+        type: string
+        default: ""
+      llm:
+        type: string
+        default: ""
+      llm_model:
+        type: string
+        default: ""
+      repeat:
+        type: string
+        default: ""
+      map_op:
+        type: string
+        default: ""
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      RUN: ${{ inputs.run || 'model' }}
+      MAP_OP: ${{ inputs.map_op }}
+      LLM: ${{ inputs.llm || 'mock' }}
+      LLM_MODEL: ${{ inputs.llm_model }}
+      REPEAT: ${{ inputs.repeat || '1' }}
+      LAYERS: ${{ inputs.layers || 'all' }}
+      MODEL_CHOICE: ${{ inputs.model || 'all' }}
+      MODEL_FILE: ${{ inputs.model_file }}
+      INPUT: ${{ inputs.input }}
+      CALIB: ${{ inputs.calib }}
+      EMBEDDING: ${{ inputs.embedding }}
+      RESIZE: ${{ inputs.resize || 'stretch' }}
+      BMSEMI: ${{ inputs.bmsemi || 'pinned' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Chip repository (read-only, at the pinned commit)
+        run: |
+          COMMIT=$(python3 -c "import json; print(json.load(open('config/external_repos.json'))['sky130-reram-fpga']['commit'])")
+          git clone https://github.com/mole99/sky130-reram-fpga sky130-reram-fpga
+          git -C sky130-reram-fpga checkout "$COMMIT"
+          git -C sky130-reram-fpga submodule update --init --recursive
+      - name: BMsemi_Model (the team's repository, read-only; pinned commit, or the newest with bmsemi = latest)
+        run: |
+          REMOTE=$(python3 -c "import json; print(json.load(open('config/external_repos.json'))['BMsemi_Model']['remote'])")
+          COMMIT=$(python3 -c "import json; print(json.load(open('config/external_repos.json'))['BMsemi_Model']['commit'])")
+          if [ "$BMSEMI" = latest ]; then COMMIT=$(git ls-remote "$REMOTE" HEAD | cut -f1); fi
+          echo "BMsemi_Model: $BMSEMI commit $COMMIT"
+          git init -q BMsemi_Model
+          git -C BMsemi_Model fetch -q --depth 1 "$REMOTE" "$COMMIT"
+          git -C BMsemi_Model checkout -q FETCH_HEAD
+      - name: OSS CAD Suite (pipeline, demo and full)
+        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
+        uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          version: "2026-11-18"          # pinned: the engine's fmax depends on the nextpnr build (15.31 MHz with this one)
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Python environment (uv)
+        run: uv sync --locked --all-extras
+      - name: FABulous (tile Verilog for the configured-fabric stage)
+        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
+        run: |
+          PKG=$(uv run python -c "from x2c.verification.fabric_sim import FABULOUS_PIP; print(FABULOUS_PIP)")
+          python3 -m venv /tmp/fabenv
+          /tmp/fabenv/bin/pip install -q "$PKG"
+          echo "X2C_FABULOUS_PYTHON=/tmp/fabenv/bin/python" >> "$GITHUB_ENV"
+      - name: Pipeline
+        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
+        run: |
+          mkdir -p demo_logs
+          set -o pipefail; uv run x2c pipeline --rebuild 2>&1 | tee demo_logs/01_pipeline.txt
+      - name: "Demo: YOLO26n deployed from the team's .tflite"
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
+        run: |
+          set -o pipefail
+          uv run --with ai-edge-litert==2.4.1 x2c deploy yolo26n 2>&1 | tee demo_logs/02_yolo_deploy.txt
+      - name: "Demo: YOLO26n on a photo (the team's bus.jpg)"
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
+        run: |
+          set -o pipefail
+          uv run --with ai-edge-litert==2.4.1 --with pillow x2c run deploy/yolo26n --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/03_yolo_run.txt
+      - name: "Demo: MNIST on the team's sample digit"
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
+        run: |
+          set -o pipefail
+          uv run --with pillow x2c run deploy/mnist --image BMsemi_Model/projects/2_building_blocks/Neuromorphic_compiler_V2/artifacts/sample_digit.png 2>&1 | tee demo_logs/04_mnist_run.txt
+      - name: "Demo: TCAM search on the two X2 blocks (the team's bus.jpg)"
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
+        run: |
+          uv run --with pillow --with opencv-python-headless x2c tcam --sim 2>&1 | tee demo_logs/05_tcam.txt
+      - name: "Demo: any INT8 .tflite model (a Keras MobileNetV2 test model) end to end"
+        if: (env.RUN == 'demo' || env.RUN == 'full') && (success() || failure())
+        run: |
+          set -o pipefail
+          F=$(uv run python -c "from tests.helpers import FIXTURES; print(FIXTURES)")
+          uv run --with ai-edge-litert==2.4.1 --with pillow x2c pipeline --model "$F/tflite/keras_mobilenet_v2.tflite" --image BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg 2>&1 | tee demo_logs/06_any_model.txt
+      - name: "Mapped (a model's layers on the X2 crossbars, as its mapping file says)"
+        if: (env.RUN == 'mapped' && success()) || (env.RUN == 'full' && env.MAP_OP == 'mapped' && (success() || failure()))
+        run: |
+          mkdir -p demo_logs
+          case "$MODEL_CHOICE" in
+            file) M="$MODEL_FILE";;
+            all|yolo26n) M=yolo26n;;
+            *) echo "::error::model $MODEL_CHOICE has no mapping file (mapped: yolo26n, or file = a .tflite with its .m)"; exit 1;;
+          esac
+          IMG=(); if [ -n "$INPUT" ]; then IMG=(--image "$INPUT"); fi
+          set -o pipefail
+          uv run --with ai-edge-litert==2.4.1 --with pillow x2c mapped "$M" --layers "$LAYERS" "${IMG[@]}" 2>&1 | tee demo_logs/mapped.txt
+          echo "EXPECT=${EXPECT:+$EXPECT,}deploy/$(basename "$M" .tflite)/mapped/report.json" >> "$GITHUB_ENV"
+      - name: "Compare (a layer on the X2 crossbars vs a reference's float embedding values)"
+        if: (env.RUN == 'compare' && success()) || (env.RUN == 'full' && env.MAP_OP == 'compare' && (success() || failure()))
+        run: |
+          mkdir -p demo_logs
+          case "$MODEL_CHOICE" in
+            file) M="$MODEL_FILE";;
+            all|yolo26n) M=yolo26n;;
+            *) echo "::error::model $MODEL_CHOICE has no mapping file (compare: yolo26n, or file = a .tflite with its .m)"; exit 1;;
+          esac
+          [ -n "$EMBEDDING" ] && [ -e "$EMBEDDING" ] || { echo "::error::embedding: give the path of the CSV/.npy in this repository (got '$EMBEDDING')"; exit 1; }
+          ARGS=(--embedding "$EMBEDDING" --resize "$RESIZE")
+          if [ "$LAYERS" != all ]; then ARGS+=(--layer "$LAYERS"); fi
+          if [ -n "$INPUT" ]; then ARGS+=(--image "$INPUT"); fi
+          set -o pipefail
+          uv run --with ai-edge-litert==2.4.1 --with pillow --with opencv-python-headless x2c compare "$M" "${ARGS[@]}" 2>&1 | tee demo_logs/compare.txt
+          echo "EXPECT=${EXPECT:+$EXPECT,}deploy/$(basename "$M" .tflite)/compare/report.json" >> "$GITHUB_ENV"
+      - name: Model (one model, or all of them)
+        if: env.RUN == 'model' || (env.RUN == 'full' && (success() || failure()))
+        run: |
+          mkdir -p demo_logs
+          BUS=BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg
+          DIGIT=BMsemi_Model/projects/2_building_blocks/Neuromorphic_compiler_V2/artifacts/sample_digit.png
+          case "$MODEL_CHOICE" in
+            all)  LIST="yolo26n mobilenetv2 deepgate mnist tcam" ;;
+            file) LIST="$MODEL_FILE"; [ -n "$LIST" ] || { echo "::error::model = file needs model_file"; exit 1; } ;;
+            *)    LIST="$MODEL_CHOICE" ;;
+          esac
+          PKGS=(--with pillow --with opencv-python-headless --with ai-edge-litert==2.4.1)
+          CONVERT=(--with tensorflow-cpu==2.21.0 --with tf-keras==2.21.0 --with onnx2tf==1.28.8 --with onnx==1.23.2
+                   --with onnxruntime==1.32.0 --with onnx-graphsurgeon==0.6.1 --with sng4onnx==2.0.1 --with psutil==7.2.2)
+          if [ -n "$CALIB" ] && [ ! -e "$CALIB" ]; then echo "::error::calib: $CALIB not found"; exit 1; fi
+          EXPECT="${EXPECT:-}"; fail=0
+          for M in $LIST; do
+            IMG="$INPUT"
+            case "$M" in
+              mnist|mobilenetv2) IMG="${IMG:-$DIGIT}" ;;
+              yolo26n|tcam|*.tflite|*.onnx|*.keras|*.h5) IMG="${IMG:-$BUS}" ;;
+            esac
+            EXTRA=(); CAL=(); case "$M" in *.onnx|*.keras|*.h5) EXTRA=("${CONVERT[@]}"); CAL=(${CALIB:+--calib "$CALIB"}) ;; esac
+            NAME=$(basename "$M"); NAME="${NAME%.*}"
+            EXPECT="${EXPECT:+$EXPECT,}deploy/$NAME/report.json"
+            set -o pipefail
+            uv run "${PKGS[@]}" "${EXTRA[@]}" x2c pipeline --model "$M" ${IMG:+--image "$IMG"} "${CAL[@]}" 2>&1 | tee "demo_logs/model_$NAME.txt" || fail=1
+          done
+          echo "EXPECT=$EXPECT" >> "$GITHUB_ENV"
+          exit $fail
+      - name: "Proof: fix agent on a planted bug (free)"
+        if: env.RUN == 'proof'
+        run: |
+          mkdir -p demo_logs
+          set -o pipefail
+          uv run --with pillow x2c fix --workload deepgate --demo-bug sign 2>&1 | tee demo_logs/07_fix.txt
+          grep -q "RESULT: fixed_demo" demo_logs/07_fix.txt
+      - name: "Proof: agents on planted bugs"
+        if: env.RUN == 'proof' && (success() || failure())
+        env:
+          OPENROUTER_API_KEY: ${{ inputs.llm == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+          BM_LLM_IGNORE_PROVIDERS: ${{ vars.BM_LLM_IGNORE_PROVIDERS }}
+        run: |
+          if [ "$LLM" = openrouter ] && [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::llm = openrouter needs the OPENROUTER_API_KEY secret"; exit 1
+          fi
+          args=(--llm "$LLM")
+          if [ -n "$LLM_MODEL" ]; then args+=(--model "$LLM_MODEL"); fi
+          if [ "${REPEAT:-1}" != 1 ]; then args+=(--repeat "$REPEAT"); fi
+          mkdir -p demo_logs
+          set -o pipefail
+          uv run --with yowasp-yosys x2c eval agents "${args[@]}" 2>&1 | tee demo_logs/agents.txt
+      - name: Tests
+        if: env.RUN == 'tests' || (env.RUN == 'full' && (success() || failure()))
+        run: |
+          mkdir -p reports/tests
+          set -o pipefail
+          uv run --with pillow --with yowasp-yosys --with ai-edge-litert==2.4.1 --with pyyaml pytest -q --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
+      - name: Collect results (summary.md, summary.json, files by area)
+        if: always()
+        run: python3 tools/collect_results.py --run "$RUN" --out results --expect "${EXPECT:-}"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ env.RUN }}-${{ github.run_number }}
+          path: results/
+          if-no-files-found: error

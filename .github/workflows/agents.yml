@@ -1,0 +1,47 @@
+# Actions -> agents -> Run workflow. The SEPARATE proof that the agents work, on PLANTED bugs (never part of a normal run):
+# the fix agent on a planted sign bug, then x2c eval agents (A1 plans, A2 Verilog, A3 on 12 planted bugs, A4 on 29).
+# llm = mock is free; llm = openrouter USES the OPENROUTER_API_KEY secret and costs money: repeat N runs the agents N times
+# (N times the cost, capped per model task by BM_LLM_MAX_USD, default $1). Download: results-proof-<n> (with PROOF.md).
+# To compare several models on the same tasks, see llm_benchmark.yml.
+name: agents
+
+on:
+  workflow_dispatch:
+    inputs:
+      llm:
+        description: "mock (free) or openrouter (paid, uses the OPENROUTER_API_KEY secret)"
+        type: choice
+        options: [mock, openrouter]
+        default: mock
+      llm_model:
+        description: "OpenRouter model name (empty = qwen/qwen3-coder)"
+        type: string
+        default: ""
+      repeat:
+        description: "run the agents N times for each agent's rate and range; costs N times one run"
+        type: choice
+        options: ["1", "2", "3", "5"]
+        default: "1"
+      bmsemi:
+        description: "BMsemi_Model version: pinned (repeatable results) or latest (the team's newest weights)"
+        type: choice
+        options: [pinned, latest]
+        default: pinned
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llm-paid               # a paid run never overlaps another paid run
+  cancel-in-progress: false
+
+jobs:
+  run:
+    uses: ./.github/workflows/_run.yml
+    secrets: inherit
+    with:
+      run: proof
+      llm: ${{ inputs.llm }}
+      llm_model: ${{ inputs.llm_model }}
+      repeat: ${{ inputs.repeat }}
+      bmsemi: ${{ inputs.bmsemi }}

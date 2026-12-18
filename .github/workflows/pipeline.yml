@@ -1,0 +1,55 @@
+# Actions -> pipeline -> Run workflow.
+#   pipeline  x2c pipeline --rebuild with the OSS CAD Suite and FABulous: the 13 stages with the real team models
+#   demo      the pipeline, then YOLO26n on bus.jpg, MNIST on its sample digit, TCAM on the two X2 blocks, a MobileNetV2 test model
+#   model     one model end to end (convert if needed, deploy, run): a team model, all of them, or a file of this repository
+name: pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "what to run"
+        type: choice
+        options: [pipeline, demo, model]
+        default: pipeline
+      model:
+        description: "which model (file = the path in model_file)"
+        type: choice
+        options: [all, yolo26n, mobilenetv2, deepgate, mnist, tcam, file]
+        default: all
+      model_file:
+        description: "model = file: a .tflite, .onnx or .keras path in this repository (mapped/compare: a .tflite with its .m file)"
+        type: string
+        default: ""
+      input:
+        description: "a picture or .npy path in this repository (empty: the team's bus.jpg / sample digit, or random data)"
+        type: string
+        default: ""
+      calib:
+        description: "an .onnx/.keras file: calibration pictures folder or .npy path for the INT8 conversion (empty: random values, a poor INT8 model)"
+        type: string
+        default: ""
+      bmsemi:
+        description: "BMsemi_Model version: pinned (repeatable results) or latest (the team's newest weights)"
+        type: choice
+        options: [pinned, latest]
+        default: pinned
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x2c-pipeline
+  cancel-in-progress: false
+
+jobs:
+  run:
+    uses: ./.github/workflows/_run.yml
+    secrets: inherit
+    with:
+      run: ${{ inputs.run }}
+      model: ${{ inputs.model }}
+      model_file: ${{ inputs.model_file }}
+      input: ${{ inputs.input }}
+      calib: ${{ inputs.calib }}
+      bmsemi: ${{ inputs.bmsemi }}

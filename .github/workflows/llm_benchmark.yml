@@ -1,0 +1,112 @@
+# Actions -> llm_benchmark -> Run workflow. The same A1-A4 tasks for each hosted model, graded by code (see benchmarks/README.md).
+#   mock       free: checks the harness      preflight  free: keys, model IDs, cost estimate (no inference)
+#   paid       real calls: USES your API keys, only after confirm = APPROVE; hard cap $3, estimate-based
+# The three local models run in Google Colab (benchmarks/colab_benchmark.ipynb); merge the results afterwards.
+name: llm_benchmark
+
+on:
+  pull_request:          # free mock run only: checks the harness before anything is merged
+    paths: ["benchmarks/**", ".github/workflows/llm_benchmark.yml"]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "mock = free harness check; preflight = free key/model check and cost estimate; paid = real models"
+        type: choice
+        options: [mock, preflight, paid]
+        default: mock
+      confirm:
+        description: "paid only: type APPROVE after reading the preflight estimate"
+        type: string
+        default: ""
+      model:
+        description: "LLM model: one hosted model, or all three"
+        type: choice
+        options: [all, nemotron-3-ultra, gpt-oss-120b, qwen3-coder-30b]
+        default: all
+      provider:
+        description: "API provider override (empty = each model's default: Nemotron and GPT-OSS-120B on OpenRouter, Qwen on DashScope), e.g. gpt-oss-120b=groq"
+        type: string
+        default: ""
+      agents:
+        description: "which agents"
+        type: string
+        default: "A1,A2,A3,A4"
+      repeat:
+        type: choice
+        options: ["1", "3"]
+        default: "1"
+      bmsemi:
+        description: "BMsemi_Model version for the A1 mapping tasks: pinned (repeatable) or latest"
+        type: choice
+        options: [pinned, latest]
+        default: pinned
+      max_usd:
+        description: "total spending cap in US$ (never above 3)"
+        type: string
+        default: "3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llm-paid        # the same group as agents.yml: a paid run never overlaps another paid run
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      MODE: ${{ inputs.mode || 'mock' }}
+    steps:
+      - name: Paid runs need your approval
+        if: env.MODE == 'paid' && inputs.confirm != 'APPROVE'
+        run: |
+          echo "::error::Run mode = preflight first, then start mode = paid with confirm = APPROVE"
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: External repositories (read-only, pinned)
+        run: |
+          get() { python3 -c "import json; print(json.load(open('config/external_repos.json'))['$1']['$2'])"; }
+          COMMIT="$(get BMsemi_Model commit)"
+          if [ "${{ inputs.bmsemi }}" = latest ]; then COMMIT=$(git ls-remote "$(get BMsemi_Model remote)" HEAD | cut -f1); fi
+          echo "BMsemi_Model commit $COMMIT"
+          git init -q BMsemi_Model
+          git -C BMsemi_Model fetch -q --depth 1 "$(get BMsemi_Model remote)" "$COMMIT"
+          git -C BMsemi_Model checkout -q FETCH_HEAD
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          version: "2026-11-18"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: uv sync --locked --all-extras
+      - name: Grader tests
+        run: uv run pytest -q benchmarks/test_graders.py
+      - name: Benchmark
+        env:
+          OPENROUTER_API_KEY: ${{ env.MODE != 'mock' && secrets.OPENROUTER_API_KEY || '' }}
+          DASHSCOPE_API_KEY: ${{ env.MODE != 'mock' && secrets.DASHSCOPE_API_KEY || '' }}
+          GROQ_API_KEY: ${{ env.MODE != 'mock' && secrets.GROQ_API_KEY || '' }}
+          DASHSCOPE_BASE_URL: ${{ vars.DASHSCOPE_BASE_URL }}
+          MODEL: ${{ inputs.model || 'all' }}
+          PROVIDER: ${{ inputs.provider }}
+          AGENTS: ${{ inputs.agents || 'A1,A2,A3,A4' }}
+          REPEAT: ${{ inputs.repeat || '1' }}
+          MAX_USD: ${{ inputs.max_usd || '3' }}
+        run: |
+          set -o pipefail
+          case "$MODE" in mock) FLAG=--mock;; preflight) FLAG=--preflight;; paid) FLAG=--approve-paid;; esac
+          if [ "$MODEL" = all ]; then MODEL=""; fi
+          uv run python benchmarks/agent_benchmark.py $FLAG --models "$MODEL" --provider "$PROVIDER" --agents "$AGENTS" \
+            --repeat "$REPEAT" --max-usd "$MAX_USD" | tee run.log
+          if [ -f bench_results/summary.md ]; then cat bench_results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else { echo '```'; cat run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-benchmark-${{ github.run_number }}
+          path: bench_results/
+          if-no-files-found: warn
+          retention-days: 90

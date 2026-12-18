@@ -1,0 +1,17 @@
+{
+  "_note": "price = US$ per 1M tokens [input, output], set on the high side from public listings checked 2026-12-17; used only for estimates and the spending cap",
+  "nemotron-3-ultra": {"group": "hosted", "default_provider": "openrouter", "providers": {
+    "openrouter": {"id": "nvidia/nemotron-3-ultra-550b-a55b", "price": [0.5, 2.2]}}},
+  "gpt-oss-120b": {"group": "hosted", "default_provider": "openrouter", "providers": {
+    "openrouter": {"id": "openai/gpt-oss-120b", "price": [0.09, 0.36]},
+    "groq": {"id": "openai/gpt-oss-120b", "price": [0.15, 0.6]}}},
+  "qwen3-coder-30b": {"group": "hosted", "default_provider": "dashscope", "providers": {
+    "dashscope": {"id": "qwen3-coder-30b-a3b-instruct", "price": [0.45, 2.25]},
+    "openrouter": {"id": "qwen/qwen3-coder-30b-a3b-instruct", "price": [0.45, 2.25]}}},
+  "codev-r1-7b": {"group": "local", "default_provider": "local", "providers": {"local": {"id": "zhuyaoyu/CodeV-R1-RL-Qwen-7B", "price": [0, 0]}},
+    "gguf": {"convert": true, "quant": "Q4_K_M", "ctx": 16384, "need_vram_gb": 8}},
+  "siliconmind-v1-qwen3-8b": {"group": "local", "default_provider": "local", "providers": {"local": {"id": "AS-SiliconMind/SiliconMind-V1-Qwen3-8B", "price": [0, 0]}},
+    "gguf": {"convert": true, "quant": "Q4_K_M", "ctx": 16384, "need_vram_gb": 8}},
+  "gpt-oss-20b": {"group": "local", "default_provider": "local", "providers": {"local": {"id": "openai/gpt-oss-20b", "price": [0, 0]}},
+    "gguf": {"convert": false, "repo": "unsloth/gpt-oss-20b-GGUF", "quant": "Q4_K_M", "ctx": 8192, "need_vram_gb": 13.5}}
+}

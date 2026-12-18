@@ -1,0 +1,6 @@
+{
+  "openrouter": {"base_url": "https://openrouter.ai/api/v1", "base_url_env": "OPENROUTER_BASE_URL", "key_env": "OPENROUTER_API_KEY"},
+  "dashscope": {"base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "base_url_env": "DASHSCOPE_BASE_URL", "key_env": "DASHSCOPE_API_KEY"},
+  "groq": {"base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY"},
+  "local": {"base_url": "http://127.0.0.1:8080/v1", "base_url_env": "BENCH_LOCAL_URL", "key_env": null}
+}

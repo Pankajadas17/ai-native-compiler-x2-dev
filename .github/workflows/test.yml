@@ -1,0 +1,26 @@
+# Actions -> test -> Run workflow. The whole test suite (free). bmsemi: the team's models the tests read.
+name: test
+
+on:
+  workflow_dispatch:
+    inputs:
+      bmsemi:
+        description: "BMsemi_Model version: pinned (repeatable results) or latest (the team's newest weights)"
+        type: choice
+        options: [pinned, latest]
+        default: pinned
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x2c-test
+  cancel-in-progress: false
+
+jobs:
+  run:
+    uses: ./.github/workflows/_run.yml
+    secrets: inherit
+    with:
+      run: tests
+      bmsemi: ${{ inputs.bmsemi }}
