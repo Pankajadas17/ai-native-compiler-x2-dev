@@ -582,6 +582,7 @@ AGENT_MODELS = {"A1": "openai/gpt-oss-120b", "A2": "nvidia/nemotron-3-ultra-550b
 AGENT_FALLBACKS = {"A1": ("qwen/qwen3-coder",), "A2": ("qwen/qwen3-coder",), "A3": ("qwen/qwen3-coder",),
                    "A4": ("openai/gpt-oss-120b",)}
 MODEL_MAX_TOKENS = {"nvidia/nemotron-3-ultra-550b-a55b": 16000}   # it reasons first: 8000 ran out before any answer
+TEMPERATURE = 0          # the most repeatable answers; the model benchmark measures the agents with the same setting
 DEFAULT_MAX_USD = 1.00
 DEFAULT_MAX_TOKENS = 8000
 PRICES = {"qwen/qwen3-coder": (0.30, 1.00), "openai/gpt-oss-120b": (0.09, 0.36),
@@ -888,7 +889,7 @@ async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, e
                          max_retries=spec.api_retries)
     agent = sdk.Agent(name="x2c", instructions=system, tools=[_sdk_tool(sdk, s, call, state, log, on_tool) for s in schemas],
                       model=_clean_names(sdk, log)(model, openai_client=client),      # OpenRouter: chat completions
-                      model_settings=sdk.ModelSettings(max_tokens=spec.output_limit(model),
+                      model_settings=sdk.ModelSettings(max_tokens=spec.output_limit(model), temperature=TEMPERATURE,
                                                        **({"extra_body": provider_routing(model)} if provider_routing(model) else {})),
                       **spec.extra)
     budget, calls = spec.budget(), [0]

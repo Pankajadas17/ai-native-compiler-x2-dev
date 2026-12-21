@@ -439,7 +439,9 @@ _DOC_eval_a3 = "Benchmark for the debug agent: inject 7 known bugs, let the agen
 A3_ANSWERS = "reports/eval_a3_answers.json"
 
 
-def main_eval_a3(argv=None):
+def a3_eval_cases(unseen=True, holdout=True, cases=True):
+    """The bugs x2c eval a3 asks A3 about: (label, kind, fault function or saved report, the right cause). The model
+    benchmark (benchmarks/agent_benchmark.py) uses the same list, so a model is chosen on what the pipeline checks."""
     BENCH = [  # (label, kind, fault function, ground-truth cause)
         ("sign_flip",                       "matmul",   faults.sign_flip,                 "output_sign_inverted"),
         ("off_by_one",                      "matmul",   faults.off_by_one,                "constant_offset"),
@@ -460,7 +462,28 @@ def main_eval_a3(argv=None):
         ("HOLDOUT_int8_wraparound",        "matmul", faults.int8_wraparound,        "unknown"),
         ("HOLDOUT_zero_last_row",          "matmul", faults.zero_last_row,          "unknown"),
     ]
+    bench = BENCH + (UNSEEN if unseen else []) + (HOLDOUT if holdout else [])
+    if cases:                                       # G82: real failures, replayed from their saved report
+        from x2c.verification.casebook import confirmed
+        bench += [(f"REAL_{c['id']}", "saved", c["report"], c["truth"]) for c in confirmed()]
+    return bench
 
+
+def a4_catalogue():
+    """The planted bugs x2c eval a4 checks A4's tests against: (label, fault function, family). 13 + the extended set
+    (G82: 29). The model benchmark uses the same list."""
+    cat = [
+        ("sign_flip", faults.sign_flip, "known"), ("off_by_one", faults.off_by_one, "known"), ("doubled", faults.doubled, "known"),
+        ("transposed_output", faults.transposed_output, "known"), ("transposed_weights", faults.transposed_weights, "known"),
+        ("clipped_output", faults.clipped_output, "unseen"), ("stale_accumulator", faults.stale_accumulator, "unseen"),
+        ("swap_first_two_columns", faults.swap_first_two_columns, "holdout"), ("int8_wraparound", faults.int8_wraparound, "holdout"),
+        ("zero_last_row", faults.zero_last_row, "holdout"),
+        ("LATENT_wrap16", faults.latent_wrap16, "latent"), ("LATENT_long_k", faults.latent_long_k, "latent"),
+        ("LATENT_int8_min_clamp", faults.latent_int8_min_clamp, "latent")]
+    return cat + [(label, fn, "extended") for label, fn in faults.EXTENDED]
+
+
+def main_eval_a3(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", choices=["mock", "openrouter", "groq"], default="mock")
     ap.add_argument("--model", default=None)
@@ -480,10 +503,7 @@ def main_eval_a3(argv=None):
 
     if a.blind:
         debug_tools.set_blind_mode(True)
-    bench = BENCH + (UNSEEN if a.unseen else []) + (HOLDOUT if a.holdout else [])
-    if a.cases:                                     # G82: real failures, replayed from their saved report
-        from x2c.verification.casebook import confirmed
-        bench += [(f"REAL_{c['id']}", "saved", c["report"], c["truth"]) for c in confirmed()]
+    bench = a3_eval_cases(a.unseen, a.holdout, a.cases)
     probe = make()
     if hasattr(probe, "describe"):
         print("LLM config:", probe.describe(), flush=True)
@@ -618,15 +638,7 @@ def main_eval_a4(argv=None):
         from x2c.agents.llm import key_missing
         sys.exit(key_missing(_KEYS[a.llm]))
 
-    CATALOGUE = [  # (label, fault function, family)
-        ("sign_flip", faults.sign_flip, "known"), ("off_by_one", faults.off_by_one, "known"), ("doubled", faults.doubled, "known"),
-        ("transposed_output", faults.transposed_output, "known"), ("transposed_weights", faults.transposed_weights, "known"),
-        ("clipped_output", faults.clipped_output, "unseen"), ("stale_accumulator", faults.stale_accumulator, "unseen"),
-        ("swap_first_two_columns", faults.swap_first_two_columns, "holdout"), ("int8_wraparound", faults.int8_wraparound, "holdout"),
-        ("zero_last_row", faults.zero_last_row, "holdout"),
-        ("LATENT_wrap16", faults.latent_wrap16, "latent"), ("LATENT_long_k", faults.latent_long_k, "latent"),
-        ("LATENT_int8_min_clamp", faults.latent_int8_min_clamp, "latent")]
-    CATALOGUE += [(label, fn, "extended") for label, fn in faults.EXTENDED]      # G82: 13 -> 29 planted bugs
+    CATALOGUE = a4_catalogue()                      # G82: 13 -> 29 planted bugs
 
     llm = {"mock": lambda: MockPlannerLLM(), "openrouter": lambda: OpenRouter(model=a.model, agent="A4"), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
     plan = plan_tests(llm)

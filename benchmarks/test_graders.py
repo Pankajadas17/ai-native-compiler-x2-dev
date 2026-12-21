@@ -47,3 +47,23 @@ def test_formal_rtl():
     broken = t.grade_rtl("add8_sat", reference("add8_sat").replace("8'sd127 :", "8'sd126 :"))
     assert broken["compile"] and not broken["sim"] and not broken["formal"]
     assert t.verilog_of("<think>module x; endmodule</think>```verilog\nmodule y; endmodule\n```") == "module y; endmodule"
+
+
+def test_the_choice_per_agent_follows_the_written_rule():
+    """decide(): only pipeline tasks count; a crash rules a model out; a model within the leader's run-to-run spread
+    ties and the cheaper one wins; a steady leader is not beaten by a flaky, cheaper model."""
+    import agent_benchmark as ab
+    row = lambda m, a, t, k, s, c=0.01, st="ok": {"model": m, "model_id": m, "agent": a, "task": t, "repeat": k,
+                                                  "score": s, "cost_usd": c, "status": st}
+    rows = []
+    for k in range(3):
+        rows += [row("steady", "A2", "rtl:x", k, 1.0, 0.05), row("flaky", "A2", "rtl:x", k, [1, 1, 0][k], 0.01)]
+        rows += [row("noisy", "A1", "plan:g", k, [1, .5, 1][k], 0.05), row("cheap", "A1", "plan:g", k, [.5, 1, .9][k], 0.005)]
+        rows += [row("best", "A3", "diag:c", k, 1.0, 0.01, "timeout" if k == 1 else "ok"), row("ok", "A3", "diag:c", k, .9)]
+        rows += [row("ok", "A3", "classify:c", k, 0.0)]                                   # supporting: does not decide
+    d = ab.decide(rows, ["steady", "flaky", "noisy", "cheap", "best", "ok"])["agents"]
+    assert d["A2"]["chosen"] == "steady"
+    assert d["A1"]["chosen"] == "cheap" and "tied" in d["A1"]["why"]
+    assert d["A3"]["chosen"] == "ok" and next(c for c in d["A3"]["candidates"] if c["model"] == "best")["out"]
+    assert d["A4"]["chosen"] is None and not d["A4"]["candidates"]
+    assert all(v.get("preliminary") is False for k, v in d.items() if v.get("chosen"))

@@ -16,9 +16,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import rtl_tasks
 ROOT = HERE.parent
-VERSION = "3"
+VERSION = "4"
 MAX_STEPS = 8
-MAX_TOKENS = 16000     # run 7: nemotron spent all of 8000 on reasoning in 4 tasks and replied nothing (finish_reason=length)
 
 A2_OPS = ["relu8", "add8_sat", "max8", "requant_i32_i8", "x2_acc_step", "alu8", "mac8", "fifo4x8"]
 TB_OPS = ["add8_sat", "requant_i32_i8", "x2_acc_step", "mac8"]
@@ -32,17 +31,6 @@ BUGS = {
     "control": ("x2_acc_step", "neg ? acc_in -", "!neg ? acc_in -"),
     "shift": ("requant_i32_i8", "p >>> 10", "p >> 10"),
 }
-# A3 diagnosis: id -> (fault function in x2_checks, true cause). None = healthy X2.
-DIAG = {
-    "sign": ("sign_flip", "output_sign_inverted"), "offset": ("off_by_one", "constant_offset"),
-    "scale": ("doubled", "output_scaled"), "out_t": ("transposed_output", "output_transposed"),
-    "weight_t": ("transposed_weights", "weight_orientation_transposed"),
-    "unseen_clip": ("clipped_output", "unknown"), "unseen_wrap": ("int8_wraparound", "unknown"),
-    "healthy": (None, "unknown"),
-}
-A4_FAULTS = ["sign_flip", "off_by_one", "doubled", "transposed_output", "transposed_weights", "clipped_output",
-             "stale_accumulator", "swap_first_two_columns", "int8_wraparound", "zero_last_row", "latent_wrap16",
-             "latent_long_k", "latent_int8_min_clamp"]
 # A4 stimulus: operator -> planted bugs the model's own test inputs should expose
 STIM = {
     "add8_sat": [("8'sd127 :", "8'sd126 :"), ("? -8'sd128", "? -8'sd127"), ("(s > 9'sd127)", "(s > 9'sd128)")],
@@ -66,7 +54,10 @@ def tasks(mock):
     out += [("A2", f"rtl:{o}") for o in A2_OPS]
     out += [("A2", f"gen:{o}") for o in A2_OPS]
     bugs = [*BUGS, *rtl_tasks.SEQ_BUGS]
-    out += [("A3", f"{k}:{b}") for k in ("fix", "repair", "classify") for b in bugs] + [("A3", f"diag:{d}") for d in DIAG]
+    from x2c.commands.agents import a3_eval_cases
+    have_team = (ROOT / "BMsemi_Model").is_dir()
+    out += [("A3", f"{k}:{b}") for k in ("fix", "repair", "classify") for b in bugs]
+    out += [("A3", f"diag:{c[0]}") for c in a3_eval_cases() if c[1] != "workload" or have_team]
     out += [("A4", "plan:x2")] + [("A4", f"stim:{o}") for o in STIM]
     out += [("A4", f"tb:{o}") for o in TB_OPS] + [("A4", f"sva:{o}") for o in STIM]
     return out
@@ -124,7 +115,6 @@ def run_task(agent, task, model, out):
     spec = {} if mock else json.loads(os.environ["BENCH_SPEC"])
     if not mock:
         import agents, openai
-        agents.ModelSettings = partial(agents.ModelSettings, temperature=0)
         openai.AsyncOpenAI = partial(openai.AsyncOpenAI, timeout=spec["request_timeout"])
         price = spec["price"]
         h.estimate_usd = lambda m, i, o: (i * price[0] + o * price[1]) / 1e6
@@ -136,7 +126,7 @@ def run_task(agent, task, model, out):
     def llm(stand_in):
         if mock:
             return stand_in()
-        return h.OpenRouter(model=spec["id"], groq_fallback=False, max_tokens=MAX_TOKENS, base_url=spec["base_url"],
+        return h.OpenRouter(model=spec["id"], groq_fallback=False, base_url=spec["base_url"],   # the pipeline's output limit
                             max_usd=float(os.environ["BENCH_TASK_USD"]))
 
     def answer(stand_in_text, system, question):
@@ -204,11 +194,15 @@ def run_task(agent, task, model, out):
             from x2c.frontend.sources import ReadOnlyRepo
             repo = ReadOnlyRepo()
             wl = {w.id: w for w in all_workloads(repo)}[name]
-            r = run_mapping_agent(llm(h.MockMappingLLM), build_ir(repo, wl), load_hardware(),
-                                  max_steps=MAX_STEPS, log_path=f"{work}/a1.jsonl")
-            ok = bool(r["llm_plan_legal"])
-            res.update(passed=ok, score=float(ok), first_try=ok and not r.get("end_of_turn_sendbacks"),
-                       detail={"final_source": r["final_source"], "errors": r["llm_errors"][:5]})
+            from x2c.commands.agents import a1_verdict
+            r = run_mapping_agent(llm(h.MockMappingLLM), build_ir(repo, wl), load_hardware(),   # the pipeline's settings
+                                  log_path=f"{work}/a1.jsonl")
+            legal = bool(r["llm_plan_legal"])
+            verdict = a1_verdict(r)                    # as x2c eval a1: beats / matches / slower than code's best schedule
+            fast = verdict in ("beats code", "matches code")
+            res.update(passed=legal and fast, score=(legal + fast) / 2, first_try=legal and fast and not r.get("end_of_turn_sendbacks"),
+                       detail={"plan_legal": legal, "schedule": verdict, "final_source": r["final_source"],
+                               "errors": r["llm_errors"][:5]})
         elif agent == "A2" and kind == "gen":
             from x2c.agents.rtl_agent import describe
             ref = rtl_tasks.reference_of(name)
@@ -277,7 +271,7 @@ def run_task(agent, task, model, out):
                        formal=g["formal"], false_positive=g.get("false_positive", False), detail={"errors": g["errors"]})
         elif agent == "A2":
             from x2c.agents.rtl_agent import MockRTLLLM, run_rtl_agent
-            r = run_rtl_agent(llm(lambda: MockRTLLLM(name)), name, out_dir=f"{work}/rtl", max_steps=MAX_STEPS,
+            r = run_rtl_agent(llm(lambda: MockRTLLLM(name)), name, out_dir=f"{work}/rtl",      # the pipeline's settings
                               log_path=f"{work}/a2.jsonl", failed_dir=f"{work}/failed")
             proof = (r.get("same_as_hand_written") or {}).get("result")
             res.update(passed=r["verified"], score=float(r["verified"]), first_try=r["verified"] and r["attempts"] == 1,
@@ -306,34 +300,47 @@ def run_task(agent, task, model, out):
             import x2c.verification.debug as dbg
             import x2c.verification.x2_checks as faults
             from x2c.agents.debug import run_debug_agent
-            fault, truth = DIAG[name]
-            dbg.set_blind_mode(True)
+            from x2c.commands.agents import a3_eval_cases
+            _, case_kind, fault, truth = {c[0]: c for c in a3_eval_cases()}[name]     # the cases of x2c eval a3
             path = f"{work}/case.json"                  # neutral name: no hint about the bug
-            tools.set_x2_backend(getattr(faults, fault) if fault else None)
-            rep = tools.run_suite(report_path=path)
-            assert (rep["passed"] == rep["total"]) == (fault is None), "case does not match its planted bug"
-            r = run_debug_agent(llm(h.MockDebugLLM), path, max_steps=MAX_STEPS, log_path=f"{work}/a3.jsonl")
+            try:
+                if case_kind == "matmul":
+                    tools.set_x2_backend(fault)
+                    tools.run_suite(report_path=path)
+                elif case_kind == "saved":              # a real failure, as its report was saved
+                    Path(path).write_text(json.dumps(fault, default=str), encoding="utf-8")
+                else:
+                    faults.set_mapping_transform(fault)
+                    tools.run_workloads(report_path=path)
+            finally:
+                tools.set_x2_backend(None)
+                faults.set_mapping_transform(None)
+            r = run_debug_agent(llm(h.MockDebugLLM), path, log_path=f"{work}/a3.jsonl")   # the pipeline's settings
             said = (r["diagnosis"] or {}).get("cause_id")     # the MODEL's answer, not the rules fallback
             res.update(passed=said == truth, score=float(said == truth),
                        false_positive=said not in (truth, "unknown", None),
                        first_try=said == truth and not r.get("end_of_turn_sendbacks"),
-                       detail={"truth": truth, "model_said": said, "system_said": r["final_cause"]})
+                       detail={"truth": truth, "model_said": said, "system_said": r["final_cause"],
+                               "rules_alone": (r.get("rule_based_baseline") or ["unknown"])[0]})
         elif agent == "A4" and kind == "plan":
             import x2c.verification.agent_tools as tools
             import x2c.verification.x2_checks as faults
             from x2c.agents.verification_agent import plan_tests
-            specs = plan_tests(llm(h.MockPlannerLLM), max_steps=MAX_STEPS, log_path=f"{work}/a4.jsonl")["specs"]
+            from x2c.commands.agents import a4_catalogue
+            cat = a4_catalogue()                        # the 29 planted bugs of x2c eval a4
+            specs = plan_tests(llm(h.MockPlannerLLM), log_path=f"{work}/a4.jsonl")["specs"]   # the pipeline's settings
             caught, false_fail = [], 0
             if specs:
                 tools.reset_generated()
                 false_fail = len(tools.run_generated_tests(specs, report_path=f"{work}/healthy.json")["failed"])
-                for f in A4_FAULTS:
+                for label, fn, _family in cat:
                     tools.reset_generated()
-                    if tools.run_generated_tests(specs, report_path=f"{work}/f.json", x2_fn=getattr(faults, f))["failed"]:
-                        caught.append(f)
-            res.update(score=len(caught) / len(A4_FAULTS), passed=len(caught) == len(A4_FAULTS) and not false_fail,
+                    if tools.run_generated_tests(specs, report_path=f"{work}/f.json", x2_fn=fn)["failed"]:
+                        caught.append(label)
+            res.update(score=len(caught) / len(cat), passed=len(caught) == len(cat) and not false_fail,
                        false_positive=false_fail > 0,
-                       detail={"specs": len(specs), "caught": caught, "failures_on_healthy": false_fail})
+                       detail={"specs": len(specs), "caught": f"{len(caught)}/{len(cat)}",
+                               "missed": [c[0] for c in cat if c[0] not in caught], "failures_on_healthy": false_fail})
         else:
             from x2c.agents.rtl_agent import REFERENCE_VERILOG
             from x2c.verification.rtl import OPS, check_rtl, describe_op, try_vectors
@@ -369,6 +376,12 @@ def run_task(agent, task, model, out):
     res.update(tokens_in=usage["input"], tokens_out=usage["output"], cost_usd=round(usage["cost"], 6),
                llm_errors=usage["errors"][:3])
     return res
+
+
+def _llm_settings():
+    import x2c.agents.llm as llm_mod
+    return {"temperature": llm_mod.TEMPERATURE,
+            "max_output_tokens": {"default": llm_mod.DEFAULT_MAX_TOKENS, **llm_mod.MODEL_MAX_TOKENS}}
 
 
 def slug(model, agent, task):
@@ -454,7 +467,9 @@ def estimate(specs, n_tasks, per_task_cap):
 
 def fingerprint(task_list):
     """Runs are comparable only with the same tasks, settings, harness and agent/checker code."""
-    h = hashlib.sha256(json.dumps([VERSION, MAX_STEPS, MAX_TOKENS, sorted(task_list)]).encode())
+    import x2c.agents.llm as llm_mod                 # the pipeline's model settings are part of what is compared
+    h = hashlib.sha256(json.dumps([VERSION, MAX_STEPS, llm_mod.TEMPERATURE, llm_mod.DEFAULT_MAX_TOKENS,
+                                   llm_mod.MODEL_MAX_TOKENS, sorted(task_list)]).encode())
     files = [HERE / "agent_benchmark.py", HERE / "rtl_tasks.py", *sorted((ROOT / "src" / "x2c").rglob("*.py"))]
     for f in files:
         h.update(f.read_bytes().replace(b"\r\n", b"\n"))
@@ -504,6 +519,9 @@ def report(rows, models, out, blocked, expected=None):
     md = ["# Agent model benchmark", "", "Graded by code. Simulation and Yosys only, not silicon.", ""]
     if "mock" in models:
         md += ["**MOCK RUN: tests the harness only. These are not model results.**", ""]
+    dec = decide(rows, models, expected)
+    (out / "decision.json").write_text(json.dumps(dec, indent=1) + "\n")
+    md += decision_md(dec)
     for agent in ("A1", "A2", "A3", "A4"):
         rank = sorted((x for x in metrics if x["agent"] == agent),
                       key=lambda x: (-x["score"], x["status"] != "COMPLETE", -x["first_try_rate"], x["false_positives"],
@@ -533,6 +551,81 @@ def report(rows, models, out, blocked, expected=None):
     md += ["Small task set: a gap of one or two tasks is not a real difference. Repeat before switching models."]
     (out / "summary.md").write_text("\n".join(md) + "\n")
     failure_logs(rows, out)
+
+
+# What each agent does in the pipeline: these tasks decide the model (the others are supporting evidence)
+PIPELINE_TASKS = {"A1": "plan:", "A2": "rtl:", "A3": "diag:", "A4": "plan:"}
+DECISION_RULE = ("Per agent, only its pipeline tasks decide (A1 plan: = x2c eval a1, A2 rtl: = the RTL agent with its "
+                 "tools, A3 diag: = the cases of x2c eval a3, A4 plan: = the 29 planted bugs of x2c eval a4). A model is "
+                 "out if a pipeline task crashed, timed out or was not run in any repeat. Score per repeat = mean of its "
+                 "pipeline tasks; the model with the highest mean over the repeats wins. A model whose mean is within the "
+                 "leader's run-to-run spread (its max - min over the repeats) ties with it; the cheapest of the tied "
+                 "models per run wins. Fewer than 3 repeats: marked PRELIMINARY.")
+
+
+def decide(rows, models, expected=None):
+    """The model per agent by DECISION_RULE, with every number it used. Written to decision.json."""
+    out = {"rule": DECISION_RULE, "agents": {}}
+    for agent, prefix in PIPELINE_TASKS.items():
+        cands = []
+        for m in models:
+            r = [x for x in rows if x["model"] == m and x["agent"] == agent and x["task"].startswith(prefix)]
+            if not r:
+                continue
+            reps = sorted({x.get("repeat", 0) for x in r})
+            tasks_ = sorted({x["task"] for x in r})
+            per_rep = []
+            for k in reps:
+                rr = [x for x in r if x.get("repeat", 0) == k]
+                per_rep.append(round(sum(x["score"] for x in rr) / len(tasks_), 4))   # a missing task counts as 0
+            bad = sorted({f"{x['task']} (repeat {x.get('repeat', 0)}): {x['status']}" for x in r if x["status"] != "ok"})
+            missing = len(tasks_) * len(reps) - len(r)
+            all_ = [x for x in rows if x["model"] == m and x["agent"] == agent]
+            cost = sum(x["cost_usd"] for x in all_) / max(1, len(reps))
+            pcost = sum(x["cost_usd"] for x in r) / max(1, len(reps))
+            cands.append({"model": m, "model_id": r[0].get("model_id"), "repeats": len(reps), "tasks": len(tasks_),
+                          "score_per_repeat": per_rep, "mean": round(sum(per_rep) / len(per_rep), 4),
+                          "spread": round(max(per_rep) - min(per_rep), 4),
+                          "pipeline_cost_per_run_usd": round(pcost, 4), "agent_cost_per_run_usd": round(cost, 4),
+                          "out": (bad[:5] + ([f"{missing} task runs missing"] if missing > 0 else [])) or None,
+                          "supporting_score": _support(rows, m, agent, prefix)})
+        ok = [c for c in cands if not c["out"]]
+        res = {"pipeline_tasks": prefix.rstrip(":"), "candidates": sorted(cands, key=lambda c: -c["mean"])}
+        if not ok:
+            res.update(chosen=None, why="no model completed every pipeline task without a crash or timeout")
+        else:
+            lead = max(ok, key=lambda c: c["mean"])
+            tie = [c for c in ok if lead["mean"] - c["mean"] <= lead["spread"]]     # within the leader's own noise
+            pick = min(tie, key=lambda c: (c["pipeline_cost_per_run_usd"], -c["mean"]))
+            others = [c["model"] for c in tie if c is not pick]
+            why = (f"highest mean {pick['mean']:.0%}" if pick is lead and not others else
+                   f"tied with {', '.join(others)} within the run-to-run spread; cheapest per run "
+                   f"(${pick['pipeline_cost_per_run_usd']:.4f})" if others else f"highest mean {pick['mean']:.0%}")
+            res.update(chosen=pick["model"], chosen_id=pick["model_id"], why=why,
+                       preliminary=min(c["repeats"] for c in ok) < 3)
+        out["agents"][agent] = res
+    return out
+
+
+def _support(rows, m, agent, prefix):
+    r = [x for x in rows if x["model"] == m and x["agent"] == agent and not x["task"].startswith(prefix)]
+    return round(sum(x["score"] for x in r) / len(r), 4) if r else None
+
+
+def decision_md(dec):
+    md = ["## Choice per agent", "", dec["rule"], "",
+          "| Agent | Chosen | Why | Candidates: mean of pipeline tasks [per repeat] · cost per run · supporting tasks |",
+          "|---|---|---|---|"]
+    for agent, d in dec["agents"].items():
+        if not d["candidates"]:
+            continue
+        cands = "<br>".join(f"{c['model']}: {c['mean']:.0%} {c['score_per_repeat']} · ${c['pipeline_cost_per_run_usd']:.4f}"
+                            f" · {'-' if c['supporting_score'] is None else format(c['supporting_score'], '.0%')}"
+                            + (f" · OUT: {'; '.join(c['out'])}" if c["out"] else "") for c in d["candidates"])
+        chosen = (f"**{d['chosen']}**" + (" (PRELIMINARY: fewer than 3 repeats)" if d.get("preliminary") else "")
+                  if d.get("chosen") else "none")
+        md.append(f"| {agent} ({d['pipeline_tasks']}) | {chosen} | {d['why']} | {cands} |")
+    return md + [""]
 
 
 def failure_logs(rows, out):
@@ -681,7 +774,8 @@ def main():
     ap.add_argument("--agents", default="A1,A2,A3,A4")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--max-usd", type=float, default=3.0)
-    ap.add_argument("--max-usd-per-model", type=float, default=1.5)   # repeat=3 of nemotron or qwen is about $1.1-1.3
+    ap.add_argument("--max-usd-per-model", type=float, default=None,
+                    help="default: max-usd when one model runs, else max-usd split evenly over the models")
     ap.add_argument("--max-usd-per-task", type=float, default=0.15)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--jobs", type=int, default=3)
@@ -698,6 +792,8 @@ def main():
                                       or [k for k, v in cfg.items() if v["group"] == "hosted"])
     if not a.mock and set(models) - set(cfg):
         sys.exit(f"unknown model(s) {sorted(set(models) - set(cfg))}; known: {sorted(cfg)}")
+    if a.max_usd_per_model is None:                  # one model: the whole cap; several: an even share each
+        a.max_usd_per_model = a.max_usd / max(1, len(models))
     override = dict(x.split("=", 1) for x in a.provider.split(",") if x)
     specs = {} if a.mock else {m: resolve(m, cfg, override) for m in models}
     task_list = [t for t in tasks(a.mock) if t[0] in a.agents.split(",")]
@@ -729,7 +825,8 @@ def main():
     (out / "run_config.json").write_text(json.dumps({
         "version": VERSION, "fingerprint": fingerprint(task_list), "commit": git, "run_id": os.environ.get("GITHUB_RUN_ID"),
         "environment": ENVIRONMENT, "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "models": models,
-        "specs": specs, "temperature": 0, "max_output_tokens": MAX_TOKENS, "max_steps": MAX_STEPS, "args": vars(a),
+        "specs": specs, "temperature": _llm_settings()["temperature"], "max_output_tokens": _llm_settings()["max_output_tokens"],
+        "max_steps_probe_tasks": MAX_STEPS, "args": vars(a),
         "expected": expected, "tasks": sorted(task_list)}, indent=1))
     (out / "environment.txt").write_text(f"python {platform.python_version()}\n{platform.platform()}\n"
                                          + "".join(f"{c}: {version(c)}\n" for c in ("yosys", "yowasp-yosys", "iverilog")))

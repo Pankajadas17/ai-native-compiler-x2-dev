@@ -1,22 +1,36 @@
 # A1-A4 model benchmark
 
-Six models, the same 67 tasks, graded by code (golden models, Yosys, Icarus). Simulation only, not silicon.
+The same 71 tasks for every model, graded by code (golden models, Yosys, Icarus). Simulation only, not silicon.
 
 | Model | Where | Provider |
 |---|---|---|
 | Nemotron 3 Ultra | GitHub Actions | OpenRouter |
 | GPT-OSS-120B | GitHub Actions | OpenRouter (or Groq) |
-| Qwen3-Coder-30B | GitHub Actions | OpenRouter (or Alibaba DashScope) |
+| Qwen3-Coder (480B, the pipeline's fallback) | GitHub Actions | OpenRouter |
+| Qwen3-Coder-30B (not in `all`) | GitHub Actions | OpenRouter (or Alibaba DashScope) |
 | CodeV-R1-7B, SiliconMind-V1 Qwen3-8B, GPT-OSS-20B (experimental) | Colab T4 | llama.cpp, 4-bit (Q4_K_M) |
 
 ## Tasks
 
-| Agent | Tasks |
-|---|---|
-| A1 | tile arithmetic (4), YOLO26n layer 1 read from the team's mapping file (1), mapping plans of the team workloads (3) |
-| A2 | RTL with tools (8), RTL as plain text (8) |
-| A3 | repair with tools (8), repair as plain text (8), name the bug class (8), diagnose a failing X2 report (8) |
-| A4 | test plan (1), test inputs (3), Verilog testbench (4), assertions (3) |
+| Agent | **Pipeline tasks** (decide the model) | Supporting tasks |
+|---|---|---|
+| A1 | `plan:` the team graphs (3): legal plan + schedule as fast as the code's best, as `x2c eval a1` | tile arithmetic (4), YOLO26n layer 1 from the mapping file (1) |
+| A2 | `rtl:` the RTL agent with its tools (8), as in the pipeline | RTL as plain text (8) |
+| A3 | `diag:` the 12 cases of `x2c eval a3` (+ confirmed real cases): the model's own cause | repair with tools (8), as plain text (8), name the bug class (8) |
+| A4 | `plan:` A4's tests against the 29 planted bugs of `x2c eval a4` | test inputs (3), Verilog testbench (4), assertions (3) |
+
+The pipeline tasks run with the pipeline's own settings (step limits, temperature 0, each model's output limit:
+`TEMPERATURE`, `MODEL_MAX_TOKENS` in `src/x2c/agents/llm.py`), so a model is chosen on what the agent really does.
+
+### How the model per agent is chosen (`decision.json`, "Choice per agent" in `summary.md`)
+
+1. Only the agent's pipeline tasks count. A model is out if one of them crashed, timed out or did not run in any repeat.
+2. Score per repeat = the mean of those tasks. The highest mean over the repeats wins.
+3. A model within the leader's run-to-run spread (its max - min over the repeats) ties with it: the cheapest tied
+   model per run wins.
+4. Fewer than 3 repeats: the choice is marked PRELIMINARY.
+
+Then `AGENT_MODELS` in `src/x2c/agents/llm.py` is set to the choices, and the `agents` workflow (repeat 3) confirms them.
 
 - **Compile**: Yosys (or Icarus for testbenches) accepts it. **Sim**: matches the golden model. **Formal**: Yosys SAT
   proves it equal to the reference for all inputs (combinational operators only).
