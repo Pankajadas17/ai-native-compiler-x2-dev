@@ -848,12 +848,28 @@ def _scrub_filter(data):
     return type(md)(input=scrub_history(list(md.input)), instructions=md.instructions)
 
 
+def _clean_names(sdk, log):
+    """The chat-completions model, with tool names cut at '<|': gpt-oss sometimes leaks its chat-format tag into a tool
+    name ('describe_schedule<|channel|>commentary'), and the SDK then stops the whole run (benchmark run 7). The call
+    itself is unchanged; each fix is logged."""
+    class Clean(sdk.OpenAIChatCompletionsModel):
+        async def get_response(self, *a, **kw):
+            r = await super().get_response(*a, **kw)
+            for it in r.output:
+                name = getattr(it, "name", None)
+                if getattr(it, "type", None) == "function_call" and isinstance(name, str) and "<|" in name:
+                    it.name = name.split("<|", 1)[0]
+                    log("tool_name_cleaned", was=name, now=it.name)
+            return r
+    return Clean
+
+
 async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, end_check, state, max_model_calls,
                    max_continues, log, on_tool):
     client = AsyncOpenAI(base_url=spec.base_url or OPENROUTER_URL, api_key=os.environ.get("OPENROUTER_API_KEY") or "test",
                          max_retries=spec.api_retries)
     agent = sdk.Agent(name="x2c", instructions=system, tools=[_sdk_tool(sdk, s, call, state, log, on_tool) for s in schemas],
-                      model=sdk.OpenAIChatCompletionsModel(model, openai_client=client),      # OpenRouter: chat completions
+                      model=_clean_names(sdk, log)(model, openai_client=client),      # OpenRouter: chat completions
                       model_settings=sdk.ModelSettings(max_tokens=spec.output_limit(),
                                                        **({"extra_body": provider_routing(model)} if provider_routing(model) else {})),
                       **spec.extra)
@@ -1017,16 +1033,23 @@ def run(llm, system, task, *, tools, end_check=None, max_steps=6, max_continues=
     return g
 
 
+_BARE_HEX = re.compile(r'("(?:[^"\\]|\\.)*")|(-?0[xX][0-9a-fA-F_]+)')
+
+
 def parse_json_object(text):
-    """The first {...} object in a reply, or None."""
+    """The first {...} object in a reply, or None. A bare hex number (0x7FFF, not valid JSON) is read as the string
+    "0x7FFF", which every tool here accepts: in benchmark run 7 all three models wrote test inputs that way and their
+    whole answer was thrown away."""
     m = re.search(r"\{.*\}", text or "", re.S)
     if not m:
         return None
-    try:
-        v = json.loads(m.group(0))
-    except ValueError:
-        return None
-    return v if isinstance(v, dict) else None
+    for body in (m.group(0), _BARE_HEX.sub(lambda g: g.group(1) or f'"{g.group(2)}"', m.group(0))):
+        try:
+            v = json.loads(body)
+        except ValueError:
+            continue
+        return v if isinstance(v, dict) else None
+    return None
 
 
 def check_json_answer(text, tools_used, *, first_tool, keys, field_name, allowed):

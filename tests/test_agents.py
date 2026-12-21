@@ -2551,3 +2551,34 @@ def test_planted_bugs_and_the_test_suite_never_fill_the_real_casebook(tmp_path, 
     assert _cb.capture(rep, "fix demo") is None and _cb.inbox() == []                    # a planted bug, anywhere
     monkeypatch.delenv("X2C_PLANTED_BUG")
     assert _cb.capture(rep, "a real one") is not None and len(_cb.inbox()) == 1
+
+
+def test_bare_hex_in_a_json_answer_is_read_as_a_string():
+    """Benchmark run 7: all three models wrote test inputs as bare 0x... numbers (not JSON) and lost the whole answer."""
+    from x2c.agents.llm import parse_json_object
+    assert parse_json_object('{"inputs": [{"acc": 0x7FFFFFFF, "b": -0x80, "c": 5}]}') == \
+        {"inputs": [{"acc": "0x7FFFFFFF", "b": "-0x80", "c": 5}]}
+    assert parse_json_object('{"note": "0x12 stays as written"}') == {"note": "0x12 stays as written"}
+    assert parse_json_object("{not json") is None
+
+
+def test_a_leaked_chat_tag_is_cut_from_a_tool_name():
+    """gpt-oss can name a tool 'describe_schedule<|channel|>commentary'; the SDK would stop the run (benchmark run 7)."""
+    import asyncio
+    import agents
+    from agents.items import ModelResponse
+    from agents.usage import Usage
+    from openai.types.responses import ResponseFunctionToolCall
+    import x2c.agents.llm as h
+
+    class Base:
+        async def get_response(self, *a, **kw):
+            return ModelResponse(output=[ResponseFunctionToolCall(type="function_call", call_id="1", arguments="{}",
+                                                                  name="describe_schedule<|channel|>commentary")],
+                                 usage=Usage(), response_id=None)
+    logged = []
+    sdk = type("SDK", (), {"OpenAIChatCompletionsModel": Base})
+    r = asyncio.run(h._clean_names(sdk, lambda ev, **kw: logged.append((ev, kw)))().get_response())
+    assert r.output[0].name == "describe_schedule"
+    assert logged == [("tool_name_cleaned", {"was": "describe_schedule<|channel|>commentary", "now": "describe_schedule"})]
+    assert issubclass(h._clean_names(agents, print), agents.OpenAIChatCompletionsModel)
