@@ -38,7 +38,7 @@ def grade_rtl(op, code):
     res = check(op, code)
     sim = res["status"] == "pass"
     out = {"compile": sim or res.get("stage") == "function", "sim": sim, "formal": None,
-           "errors": (res.get("errors") or [])[:3]}
+           "errors": (res.get("errors") or [])[:3], "check": res}
     if suite_of(op) == "fabric":
         out["formal"] = False
         if sim:

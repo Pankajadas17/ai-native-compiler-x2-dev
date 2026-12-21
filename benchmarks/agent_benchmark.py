@@ -186,6 +186,7 @@ def run_task(agent, task, model, out):
                                                f"Specification: {json.dumps(describe(name), default=str)}\nReply with ONLY "
                                                "the complete module in one ```verilog block."))
             g = rtl_tasks.grade_rtl(name, code)
+            events.append({"graded_code": code, "checker_verdict": g["check"]})
             ok = g["sim"] and g["formal"] is not False
             res.update(passed=ok, score=float(ok), first_try=ok, compile=g["compile"], sim=g["sim"], formal=g["formal"],
                        detail={"errors": g["errors"]})
@@ -201,6 +202,7 @@ def run_task(agent, task, model, out):
                 code = rtl_tasks.verilog_of(answer(ref, "You debug synthesizable Verilog.",
                                                    context + "Reply with ONLY the corrected module in one ```verilog block."))
                 g = rtl_tasks.grade_rtl(op, code)
+                events.append({"graded_code": code, "checker_verdict": g["check"]})
                 ok = g["sim"] and g["formal"] is not False
                 res.update(passed=ok, score=float(ok), first_try=ok, compile=g["compile"], sim=g["sim"],
                            formal=g["formal"], detail={"errors": g["errors"]})
@@ -221,7 +223,9 @@ def run_task(agent, task, model, out):
                  "values from the specification. On any mismatch print TEST_FAIL. After all checks, if there was no "
                  "mismatch, print TEST_PASS, then call $finish. Do not include the design. Use no file or system tasks "
                  "except $display, $finish, $random, $signed, $unsigned, $time. Reply with ONE ```verilog block.")
-            g = rtl_tasks.grade_tb(rtl_tasks.verilog_of(answer(example, "You verify Verilog designs.", q)), name, mutants)
+            tb = rtl_tasks.verilog_of(answer(example, "You verify Verilog designs.", q))
+            g = rtl_tasks.grade_tb(tb, name, mutants)
+            events.append({"graded_code": tb, "grader_result": g})
             res.update(score=g["score"], passed=g["score"] == 1.0, first_try=g["score"] == 1.0, compile=g["compile"],
                        sim=g["sim"], false_positive=g.get("false_positive", False), detail={"errors": g["errors"]})
         elif agent == "A4" and kind == "sva":
@@ -232,7 +236,9 @@ def run_task(agent, task, model, out):
                  "(assert (expression);) that are true for every correct implementation and fail for buggy ones. They are "
                  "placed inside `always @*` where every port name is a signal. Helper variables cannot be declared. Reply "
                  "with ONLY the assert statements in one ```verilog block.")
-            g = rtl_tasks.grade_sva(answer(stand_in, "You write hardware assertions.", q), name, STIM[name])
+            sva = answer(stand_in, "You write hardware assertions.", q)
+            g = rtl_tasks.grade_sva(sva, name, STIM[name])
+            events.append({"graded_code": sva, "grader_result": g})
             res.update(score=g["score"], passed=g["score"] == 1.0, first_try=g["score"] == 1.0, compile=g["compile"],
                        formal=g["formal"], false_positive=g.get("false_positive", False), detail={"errors": g["errors"]})
         elif agent == "A2":
@@ -322,7 +328,7 @@ def run_task(agent, task, model, out):
     finally:
         text = json.dumps(events, indent=1, default=str)
         key = os.environ.get("OPENROUTER_API_KEY")
-        (out / "raw_logs" / f"{slug(model, agent, task)}.json").write_text(text.replace(key, "***") if key else text)
+        (out / "raw_logs" / f"{slug(model, agent, task)}__r{os.environ.get('BENCH_REP', '0')}.json").write_text(text.replace(key, "***") if key else text)
         shutil.rmtree(work, ignore_errors=True)
     res.update(tokens_in=usage["input"], tokens_out=usage["output"], cost_usd=round(usage["cost"], 6),
                llm_errors=usage["errors"][:3])
@@ -341,6 +347,7 @@ def one(model, agent, task, rep, out, timeout, spec=None, resume=False):
         if old.get("status") == "ok":
             return old
     env = {k: v for k, v in os.environ.items() if k not in ("BM_LLM_FALLBACKS", "BM_LLM_MODEL", "GROQ_API_KEY")}
+    env["BENCH_REP"] = str(rep)
     env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), str(ROOT)])      # ROOT: where BMsemi_Model is imported from
     if spec:
         env["BENCH_SPEC"] = json.dumps(spec)
@@ -489,6 +496,97 @@ def report(rows, models, out, blocked, expected=None):
         md += ["## Tasks that did not finish", "", *reasons[:60], ""]
     md += ["Small task set: a gap of one or two tasks is not a real difference. Repeat before switching models."]
     (out / "summary.md").write_text("\n".join(md) + "\n")
+    failure_logs(rows, out)
+
+
+def failure_logs(rows, out):
+    """One readable log per task that did not pass: what was asked, what the model did, what the checker said."""
+    import shutil as _sh
+    d = out / "failures"
+    _sh.rmtree(d, ignore_errors=True)
+    bad = [x for x in rows if not x.get("passed") or x.get("status") != "ok"]
+    if not bad:
+        return
+    d.mkdir(parents=True)
+    index = ["# Tasks that did not pass", "", f"{len(bad)} of {len(rows)} task runs. One file per task run in this folder.", "",
+             "| Model | Agent | Task | Repeat | Status | Score | Why | Log |", "|---|---|---|---|---|---|---|---|"]
+    for x in sorted(bad, key=lambda x: (x["model"], x["agent"], x["task"], x.get("repeat", 0))):
+        name = f"{slug(x['model'], x['agent'], x['task'])}__r{x.get('repeat', 0)}"
+        raw = out / "raw_logs" / f"{name}.json"
+        if not raw.exists():                                  # logs from before the repeat number was in the name
+            raw = out / "raw_logs" / f"{slug(x['model'], x['agent'], x['task'])}.json"
+        events = json.loads(raw.read_text()) if raw.exists() else []
+        events += _recheck(x, events)
+        why = _why(x)
+        index.append(f"| {x['model']} | {x['agent']} | {x['task']} | {x.get('repeat', 0)} | {x['status']} | "
+                     f"{x['score']:.2f} | {why[:120].replace('|', '/')} | [{name}.txt]({name}.txt) |")
+        L = [f"MODEL   {x['model']} ({x.get('model_id')}, {x.get('provider')})", f"AGENT   {x['agent']}",
+             f"TASK    {x['task']}   repeat {x.get('repeat', 0)}",
+             f"RESULT  status={x['status']} passed={x['passed']} score={x['score']} compile={x.get('compile')} "
+             f"sim={x.get('sim')} formal={x.get('formal')} false_positive={x.get('false_positive')}",
+             f"TIME    {x.get('seconds')} s   COST ${x.get('cost_usd')}   tokens in/out {x.get('tokens_in')}/{x.get('tokens_out')}",
+             f"WHY     {why}", "", "DETAIL (from the grader or the error)", json.dumps(x.get("detail"), indent=1, default=str)]
+        if x.get("llm_errors"):
+            L += ["", "LLM ERRORS", json.dumps(x["llm_errors"], indent=1, default=str)]
+        if not events:
+            L += ["", "(no model log was saved for this task: it timed out or crashed before writing one)"]
+        for i, e in enumerate(events):
+            L += ["", "=" * 100, f"STEP {i + 1}: " + ", ".join(e)]
+            for k, v in e.items():
+                if k == "checker_verdict" or (k == "result" and isinstance(v, dict) and "mismatches" in v):
+                    L += _verdict(v)
+                else:
+                    L += [f"--- {k}", v if isinstance(v, str) else json.dumps(v, indent=1, default=str)]
+        (d / f"{name}.txt").write_text("\n".join(L) + "\n")
+    (d / "INDEX.md").write_text("\n".join(index) + "\n")
+
+
+def _recheck(x, events):
+    """Logs from before the verdict was saved: grade the model's last Verilog again (same checker), so the log has it."""
+    kind, name = x["task"].split(":", 1)
+    if (x["agent"], kind) not in (("A2", "gen"), ("A3", "repair")) or any("checker_verdict" in e for e in events):
+        return []
+    reply = next((e["reply"] for e in reversed(events) if e.get("reply")), None)
+    if not reply:
+        return []
+    op = name if kind == "gen" else {**BUGS, **rtl_tasks.SEQ_BUGS}[name][0]
+    try:
+        code = rtl_tasks.verilog_of(reply)
+        return [{"note": "verdict re-computed when this log was written (the run did not save it)",
+                 "graded_code": code, "checker_verdict": rtl_tasks.grade_rtl(op, code)["check"]}]
+    except Exception as e:  # noqa: BLE001  (a log must still be written)
+        return [{"note": f"could not re-check: {type(e).__name__}: {e}"}]
+
+
+def _why(x):
+    det = x.get("detail") or {}
+    if x["status"] != "ok":
+        return f"{x['status']}: " + str(det.get("error") or det.get("limit_s") or det)[:300]
+    for k in ("errors", "last_errors"):
+        if det.get(k):
+            return "; ".join(map(str, det[k]))[:300]
+    if "truth" in det:
+        return f"expected {det['truth']}, model said {det.get('got', det.get('model_said'))}"
+    return json.dumps(det, default=str)[:300]
+
+
+def _verdict(v):
+    """Checker verdict as text: status, counts, and each wrong value with the inputs that led to it."""
+    L = [f"--- CHECKER VERDICT: status={v.get('status')} stage={v.get('stage')}"]
+    for k in ("errors", "wrong_per_output", "when_wrong", "how_to_read", "hints"):
+        if v.get(k):
+            L.append(f"{k}: {v[k] if isinstance(v[k], str) else json.dumps(v[k], default=str)}")
+    mm = v.get("mismatches") or []
+    if mm:
+        L.append("wrong values (cycle/vector | output | expected | got | inputs | earlier cycles):")
+        for m in mm:
+            ins = m.get("inputs_this_cycle") or m.get("inputs") or {}
+            ec = "; ".join("c{}:{}".format(c.get("cycle"), {k: c[k] for k in c if k != "cycle"}) for c in m.get("earlier_cycles", []))
+            L.append(f"  {m.get('cycle', m.get('index', '-'))} | {m.get('output')} | {m.get('expected')} | {m.get('got')} | {ins} | {ec}")
+    rest = {k: v[k] for k in v if k not in ("status", "stage", "errors", "wrong_per_output", "when_wrong", "how_to_read", "hints", "mismatches")}
+    if rest:
+        L.append("other fields: " + json.dumps(rest, default=str)[:3000])
+    return L
 
 
 def merge(dirs, out):
@@ -513,6 +611,10 @@ def merge(dirs, out):
                 sys.exit(f"the same result is in two folders: {key}")
             seen.add(key)
             rows.append(r)
+        if (d / "raw_logs").is_dir() and d.resolve() != out.resolve():        # the failure logs need them
+            (out / "raw_logs").mkdir(exist_ok=True)
+            for f in (d / "raw_logs").glob("*.json"):
+                shutil.copy2(f, out / "raw_logs" / f.name)
     if len(set(prints.values())) > 1:
         sys.exit(f"not comparable (different code, tasks or settings): {prints}")
     models += [m for m in blocked if m not in models]

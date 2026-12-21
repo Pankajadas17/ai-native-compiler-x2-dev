@@ -53,6 +53,12 @@ The merge refuses runs whose code, tasks or settings differ. `merged/summary.md`
 provider, environment, compile, sim, formal, score, seconds, tokens, cost, status), `metrics.json`, `run_config.json`,
 `environment.txt`, `raw_logs/`, and for Colab `local_run.json` (GPU memory, quantization, revisions).
 
+`failures/` holds one readable log for every task that did not pass (any agent, any model, any repeat), with
+`failures/INDEX.md` listing them with the reason. Each log has the prompt, every model reply and tool call, the
+code that was graded, and the checker verdict (for RTL: each wrong value with expected, got and the inputs that
+led to it). Merged runs (`--merge`) get the same folder. For a run made before this folder existed, start
+llm_benchmark with mode = logs and from_run = that run's ID (free, no model calls).
+
 ## Reproducibility limits
 
 Temperature is 0, but hosted providers do not promise identical output, and OpenRouter may pick different hosts.
