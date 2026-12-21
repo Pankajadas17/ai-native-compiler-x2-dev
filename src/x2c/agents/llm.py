@@ -574,11 +574,13 @@ DEFAULT_MODEL = "qwen/qwen3-coder"
 DEFAULT_FALLBACKS = ()
 # Each agent's model when no model is named (--model / llm_model input) and BM_LLM_MODEL is not set. From the A1-A4
 # benchmark (benchmarks/, run 7, 2026-12-21, one run per task): nemotron wrote correct RTL 16/16 vs gpt-oss-120b 14/16,
-# so A2 gets it; A1 and A3 were ties and A4 one task apart, so they get gpt-oss-120b, about 6x cheaper per task.
-# Fallbacks: the model this repo used before (qwen/qwen3-coder). Override one agent with BM_LLM_MODEL_A1 .. _A4.
+# so A2 gets it; A1 and A3 were ties, so they get gpt-oss-120b, about 6x cheaper per task. A4: in the proof runs
+# qwen/qwen3-coder caught 29/29 planted bugs, gpt-oss-120b 28/29 (missed weight rows past the 16th); A4 is one cheap
+# task (under $0.01 either way), so it keeps qwen/qwen3-coder. Override one agent with BM_LLM_MODEL_A1 .. _A4.
 AGENT_MODELS = {"A1": "openai/gpt-oss-120b", "A2": "nvidia/nemotron-3-ultra-550b-a55b",
-                "A3": "openai/gpt-oss-120b", "A4": "openai/gpt-oss-120b"}
-AGENT_FALLBACKS = {a: ("qwen/qwen3-coder",) for a in AGENT_MODELS}
+                "A3": "openai/gpt-oss-120b", "A4": "qwen/qwen3-coder"}
+AGENT_FALLBACKS = {"A1": ("qwen/qwen3-coder",), "A2": ("qwen/qwen3-coder",), "A3": ("qwen/qwen3-coder",),
+                   "A4": ("openai/gpt-oss-120b",)}
 MODEL_MAX_TOKENS = {"nvidia/nemotron-3-ultra-550b-a55b": 16000}   # it reasons first: 8000 ran out before any answer
 DEFAULT_MAX_USD = 1.00
 DEFAULT_MAX_TOKENS = 8000
