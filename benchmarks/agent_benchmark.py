@@ -159,7 +159,8 @@ def run_task(agent, task, model, out):
             w = hw["weights"]
             q = (f"Layer: K={K} output channels, C={C} input channels, kernel {R}x{S}, groups={g}. Crossbar {rows}x{cols}, "
                  f"{hw['x2']['cell_bits']}-bit cells; weights have {w['magnitude_bits']} magnitude bits and separate "
-                 f"banks (sign factor {w['sign_factor']}). Each group is its own matrix: rows = inputs seen by one output, "
+                 f"positive/negative banks (sign factor {w['sign_factor']}): cells per weight = sign factor x ceil(magnitude "
+                 f"bits / cell bits). Each group is its own matrix: rows = inputs seen by one output, "
                  "columns = cells for all outputs of the group. No packing of groups into one crossbar. Reply with ONLY "
                  'JSON {"rows_per_group": int, "cols_per_group": int, "tiles": int}.')
             got = ask(llm(lambda: Scripted(text=json.dumps(truth))), "You do exact hardware mapping arithmetic.", q)
