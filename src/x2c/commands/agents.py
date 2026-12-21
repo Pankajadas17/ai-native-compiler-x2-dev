@@ -82,7 +82,7 @@ def main_agent_a1(argv=None):
     if a.llm in keys and not os.environ.get(keys[a.llm]):
         from x2c.agents.llm import key_missing
         sys.exit(key_missing(keys[a.llm]))
-    llm = {"mock": MockMappingLLM, "openrouter": lambda: OpenRouter(model=a.model), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
+    llm = {"mock": MockMappingLLM, "openrouter": lambda: OpenRouter(model=a.model, agent="A1"), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
     if a.tflite:
         from pathlib import Path
         from x2c.compiler.ir import build_ir_from_tflite
@@ -200,7 +200,7 @@ def main_eval_a1(argv=None):
                 print(f"{wl.id:34} plan {'legal' if tp['legal'] else 'NOT LEGAL'} | the team's mapping file: "
                       f"{t['max_pes_one_layer']} of {t['crossbars']} crossbars in the busiest layer (A1 not run)", flush=True)
                 continue
-        llm = {"mock": MockMappingLLM, "openrouter": lambda: OpenRouter(model=a.model), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
+        llm = {"mock": MockMappingLLM, "openrouter": lambda: OpenRouter(model=a.model, agent="A1"), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
         try:
             out = run_mapping_agent(llm, build_ir(repo, wl), hw, log_path=f"reports/eval_a1_logs/{wl.id}.jsonl")
         except Exception as e:  # noqa: BLE001 - one graph failing must not hide the others
@@ -266,7 +266,7 @@ def main_agent_a2(argv=None):
         sys.exit(key_missing(keys[a.llm]))
     results = []
     for op in ops:
-        llm = {"mock": lambda: MockRTLLLM(op), "openrouter": lambda: OpenRouter(model=a.model), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
+        llm = {"mock": lambda: MockRTLLLM(op), "openrouter": lambda: OpenRouter(model=a.model, agent="A2"), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
         r = run_rtl_agent(llm, op, out_dir=a.out_dir)
         results.append(r)
         tag = "VERIFIED" if r["verified"] else "NOT VERIFIED"
@@ -311,7 +311,7 @@ def make_llm(name, model=None):
         return MockChainDebugLLM()
     if name == "openrouter":                                   # OpenAI's Agents SDK with the end-of-turn check
         from x2c.agents.llm import OpenRouter
-        return OpenRouter(model=model)
+        return OpenRouter(model=model, agent="A3")
     from x2c.agents.llm import GroqLLM
     return GroqLLM(model=model)
 
@@ -417,7 +417,7 @@ def main_agent_a4(argv=None):
         import x2c.verification.x2_checks as faults
         tools.set_x2_backend(getattr(faults, a.inject_fault))
         print(f"[demo] deliberately broken X2 injected: {a.inject_fault}")
-    llm = {"mock": lambda: MockLLM(), "openrouter": lambda: OpenRouter(model=a.model),          # openrouter: OpenAI's Agents SDK + end-of-turn check
+    llm = {"mock": lambda: MockLLM(), "openrouter": lambda: OpenRouter(model=a.model, agent="A4"),          # openrouter: OpenAI's Agents SDK + end-of-turn check
            "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
     if hasattr(llm, "describe"):
         print("LLM config:", llm.describe(), flush=True)
@@ -475,7 +475,7 @@ def main_eval_a3(argv=None):
     if a.llm in _KEYS and not os.environ.get(_KEYS[a.llm]):
         from x2c.agents.llm import key_missing
         sys.exit(key_missing(_KEYS[a.llm]))
-    make = {"mock": lambda: MockDebugLLM(), "openrouter": lambda: OpenRouter(model=a.model),          # openrouter: OpenAI's Agents SDK + end-of-turn check
+    make = {"mock": lambda: MockDebugLLM(), "openrouter": lambda: OpenRouter(model=a.model, agent="A3"),          # openrouter: OpenAI's Agents SDK + end-of-turn check
             "groq": lambda: GroqLLM(model=a.model)}[a.llm]
 
     if a.blind:
@@ -628,7 +628,7 @@ def main_eval_a4(argv=None):
         ("LATENT_int8_min_clamp", faults.latent_int8_min_clamp, "latent")]
     CATALOGUE += [(label, fn, "extended") for label, fn in faults.EXTENDED]      # G82: 13 -> 29 planted bugs
 
-    llm = {"mock": lambda: MockPlannerLLM(), "openrouter": lambda: OpenRouter(model=a.model), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
+    llm = {"mock": lambda: MockPlannerLLM(), "openrouter": lambda: OpenRouter(model=a.model, agent="A4"), "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
     plan = plan_tests(llm)
     specs = plan["specs"]
     print(f"plan from [{a.llm}]: {plan['num_specs']} specs accepted; classes still uncovered: {plan['coverage_still_missing'] or 'none'}"
@@ -700,7 +700,7 @@ def main_eval_a4_mutants(argv=None):
     from x2c.agents.llm import OpenRouter
     from x2c.agents.llm import GroqLLM, MockPlannerLLM
     from x2c.agents.verification_agent import plan_tests
-    llm = {"mock": MockPlannerLLM, "openrouter": lambda: OpenRouter(model=a.model),
+    llm = {"mock": MockPlannerLLM, "openrouter": lambda: OpenRouter(model=a.model, agent="A4"),
            "groq": lambda: GroqLLM(model=a.model)}[a.llm]()
     t0 = time.time()
     plan = plan_tests(llm)
@@ -945,9 +945,8 @@ def model_label(llm, model):
         return "mock"
     if model:
         return model
-    if llm == "openrouter":
-        from x2c.agents.llm import DEFAULT_MODEL
-        return os.environ.get("BM_LLM_MODEL") or DEFAULT_MODEL
+    if llm == "openrouter":                       # no model named: each agent uses its own (AGENT_MODELS)
+        return os.environ.get("BM_LLM_MODEL") or "per-agent"
     return os.environ.get("BM_GROQ_MODEL") or llm
 
 
@@ -1004,7 +1003,7 @@ def probe_lines(p):
             + [f"probe cost ${p['cost_usd']:.4f}"])
 
 
-def preflight_filter_probe(model, base_url=None, post=None, say=print):
+def preflight_filter_probe(model, base_url=None, post=None, say=print, apply=True):
     """Before the agents (openrouter): which hosts of the model refuse which content, with evidence, saved to
     reports/agents/filter_probe.json. Hosts that refused are skipped for this run (BM_LLM_IGNORE_PROVIDERS, read by
     every agent command started after this) as long as at least one host answered everything; otherwise nothing is
@@ -1014,17 +1013,18 @@ def preflight_filter_probe(model, base_url=None, post=None, say=print):
     p = fp.run(model, base_url=base_url, post=post, say=say)
     clean = sorted({r["route"] for r in p["rows"] if r["route"] != "default"}
                    - {r["route"] for r in p["rows"] if not r["ok"]})
-    if p["refusing_hosts"] and clean:
+    if p["refusing_hosts"] and clean and apply:
         old = [x.strip() for x in os.environ.get("BM_LLM_IGNORE_PROVIDERS", "").split(",") if x.strip()]
         skip = sorted(set(old) | set(p["refusing_hosts"]))
         os.environ["BM_LLM_IGNORE_PROVIDERS"] = ",".join(skip)
         p["skipped"] = ",".join(skip)
     p["clean_hosts"] = clean
     PROBE_REPORT.parent.mkdir(parents=True, exist_ok=True)
-    PROBE_REPORT.write_text(json.dumps(p, indent=2), encoding="utf-8")
+    report = PROBE_REPORT if apply else PROBE_REPORT.with_name(f"filter_probe_{model.replace('/', '-')}.json")
+    report.write_text(json.dumps(p, indent=2), encoding="utf-8")
     for line in probe_lines(p):
         say(line)
-    say(f"report: {PROBE_REPORT}")
+    say(f"report: {report}")
     return p
 
 
@@ -1035,8 +1035,17 @@ def main_filter_probe(argv=None):
     a = ap.parse_args(argv)
     if not os.environ.get("OPENROUTER_API_KEY"):
         sys.exit("OPENROUTER_API_KEY is not set in this terminal")
-    preflight_filter_probe(model_label("openrouter", a.model))
+    for m in probe_models(a.model):
+        preflight_filter_probe(m)
     return 0
+
+
+def probe_models(model):
+    """The models the agents will use: the named one, or each agent's own (distinct, in A1..A4 order)."""
+    if model or os.environ.get("BM_LLM_MODEL"):
+        return [model or os.environ["BM_LLM_MODEL"]]
+    from x2c.agents.llm import agent_models
+    return list(dict.fromkeys(agent_models().values()))
 
 
 def main_eval_agents(argv=None):
@@ -1062,8 +1071,15 @@ def main_eval_agents(argv=None):
         print(f"model: {label} via {a.llm} | this USES YOUR API KEY | "
               f"cap ${cap} per model task (BM_LLM_MAX_USD)"
               + (f" | {a.repeat} runs, so about {a.repeat}x the cost of one" if a.repeat > 1 else ""))
+        if label == "per-agent":
+            from x2c.agents.llm import agent_models
+            print("models per agent: " + ", ".join(f"{k} {v}" for k, v in agent_models().items()))
     extra = ["--llm", a.llm] + (["--model", a.model] if a.model else [])
-    probe = preflight_filter_probe(label) if a.llm == "openrouter" and not a.no_probe else None
+    probes = []
+    if a.llm == "openrouter" and not a.no_probe:
+        ms = probe_models(a.model)    # several models: report each; their hosts are then rotated inside each agent,
+        probes = [preflight_filter_probe(m, apply=len(ms) == 1) for m in ms]       # not skipped for every model
+    probe = probes[0] if len(probes) == 1 else None
     runs, blocks = [], []
     for i in range(a.repeat):
         if a.repeat > 1:
@@ -1084,14 +1100,17 @@ def main_eval_agents(argv=None):
         print(f"estimated total ${total:.3f}; the exact amount is on openrouter.ai/activity")
     OUT__eval_agents.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d %H:%M")
-    if probe:
-        total += probe.get("cost_usd") or 0
-        blocks.insert(0, "Content-filter probe before the agents\n\n```text\n" + "\n".join(probe_lines(probe)) + "\n```\n")
+    for pr in reversed(probes):
+        total += pr.get("cost_usd") or 0
+        blocks.insert(0, "Content-filter probe before the agents\n\n```text\n" + "\n".join(probe_lines(pr)) + "\n```\n")
     a3_why = a3_reasons_block()
     if a3_why:
         blocks.append(a3_why)
-    summary = {"llm": a.llm, "model": label, "repeat": a.repeat, "rows": runs[-1], "runs": runs, "across_runs": stats,
-               "total_cost_usd": total, "filter_probe": probe and {k: probe[k] for k in probe if k != "rows"}}
+    from x2c.agents.llm import agent_models
+    summary = {"llm": a.llm, "model": label, **({"agent_models": agent_models()} if label == "per-agent" else {}),
+               "repeat": a.repeat, "rows": runs[-1], "runs": runs, "across_runs": stats,
+               "total_cost_usd": total, "filter_probe": probe and {k: probe[k] for k in probe if k != "rows"},
+               **({"filter_probes": [{k: pr[k] for k in pr if k != "rows"} for pr in probes]} if len(probes) > 1 else {})}
     report = (f"# Agents run: {a.llm}" + (f" ({label})" if a.llm != "mock" else "") + f", {stamp}"
               + (f", {a.repeat} runs" if a.repeat > 1 else "") + "\n\n" + "\n".join(blocks) +
               "\nCode decides every result (validator, Yosys vs NumPy, evidence rules, Python oracle); the model only "

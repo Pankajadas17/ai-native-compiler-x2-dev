@@ -878,16 +878,38 @@ def test_repeat_must_be_sensible(project):
 
 
 def test_the_report_names_the_model_really_used(project, monkeypatch, capsys):
-    """Without --model the default model is named (not 'the default'), in the output and in the history file name."""
+    """Without --model each agent uses its own model: the output and summary name them (not 'the default')."""
     tmp, calls = project
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     monkeypatch.delenv("BM_LLM_MODEL", raising=False)
-    from x2c.agents.llm import DEFAULT_MODEL
-    ea.main_eval_agents(["--llm", "openrouter", "--skip", "a2,a4"])
-    assert f"model: {DEFAULT_MODEL} via openrouter" in capsys.readouterr().out
-    slug = DEFAULT_MODEL.replace("/", "-")
-    assert [p for p in (tmp / "reports" / "agents" / "history").glob(f"*_{slug}.md")]
-    assert json.loads((tmp / "reports" / "agents" / "summary.json").read_text())["model"] == DEFAULT_MODEL
+    from x2c.agents.llm import AGENT_MODELS
+    ea.main_eval_agents(["--llm", "openrouter", "--skip", "a2,a4", "--no-probe"])
+    out = capsys.readouterr().out
+    assert "model: per-agent via openrouter" in out and f"A2 {AGENT_MODELS['A2']}" in out
+    assert [p for p in (tmp / "reports" / "agents" / "history").glob("*_per-agent.md")]
+    summary = json.loads((tmp / "reports" / "agents" / "summary.json").read_text())
+    assert summary["model"] == "per-agent" and summary["agent_models"] == AGENT_MODELS
+    monkeypatch.setenv("BM_LLM_MODEL", "x/one-for-all")
+    ea.main_eval_agents(["--llm", "openrouter", "--skip", "a2,a4", "--no-probe"])
+    assert "model: x/one-for-all via openrouter" in capsys.readouterr().out
+
+
+def test_each_agent_gets_its_own_model(monkeypatch):
+    """AGENT_MODELS picks the model per agent; --model, BM_LLM_MODEL and BM_LLM_MODEL_A2 override in that order."""
+    import x2c.agents.llm as h
+    for k in ("BM_LLM_MODEL", "BM_LLM_FALLBACKS", "BM_LLM_MODEL_A2", "BM_LLM_MAX_TOKENS"):
+        monkeypatch.delenv(k, raising=False)
+    assert h.OpenRouter(agent="A2").models() == [h.AGENT_MODELS["A2"], "qwen/qwen3-coder"]
+    assert h.OpenRouter(agent="A3").models()[0] == h.AGENT_MODELS["A3"]
+    assert h.OpenRouter().models()[0] == h.DEFAULT_MODEL                       # no agent: as before
+    assert h.OpenRouter(agent="A2").output_limit(h.AGENT_MODELS["A2"]) == 16000   # nemotron reasons first
+    assert h.OpenRouter(agent="A3").output_limit(h.AGENT_MODELS["A3"]) == h.DEFAULT_MAX_TOKENS
+    monkeypatch.setenv("BM_LLM_MODEL_A2", "x/a2-only")
+    assert h.OpenRouter(agent="A2").models()[0] == "x/a2-only" and h.OpenRouter(agent="A3").models()[0] == h.AGENT_MODELS["A3"]
+    monkeypatch.setenv("BM_LLM_MODEL", "x/all")
+    assert h.OpenRouter(agent="A3").models()[0] == "x/all"
+    assert h.OpenRouter(model="x/named", agent="A2").models()[0] == "x/named"
+    assert h.agent_models()["A2"] == "x/a2-only"
 
 
 def test_a_service_outage_is_not_counted_as_a_wrong_answer(tmp_path, monkeypatch, capsys):
