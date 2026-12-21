@@ -2605,3 +2605,14 @@ def test_a_leaked_chat_tag_is_cut_from_a_tool_name():
     assert r.output[0].name == "describe_schedule"
     assert logged == [("tool_name_cleaned", {"was": "describe_schedule<|channel|>commentary", "now": "describe_schedule"})]
     assert issubclass(h._clean_names(agents, print), agents.OpenAIChatCompletionsModel)
+
+
+def test_a3_is_told_which_diagnosis_each_cause_needs():
+    """Proof runs 1-2: the model stretched adapter_interface_mismatch / output_scaled over failures it does not explain
+    (localized_mismatch in a plain matmul report). The prompt now lists each cause's diagnosis categories, as the rules use them."""
+    from x2c.agents.debug import DEBUG_PROMPT
+    from x2c.verification.debug import CAUSES
+    for k, v in CAUSES.items():
+        line = next(l for l in DEBUG_PROMPT.splitlines() if l.strip().startswith(f"- {k}:"))
+        assert all(c in line for c in v["categories"]), k
+    assert "do not stretch the nearest entry" in DEBUG_PROMPT
