@@ -133,6 +133,7 @@ All of the above runs in GitHub Actions without a local setup. Each workflow is 
 | `full` | Everything normal in one run: pipeline, demo steps, optionally a mapped or compare operation, models, tests; optionally the agent proof afterwards, as its own job | all of them |
 | `pipeline` | `pipeline` (13 stages), `demo` (+ YOLO26n, MNIST, TCAM, a Keras model) or `model` (`all`, one, or a `file`) | model, model file, input, calibration, BMsemi revision |
 | `mapped` | A model's layers on the X2 crossbars as its mapping file says (`mapped`), or one layer against a reference's embedding values (`compare`) | operation, model, model file, input, layers, embedding, resize, BMsemi revision |
+| `e2e` | One team model end to end with the agents doing the work: A2 writes the eFPGA operators (chip flow, A3 repair), A1 plans the mapping (YOLO26n: the team's mapping file), every X2 layer runs on the crossbar model and is checked exactly (A3 if not), then a new input. `mock` is free, `openrouter` paid | model, provider, LLM model, input, BMsemi revision |
 | `agents` | The proof that A1-A4 work, on planted bugs: free stand-ins (`mock`) or a hosted model (`openrouter`, paid) | provider, LLM model, repeat, BMsemi revision |
 | `llm_benchmark` | The same A1-A4 tasks for several models, to choose a model per agent (see `benchmarks/README.md`) | mode, model, provider, agents, repeat, spending cap, BMsemi revision |
 | `test` | The test suite | BMsemi revision |

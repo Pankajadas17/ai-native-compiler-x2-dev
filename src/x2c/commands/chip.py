@@ -579,7 +579,7 @@ def say(msg):
 def make_llm(name, op, model=None):
     if name == "mock":
         return MockRTLLLM(op)
-    return OpenRouter(model=model) if name == "openrouter" else GroqLLM(model=model)      # openrouter: OpenAI's Agents SDK
+    return OpenRouter(model=model, agent="A2") if name == "openrouter" else GroqLLM(model=model)      # openrouter: OpenAI's Agents SDK
 
 
 def rtl_step(op, cfg):

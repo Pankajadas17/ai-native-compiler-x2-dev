@@ -1,0 +1,57 @@
+# Actions -> e2e -> Run workflow. ONE run, end to end, for one of the team's models (BMsemi_Model):
+#   1. A2 writes the eFPGA operators' Verilog now; Yosys vs NumPy, the chip flow (sky130-reram-fpga) and netlist
+#      simulation check it; if one does not pass, A3 names the cause and the repair lane runs (at most 2 tries).
+#   2. A1 plans the model's mapping and schedule (YOLO26n: the team's mapping file decides, as always); the compiler
+#      builds the X2 programs; every X2 layer runs on the crossbar model (4-bit and 1-bit cells) and is checked exactly
+#      against the golden model; if a step is not exact, A3 names the cause. The chip program (host bytes) is packaged.
+#   3. The compiled model runs on a new input (the team's picture, or input) on the X2 crossbar model.
+# llm = mock is free (the stand-ins); llm = openrouter USES the OPENROUTER_API_KEY secret (each agent's own model,
+# AGENT_MODELS in src/x2c/agents/llm.py; about US$0.05-0.15 a run). Evidence: exact simulation, not silicon.
+# Download: results-e2e-<n>.
+name: e2e
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "the team's model (BMsemi_Model)"
+        type: choice
+        options: [mobilenetv2, deepgate, mnist, yolo26n]
+        default: mobilenetv2
+      llm:
+        description: "the agents: mock (free stand-ins) or openrouter (paid, uses the OPENROUTER_API_KEY secret)"
+        type: choice
+        options: [mock, openrouter]
+        default: mock
+      llm_model:
+        description: "OpenRouter model for every agent (empty = each agent's own: AGENT_MODELS in src/x2c/agents/llm.py)"
+        type: string
+        default: ""
+      input:
+        description: "a picture or .npy path in this repository (empty: the team's bus.jpg / sample digit, or random data)"
+        type: string
+        default: ""
+      bmsemi:
+        description: "BMsemi_Model version: pinned (repeatable results) or latest (the team's newest weights)"
+        type: choice
+        options: [pinned, latest]
+        default: pinned
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llm-paid               # a paid run never overlaps another paid run
+  cancel-in-progress: false
+
+jobs:
+  run:
+    uses: ./.github/workflows/_run.yml
+    secrets: inherit
+    with:
+      run: e2e
+      model: ${{ inputs.model }}
+      input: ${{ inputs.input }}
+      llm: ${{ inputs.llm }}
+      llm_model: ${{ inputs.llm_model }}
+      bmsemi: ${{ inputs.bmsemi }}

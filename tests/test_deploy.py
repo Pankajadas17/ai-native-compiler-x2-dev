@@ -997,6 +997,36 @@ def test_the_pipeline_converts_first_and_tcam_has_its_own_stage():
     assert P._model_name("a/b/net.onnx") == "net" and P._model_name("yolo26n") == "yolo26n"
 
 
+def test_the_pipeline_with_agents_adds_the_operators_and_passes_the_model_on(monkeypatch):
+    """x2c pipeline --model M --llm L (the e2e workflow): A2 writes the operators first (chain --regen-rtl, A3 repair),
+    then deploy gets A1's and A3's model; without --llm nothing changes."""
+    from x2c.commands import pipeline as P
+    keys = lambda m, l: [k for k, *_ in P.model_stages(m, l)]
+    assert keys("deepgate", "none") == ["model-env", "model-deploy", "model-run"]
+    assert keys("deepgate", "openrouter") == ["model-env", "model-operators", "model-deploy", "model-run"]
+    assert keys("tcam", "mock") == ["model-env", "model-deploy"]
+    calls = []
+    monkeypatch.setattr(P, "_run", lambda key, cmd, log: (calls.append(cmd), (0, 1.0))[1])
+    monkeypatch.setattr(P, "_json", lambda path: {"results": [{"op": "relu8", "verdict": "PASS"}]} if "chain" in path else {})
+    ok, facts, summary = P.st_model_operators({"llm": "openrouter", "log": Path("x.log")})
+    assert ok and "--regen-rtl" in calls[0] and calls[0][calls[0].index("--llm") + 1] == "openrouter"
+    assert calls[0][calls[0].index("--a3-llm") + 1] == "openrouter"
+    P.st_model_deploy({"model": "deepgate", "name": "deepgate", "llm": "mock", "log": Path("x.log")})
+    assert calls[-2][calls[-2].index("--llm") + 1] == "mock" and "--a3-llm" in calls[-2]
+    P.st_model_deploy({"model": "deepgate", "name": "deepgate", "log": Path("x.log")})
+    assert "--llm" not in calls[-1] and "--llm" not in calls[-2]
+
+
+def test_the_e2e_workflow_runs_one_model_through_the_agents():
+    wfs = _workflows()
+    w = wfs["e2e"]
+    assert w["jobs"]["run"]["with"]["run"] == "e2e" and w["concurrency"]["group"] == wfs["agents"]["concurrency"]["group"]
+    assert w[True]["workflow_dispatch"]["inputs"]["model"]["options"] == ["mobilenetv2", "deepgate", "mnist", "yolo26n"]
+    step = next(s for s in wfs["_run"]["jobs"]["run"]["steps"] if s.get("name", "").startswith("End to end"))
+    assert step["if"] == "env.RUN == 'e2e'" and '--llm "$LLM"' in step["run"]
+    assert any("e2e" in str(s.get("if", "")) for s in wfs["_run"]["jobs"]["run"]["steps"] if s.get("name", "").startswith("OSS CAD"))
+
+
 def test_bmsemi_pin_writes_only_a_full_commit_id(tmp_path, monkeypatch):
     import json
     import pytest
