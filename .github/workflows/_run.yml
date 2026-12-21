@@ -1,6 +1,6 @@
 # The steps behind every workflow of this project. It has no button of its own: full.yml, pipeline.yml, mapped.yml,
 # agents.yml and test.yml call it with the choices they offer (a choice they do not offer stays empty = its default).
-#   run      full | tests | pipeline | demo | model | mapped | compare | proof
+#   run      full | tests | pipeline | demo | model | mapped | compare | proof | e2e
 #   map_op   full only: mapped | compare | (empty = neither), run after the demo steps
 # The collector (tools/collect_results.py) writes summary.md and the files by area; the download is results-<run>-<number>.
 name: run (steps shared by the workflows)
@@ -86,8 +86,8 @@ jobs:
           git init -q BMsemi_Model
           git -C BMsemi_Model fetch -q --depth 1 "$REMOTE" "$COMMIT"
           git -C BMsemi_Model checkout -q FETCH_HEAD
-      - name: OSS CAD Suite (pipeline, demo and full)
-        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
+      - name: OSS CAD Suite (pipeline, demo, full and e2e)
+        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full' || env.RUN == 'e2e'
         uses: YosysHQ/setup-oss-cad-suite@v3
         with:
           version: "2026-11-18"          # pinned: the engine's fmax depends on the nextpnr build (15.31 MHz with this one)
@@ -190,6 +190,30 @@ jobs:
           done
           echo "EXPECT=$EXPECT" >> "$GITHUB_ENV"
           exit $fail
+      - name: "End to end: a BMsemi model -> the agents (A2 operators, A1 mapping, A3 debug) -> the X2 crossbars -> a new input"
+        if: env.RUN == 'e2e'
+        env:
+          OPENROUTER_API_KEY: ${{ inputs.llm == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+          BM_LLM_MODEL: ${{ inputs.llm_model }}
+          BM_LLM_IGNORE_PROVIDERS: ${{ vars.BM_LLM_IGNORE_PROVIDERS }}
+        run: |
+          if [ "$LLM" = openrouter ] && [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::llm = openrouter needs the OPENROUTER_API_KEY secret"; exit 1
+          fi
+          mkdir -p demo_logs
+          BUS=BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg
+          DIGIT=BMsemi_Model/projects/2_building_blocks/Neuromorphic_compiler_V2/artifacts/sample_digit.png
+          M="$MODEL_CHOICE"
+          case "$M" in
+            mnist|mobilenetv2) IMG="${INPUT:-$DIGIT}" ;;
+            yolo26n) IMG="${INPUT:-$BUS}" ;;
+            deepgate) IMG="$INPUT" ;;
+            *) echo "::error::e2e: model must be yolo26n, mobilenetv2, deepgate or mnist (got '$M')"; exit 1 ;;
+          esac
+          echo "EXPECT=reports/chip_chain_report.json,deploy/$M/report.json,reports/pipeline/$M/report.json" >> "$GITHUB_ENV"
+          set -o pipefail
+          uv run --with pillow --with opencv-python-headless --with ai-edge-litert==2.4.1 \
+            x2c pipeline --model "$M" --llm "$LLM" ${IMG:+--image "$IMG"} 2>&1 | tee "demo_logs/e2e_$M.txt"
       - name: "Proof: fix agent on a planted bug (free)"
         if: env.RUN == 'proof'
         run: |

@@ -69,7 +69,7 @@ def plan(g, hw, llm_name, log):
         llm = MockMappingLLM()
     elif llm_name == "openrouter":                         # OpenAI's Agents SDK with the end-of-turn check
         from x2c.agents.llm import OpenRouter
-        llm = OpenRouter()
+        llm = OpenRouter(agent="A1")
     else:
         from x2c.agents.llm import GroqLLM
         llm = GroqLLM()
@@ -193,7 +193,7 @@ def run_a3(net, gold, t, rows, matmul, llm_name="mock", model=None):
         llm = None
         if llm_name == "openrouter":
             from x2c.agents.llm import OpenRouter
-            llm = OpenRouter(model=model)
+            llm = OpenRouter(model=model, agent="A3")
         elif llm_name == "groq":
             from x2c.agents.llm import GroqLLM
             llm = GroqLLM(model=model)
@@ -1363,7 +1363,7 @@ def main_fix(argv=None):
         print("note: --llm mock knows only the demo bugs; for a real bug use --llm openrouter (paid)")
     if a.llm == "openrouter":
         from x2c.agents.llm import OpenRouter
-        llm = OpenRouter(model=a.model)
+        llm = OpenRouter(model=a.model, agent="A3")
     elif a.llm == "groq":
         from x2c.agents.llm import GroqLLM
         llm = GroqLLM(model=a.model)

@@ -31,6 +31,7 @@ Saved: reports/pipeline/REPORT.md (read this) + report.json; each stage keeps it
 from x2c import paths
 import argparse
 import json
+import os
 import platform
 import re
 import shutil
@@ -390,10 +391,16 @@ def st_model_env(ctx):
     return True, facts, f"{m} found; packages ready"
 
 
+def _a1_args(ctx):
+    """A1's model for x2c deploy (none = baseline + the code's schedule, as before). A model with a team mapping file
+    (YOLO26n) is mapped by that file: deploy does not ask A1 for it."""
+    return ["--llm", ctx["llm"]] if ctx.get("llm", "none") != "none" else []
+
+
 def st_model_deploy(ctx):
     m, name = ctx["model"], ctx["name"]
     if str(m).endswith(".tflite"):
-        rc, sec = _run("deploy", [PY, "-m", "x2c", "deploy", "--tflite", str(m), "--name", name], ctx["log"])
+        rc, sec = _run("deploy", [PY, "-m", "x2c", "deploy", "--tflite", str(m), "--name", name, *_a1_args(ctx)], ctx["log"])
         r, man = _json(f"deploy/{name}/report.json") or {}, _json(f"deploy/{name}/manifest.json") or {}
         c = r.get("checks") or {}
         facts = {"ok": r.get("ok"), "x2_ops": sum((man.get("split") or {}).get("x2", {}).values()),
@@ -407,7 +414,8 @@ def st_model_deploy(ctx):
                    f"{c.get('bytes_match_layers')}/{c.get('layers')} layers; A1: {facts['a1_latency_s']} s per input")
     else:
         extra = []
-        rc, sec = _run("deploy", [PY, "-m", "x2c", "deploy", "--workload", m, *extra], ctx["log"])
+        rc, sec = _run("deploy", [PY, "-m", "x2c", "deploy", "--workload", m, *extra, *_a1_args(ctx),
+                                  *(["--a3-llm", ctx["llm"]] if ctx.get("llm", "none") != "none" else [])], ctx["log"])
         r = _json(f"deploy/{m}/report.json") or {}
         facts = {"ok": r.get("ok"), "checks": r.get("checks"), "x2_layers": r.get("x2_layers"), "seconds": sec}
         if rc == 0:
@@ -444,7 +452,10 @@ def st_model_run(ctx):
     return rc == 0 and r.get("ok") is True, facts, summary
 
 
-def model_stages(model):
+def model_stages(model, llm="none"):
+    """The stages of x2c pipeline --model. llm (mock | groq | openrouter; none = no agent model, as before) adds the
+    agents: A2 writes the eFPGA operators fresh and the chip flow checks them (A3 + repair if one fails), then A1 plans
+    the model's mapping and schedule; the compiled model then runs on the X2 crossbar model and on a new input."""
     from x2c.commands.convert import convertible
     env = ("model-env", "Model file and packages", "python", st_model_env)
     if str(model) == "tcam":
@@ -452,8 +463,28 @@ def model_stages(model):
                       st_model_tcam)]
     conv = [("model-convert", "Convert to a fully INT8 .tflite (checked against the original)", "x2c convert",
              st_model_convert)] if convertible(Path(str(model))) else []
-    return [env, *conv, ("model-deploy", "Deploy the model (verified)", "A1 + compiler + X2 path", st_model_deploy),
+    ops = [("model-operators", "eFPGA operators written by A2 now, built and checked on the chip flow",
+            "A2 + chip flow + A3 repair", st_model_operators)] if llm != "none" else []
+    who = "A1 + compiler + X2 path" + (f" (agents: {llm})" if llm != "none" else "")
+    return [env, *conv, *ops, ("model-deploy", "Deploy the model (verified)", who, st_model_deploy),
             ("model-run", "Run it on a new input", "x2c run (host runner + self-repair)", st_model_run)]
+
+
+def st_model_operators(ctx):
+    """A2 writes every operator's Verilog again (--regen-rtl) with the run's model; Yosys vs NumPy, the chip flow and
+    netlist simulation check it; if one does not pass, A3 names the cause and the repair lane runs (at most 2)."""
+    llm = ctx["llm"]
+    rc, sec = _run("model-operators", [PY, "-m", "x2c", "chain", "--op", "all", "--target", "chip", "--runner", "native",
+                                       "--llm", llm, "--regen-rtl", "--repair", "2", "--a3-llm", llm], ctx["log"])
+    rep = _json("reports/chip_chain_report.json") or {}
+    v = {r["op"]: r.get("verdict") for r in rep.get("results", [])}
+    facts = {"llm": llm, "verdicts": v, "seconds": sec,
+             "repair": {r["op"]: (r.get("repair") or {}).get("status") for r in rep.get("results", []) if r.get("repair")}}
+    ok = rc == 0 and bool(v) and all(x == "PASS" for x in v.values())
+    if not v:
+        return False, facts, f"the chain did not run: {_tail(ctx['log'])}"
+    return ok, facts, " | ".join(f"{op} {x}" for op, x in sorted(v.items())) + \
+        (f" | repair: {facts['repair']}" if facts["repair"] else "")
 
 
 STAGES = [
@@ -649,7 +680,15 @@ def main(argv=None):
     ap.add_argument("--model", help="ONE model end to end: a fully INT8 .tflite file, or mnist / deepgate / mobilenetv2")
     ap.add_argument("--image", help="with --model: run it on this picture (needs  uv run --with pillow)")
     ap.add_argument("--calib", help="with --model .onnx/.keras: calibration inputs for the INT8 conversion (pictures folder or .npy)")
+    ap.add_argument("--llm", choices=["none", "mock", "groq", "openrouter"], default="none",
+                    help="with --model: the agents' model. none (default) = no agent model, as before; mock = the free "
+                         "stand-ins; openrouter = each agent's own model (USES YOUR API KEY): A2 writes the operators, "
+                         "A1 plans the mapping, A3 debugs")
     a = ap.parse_args(argv)
+    if a.llm != "none" and not a.model:
+        ap.error("--llm needs --model")
+    if a.llm in ("openrouter", "groq") and not os.environ.get({"openrouter": "OPENROUTER_API_KEY", "groq": "GROQ_API_KEY"}[a.llm]):
+        sys.exit(f"--llm {a.llm}: the API key is not set in this terminal (. ~/.config/x2c/keys.env)")
     if a.model:
         return model_main(a)
     if platform.system() != "Linux":
@@ -708,7 +747,8 @@ def model_main(a):
     global OUT, STAGES
     name = _model_name(a.model)
     saved = (OUT, STAGES, dict(STAGE_FILES))
-    OUT, STAGES = saved[0] / name, model_stages(a.model)
+    llm = getattr(a, "llm", None) or "none"
+    OUT, STAGES = saved[0] / name, model_stages(a.model, llm)
     STAGE_FILES.update({"model-env": [f"reports/pipeline/{name}/01_model-env.log"],
                         "model-convert": [f"deploy/{name}/model_int8.tflite", f"deploy/{name}/convert_report.json"],
                         "model-deploy": [f"deploy/{name}/{f}" for f in ("report.json", "manifest.json", "cells.npz",
@@ -720,9 +760,10 @@ def model_main(a):
         OUT.mkdir(parents=True, exist_ok=True)
         from x2c.frontend.bmsemi_models import TEAM_TFLITE, team_tflite
         model = str(team_tflite(a.model)) if a.model in TEAM_TFLITE else a.model   # a team .tflite by name
-        ctx = {"model": model, "name": name, "image": a.image, "calib": getattr(a, "calib", None)}
+        ctx = {"model": model, "name": name, "image": a.image, "calib": getattr(a, "calib", None), "llm": llm}
         rows, t0 = [], time.time()
-        print(f"PIPELINE --model {a.model}  {time.strftime('%Y-%m-%d %H:%M')}  ({len(STAGES)} stages)")
+        print(f"PIPELINE --model {a.model}  {time.strftime('%Y-%m-%d %H:%M')}  ({len(STAGES)} stages)"
+              + (f"  agents: {llm}" if llm != "none" else ""))
         for i, (key, title, who, fn) in enumerate(STAGES, 1):
             log = OUT / f"{i:02d}_{key}.log"
             row = {"key": key, "title": title, "who": who, "log": log.relative_to(ROOT).as_posix(), "status": "skipped",
@@ -748,7 +789,7 @@ def model_main(a):
                 break
         data = write_report(rows, ctx, round(time.time() - t0, 1))
         build_record(rows, data["verdict"], data["seconds"], f"x2c pipeline --model {a.model}"
-                     + (f" --image {a.image}" if a.image else ""))
+                     + (f" --image {a.image}" if a.image else "") + (f" --llm {llm}" if llm != "none" else ""))
         print(f"\nPIPELINE {a.model}: {data['verdict']} ({data['stages_passed']} stages, {data['seconds'] / 60:.1f} min)")
         print(f"summary saved here: {(OUT / 'REPORT.md').relative_to(ROOT).as_posix()}")
         return 0 if data["verdict"] == "PASS" else 1
