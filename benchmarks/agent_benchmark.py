@@ -16,9 +16,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import rtl_tasks
 ROOT = HERE.parent
-VERSION = "2"
+VERSION = "3"
 MAX_STEPS = 8
-MAX_TOKENS = 8000
+MAX_TOKENS = 16000     # run 7: nemotron spent all of 8000 on reasoning in 4 tasks and replied nothing (finish_reason=length)
 
 A2_OPS = ["relu8", "add8_sat", "max8", "requant_i32_i8", "x2_acc_step", "alu8", "mac8", "fifo4x8"]
 TB_OPS = ["add8_sat", "requant_i32_i8", "x2_acc_step", "mac8"]
@@ -50,13 +50,15 @@ STIM = {
     "x2_acc_step": [("{18'd0, count} << shift", "{18'd0, count} << shift[2:0]"),
                     ("{18'd0, count}", "{19'd0, count[12:0]}"), ("acc_in + $signed(v)", "acc_in + $signed(v[23:0])")],
 }
+# A1 reading the team's mapping file: task id -> (model in compiler/maestro.TEAM_MAPPING, layer index from 0)
+MAP_LAYERS = {"yolo26n_l1": ("yolo26n", 0)}
 # A1 tile arithmetic: (K outputs, C inputs, R, S, groups)
 CALC = {"conv3x3": (16, 3, 3, 3, 1), "depthwise": (32, 32, 3, 3, 32), "pointwise": (64, 24, 1, 1, 1),
         "fc": (10, 784, 1, 1, 1)}
 
 
 def tasks(mock):
-    out = [("A1", f"calc:{k}") for k in CALC]
+    out = [("A1", f"calc:{k}") for k in CALC] + [("A1", f"map:{k}") for k in MAP_LAYERS]
     if (ROOT / "BMsemi_Model").is_dir():
         from x2c.frontend.bmsemi_models import all_workloads
         from x2c.frontend.sources import ReadOnlyRepo
@@ -166,6 +168,34 @@ def run_task(agent, task, model, out):
             got = ask(llm(lambda: Scripted(text=json.dumps(truth))), "You do exact hardware mapping arithmetic.", q)
             res.update(score=sum(got.get(k) == v for k, v in truth.items()) / 3, detail={"truth": truth, "got": got})
             res["passed"] = res["first_try"] = res["score"] == 1.0
+        elif agent == "A1" and kind == "map":
+            import re as _re
+            from x2c.compiler import maestro
+            from x2c.compiler.partition import load_hardware
+            from x2c.compiler.x2 import cells_per_weight
+            hw = load_hardware()
+            model, idx = MAP_LAYERS[name]
+            path = maestro.TEAM_MAPPING[model]
+            L = maestro.load(path)["layers"][idx]
+            block = [m.group(0) for m in _re.finditer(r"    Layer\s+(\S+)\s*\{.*?\n    \}", path.read_text(), _re.S)][idx]
+            rows, cols, cpw = hw["x2"]["rows"], hw["x2"]["cols"], cells_per_weight(hw)
+            per_pe = maestro.crossbars_per_pe(L, rows, cols, cpw)
+            truth = {"filters_per_pe": L["filters_per_pe"], "input_rows_per_pe": L["row_fold"],
+                     "pes_at_once": maestro.pes_at_once(L), "crossbars_per_pe": per_pe,
+                     "crossbars_total": maestro.pes_at_once(L) * per_pe,
+                     "output_positions": math.ceil(L["Y"] / L["stride"]) * math.ceil(L["X"] / L["stride"])}
+            w = hw["weights"]
+            q = (f"Layer {idx + 1} of {model}, as the team's mapping file (MAESTRO style) gives it:\n\n{block}\n\n"
+                 f"Hardware: X2 crossbars of {rows} x {cols} cells, {hw['x2']['cell_bits']}-bit cells; weights have "
+                 f"{w['magnitude_bits']} magnitude bits and separate positive/negative banks (sign factor "
+                 f"{w['sign_factor']}), so cells per weight = sign factor x ceil(magnitude bits / cell bits). One PE holds "
+                 "the filters of the SpatialMap(n,n) K line; its input rows are the file's row fold; a PE needs "
+                 "ceil(input rows / crossbar rows) x ceil(filters x cells per weight / crossbar columns) crossbars. PEs at "
+                 "once = ceil(K / filters per PE) x the Cluster(n,P) size (1 when there is none). Output positions = "
+                 "ceil(Y / stride) x ceil(X / stride). Reply with ONLY JSON {" + ", ".join(f'"{k}": int' for k in truth) + "}.")
+            got = ask(llm(lambda: Scripted(text=json.dumps(truth))), "You do exact hardware mapping arithmetic.", q)
+            res.update(score=sum(got.get(k) == v for k, v in truth.items()) / len(truth), detail={"truth": truth, "got": got})
+            res["passed"] = res["first_try"] = res["score"] == 1.0
         elif agent == "A1":
             from x2c.agents.mapping_agent import run_mapping_agent
             from x2c.commands.agents import build_ir
@@ -210,7 +240,11 @@ def run_task(agent, task, model, out):
                 truth = rtl_tasks.BUG_CLASS[name]
                 got = h.parse_json_object(rtl_tasks.strip_think(answer(
                     json.dumps({"bug_class": truth}), "You debug synthesizable Verilog.",
-                    context + 'Which kind of bug is it? Reply with ONLY JSON {"bug_class": one of "syntax", "width", '
+                    context + "Which kind of bug is it? syntax = the module does not compile; width = a signal has the "
+                    "wrong number of bits; signedness = a port or signal is declared unsigned where it must be signed (or "
+                    "the reverse); arithmetic = a wrong or missing term or constant in a calculation; control = a wrong "
+                    "condition or branch; shift = a wrong shift operator or shift amount. "
+                    'Reply with ONLY JSON {"bug_class": one of "syntax", "width", '
                     '"signedness", "arithmetic", "control", "shift"}.'))) or {}
                 ok = got.get("bug_class") == truth
                 res.update(passed=ok, score=float(ok), first_try=ok, detail={"truth": truth, "got": got})
@@ -305,7 +339,9 @@ def run_task(agent, task, model, out):
             from x2c.verification.rtl import OPS, check_rtl, describe_op, try_vectors
             q = (f"Operator spec: {json.dumps(describe_op(name), default=str)}\nChoose at most 64 test inputs that would "
                  "expose likely bugs (boundaries, rounding, overflow, sign). Ports: " + ", ".join(OPS[name]["inputs"]) +
-                 '. Reply with ONLY JSON {"inputs": [{port: integer or hex string}, ...]}.')
+                 '. Reply with ONLY JSON {"inputs": [{port: integer or hex string}, ...]}; write hex as a quoted string, '
+                 'e.g. "0x7FFFFFFF", and a negative value of a signed port with a minus sign ("-0x80000000"), not as its '
+                 'bit pattern.')
             default = {"inputs": [{p: 1 for p in OPS[name]["inputs"]}]}
             got = ask(llm(lambda: Scripted(text=json.dumps(default))), "You write hardware verification stimulus.", q)
             caught = 0
@@ -470,7 +506,7 @@ def report(rows, models, out, blocked, expected=None):
         md += ["**MOCK RUN: tests the harness only. These are not model results.**", ""]
     for agent in ("A1", "A2", "A3", "A4"):
         rank = sorted((x for x in metrics if x["agent"] == agent),
-                      key=lambda x: (x["status"] != "COMPLETE", -x["score"], -x["first_try_rate"], x["false_positives"],
+                      key=lambda x: (-x["score"], x["status"] != "COMPLETE", -x["first_try_rate"], x["false_positives"],
                                      x["cost_usd"], x["mean_seconds"]))
         if not rank:
             continue
@@ -485,7 +521,7 @@ def report(rows, models, out, blocked, expected=None):
     if overall:
         md += ["## Overall (mean of A1-A4)", "", "| Model | Status | Score | Cost $ |", "|---|---|---|---|"]
         md += [f"| {x['model']} | {x['status']} | {x['score']:.0%} | {x['cost_usd']} |"
-               for x in sorted(overall, key=lambda x: (x["status"] != "COMPLETE", -x["score"]))]
+               for x in sorted(overall, key=lambda x: (-x["score"], x["status"] != "COMPLETE"))]
         md += [""]
     reasons = [f"- {x['model']} {x['agent']} {x['task']}: {x['status']}" for x in rows if x["status"] != "ok"]
     untested = [m for m in models if m not in {x["model"] for x in rows} and m not in blocked]
@@ -645,7 +681,7 @@ def main():
     ap.add_argument("--agents", default="A1,A2,A3,A4")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--max-usd", type=float, default=3.0)
-    ap.add_argument("--max-usd-per-model", type=float, default=1.0)
+    ap.add_argument("--max-usd-per-model", type=float, default=1.5)   # repeat=3 of nemotron or qwen is about $1.1-1.3
     ap.add_argument("--max-usd-per-task", type=float, default=0.15)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--jobs", type=int, default=3)

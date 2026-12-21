@@ -878,16 +878,38 @@ def test_repeat_must_be_sensible(project):
 
 
 def test_the_report_names_the_model_really_used(project, monkeypatch, capsys):
-    """Without --model the default model is named (not 'the default'), in the output and in the history file name."""
+    """Without --model each agent uses its own model: the output and summary name them (not 'the default')."""
     tmp, calls = project
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     monkeypatch.delenv("BM_LLM_MODEL", raising=False)
-    from x2c.agents.llm import DEFAULT_MODEL
-    ea.main_eval_agents(["--llm", "openrouter", "--skip", "a2,a4"])
-    assert f"model: {DEFAULT_MODEL} via openrouter" in capsys.readouterr().out
-    slug = DEFAULT_MODEL.replace("/", "-")
-    assert [p for p in (tmp / "reports" / "agents" / "history").glob(f"*_{slug}.md")]
-    assert json.loads((tmp / "reports" / "agents" / "summary.json").read_text())["model"] == DEFAULT_MODEL
+    from x2c.agents.llm import AGENT_MODELS
+    ea.main_eval_agents(["--llm", "openrouter", "--skip", "a2,a4", "--no-probe"])
+    out = capsys.readouterr().out
+    assert "model: per-agent via openrouter" in out and f"A2 {AGENT_MODELS['A2']}" in out
+    assert [p for p in (tmp / "reports" / "agents" / "history").glob("*_per-agent.md")]
+    summary = json.loads((tmp / "reports" / "agents" / "summary.json").read_text())
+    assert summary["model"] == "per-agent" and summary["agent_models"] == AGENT_MODELS
+    monkeypatch.setenv("BM_LLM_MODEL", "x/one-for-all")
+    ea.main_eval_agents(["--llm", "openrouter", "--skip", "a2,a4", "--no-probe"])
+    assert "model: x/one-for-all via openrouter" in capsys.readouterr().out
+
+
+def test_each_agent_gets_its_own_model(monkeypatch):
+    """AGENT_MODELS picks the model per agent; --model, BM_LLM_MODEL and BM_LLM_MODEL_A2 override in that order."""
+    import x2c.agents.llm as h
+    for k in ("BM_LLM_MODEL", "BM_LLM_FALLBACKS", "BM_LLM_MODEL_A2", "BM_LLM_MAX_TOKENS"):
+        monkeypatch.delenv(k, raising=False)
+    assert h.OpenRouter(agent="A2").models() == [h.AGENT_MODELS["A2"], "qwen/qwen3-coder"]
+    assert h.OpenRouter(agent="A3").models()[0] == h.AGENT_MODELS["A3"]
+    assert h.OpenRouter().models()[0] == h.DEFAULT_MODEL                       # no agent: as before
+    assert h.OpenRouter(agent="A2").output_limit(h.AGENT_MODELS["A2"]) == 16000   # nemotron reasons first
+    assert h.OpenRouter(agent="A3").output_limit(h.AGENT_MODELS["A3"]) == h.DEFAULT_MAX_TOKENS
+    monkeypatch.setenv("BM_LLM_MODEL_A2", "x/a2-only")
+    assert h.OpenRouter(agent="A2").models()[0] == "x/a2-only" and h.OpenRouter(agent="A3").models()[0] == h.AGENT_MODELS["A3"]
+    monkeypatch.setenv("BM_LLM_MODEL", "x/all")
+    assert h.OpenRouter(agent="A3").models()[0] == "x/all"
+    assert h.OpenRouter(model="x/named", agent="A2").models()[0] == "x/named"
+    assert h.agent_models()["A2"] == "x/a2-only"
 
 
 def test_a_service_outage_is_not_counted_as_a_wrong_answer(tmp_path, monkeypatch, capsys):
@@ -2551,3 +2573,34 @@ def test_planted_bugs_and_the_test_suite_never_fill_the_real_casebook(tmp_path, 
     assert _cb.capture(rep, "fix demo") is None and _cb.inbox() == []                    # a planted bug, anywhere
     monkeypatch.delenv("X2C_PLANTED_BUG")
     assert _cb.capture(rep, "a real one") is not None and len(_cb.inbox()) == 1
+
+
+def test_bare_hex_in_a_json_answer_is_read_as_a_string():
+    """Benchmark run 7: all three models wrote test inputs as bare 0x... numbers (not JSON) and lost the whole answer."""
+    from x2c.agents.llm import parse_json_object
+    assert parse_json_object('{"inputs": [{"acc": 0x7FFFFFFF, "b": -0x80, "c": 5}]}') == \
+        {"inputs": [{"acc": "0x7FFFFFFF", "b": "-0x80", "c": 5}]}
+    assert parse_json_object('{"note": "0x12 stays as written"}') == {"note": "0x12 stays as written"}
+    assert parse_json_object("{not json") is None
+
+
+def test_a_leaked_chat_tag_is_cut_from_a_tool_name():
+    """gpt-oss can name a tool 'describe_schedule<|channel|>commentary'; the SDK would stop the run (benchmark run 7)."""
+    import asyncio
+    import agents
+    from agents.items import ModelResponse
+    from agents.usage import Usage
+    from openai.types.responses import ResponseFunctionToolCall
+    import x2c.agents.llm as h
+
+    class Base:
+        async def get_response(self, *a, **kw):
+            return ModelResponse(output=[ResponseFunctionToolCall(type="function_call", call_id="1", arguments="{}",
+                                                                  name="describe_schedule<|channel|>commentary")],
+                                 usage=Usage(), response_id=None)
+    logged = []
+    sdk = type("SDK", (), {"OpenAIChatCompletionsModel": Base})
+    r = asyncio.run(h._clean_names(sdk, lambda ev, **kw: logged.append((ev, kw)))().get_response())
+    assert r.output[0].name == "describe_schedule"
+    assert logged == [("tool_name_cleaned", {"was": "describe_schedule<|channel|>commentary", "now": "describe_schedule"})]
+    assert issubclass(h._clean_names(agents, print), agents.OpenAIChatCompletionsModel)

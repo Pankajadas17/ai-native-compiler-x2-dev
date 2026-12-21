@@ -14,7 +14,7 @@ on:
         options: [mock, openrouter]
         default: mock
       llm_model:
-        description: "OpenRouter model name (empty = qwen/qwen3-coder)"
+        description: "OpenRouter model for every agent (empty = each agent's own: AGENT_MODELS in src/x2c/agents/llm.py)"
         type: string
         default: ""
       repeat:

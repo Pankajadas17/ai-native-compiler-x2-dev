@@ -572,9 +572,18 @@ class MockPlannerLLM:
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "qwen/qwen3-coder"
 DEFAULT_FALLBACKS = ()
+# Each agent's model when no model is named (--model / llm_model input) and BM_LLM_MODEL is not set. From the A1-A4
+# benchmark (benchmarks/, run 7, 2026-12-21, one run per task): nemotron wrote correct RTL 16/16 vs gpt-oss-120b 14/16,
+# so A2 gets it; A1 and A3 were ties and A4 one task apart, so they get gpt-oss-120b, about 6x cheaper per task.
+# Fallbacks: the model this repo used before (qwen/qwen3-coder). Override one agent with BM_LLM_MODEL_A1 .. _A4.
+AGENT_MODELS = {"A1": "openai/gpt-oss-120b", "A2": "nvidia/nemotron-3-ultra-550b-a55b",
+                "A3": "openai/gpt-oss-120b", "A4": "openai/gpt-oss-120b"}
+AGENT_FALLBACKS = {a: ("qwen/qwen3-coder",) for a in AGENT_MODELS}
+MODEL_MAX_TOKENS = {"nvidia/nemotron-3-ultra-550b-a55b": 16000}   # it reasons first: 8000 ran out before any answer
 DEFAULT_MAX_USD = 1.00
 DEFAULT_MAX_TOKENS = 8000
-PRICES = {"qwen/qwen3-coder": (0.30, 1.00), "openai/gpt-5.6-luna": (0.20, 1.20), "openai/gpt-5.6-terra": (2.00, 12.00),     # US$ per 1M tokens in / out
+PRICES = {"qwen/qwen3-coder": (0.30, 1.00), "openai/gpt-oss-120b": (0.09, 0.36),
+          "nvidia/nemotron-3-ultra-550b-a55b": (0.50, 2.20), "openai/gpt-5.6-luna": (0.20, 1.20), "openai/gpt-5.6-terra": (2.00, 12.00),     # US$ per 1M tokens in / out
           "openai/gpt-5.6-sol": (5.00, 30.00)}  # used only when OpenRouter's own price list cannot be read
 UNKNOWN_PRICE = (5.00, 30.00)                # a model with no known price is costed high, so the cap still protects
 _SKIP = {}                                   # model -> why it is skipped for the rest of this run (not available)
@@ -661,22 +670,29 @@ class OpenRouter:
     max_tokens: int | None = None
     groq_fallback: bool = True          # last resort when no model is left: Groq through plain_loop
     extra: dict = field(default_factory=dict)
+    agent: str | None = None            # "A1".."A4": picks AGENT_MODELS[agent] when no model is named
 
     def models(self):
-        first = self.model or os.environ.get("BM_LLM_MODEL") or DEFAULT_MODEL
+        first = (self.model or os.environ.get(f"BM_LLM_MODEL_{self.agent}" if self.agent else "")
+                 or os.environ.get("BM_LLM_MODEL") or AGENT_MODELS.get(self.agent) or DEFAULT_MODEL)
         env_fb = tuple(m.strip() for m in os.environ.get("BM_LLM_FALLBACKS", "").split(",") if m.strip())
-        rest = self.fallbacks or env_fb or DEFAULT_FALLBACKS
+        rest = self.fallbacks or env_fb or AGENT_FALLBACKS.get(self.agent) or DEFAULT_FALLBACKS
         return [first] + [m for m in rest if m != first]
 
     def budget(self):
         return float(self.max_usd if self.max_usd is not None else os.environ.get("BM_LLM_MAX_USD", DEFAULT_MAX_USD))
 
-    def output_limit(self):
-        return int(self.max_tokens or os.environ.get("BM_LLM_MAX_TOKENS", DEFAULT_MAX_TOKENS))
+    def output_limit(self, model=None):
+        return int(self.max_tokens or os.environ.get("BM_LLM_MAX_TOKENS") or MODEL_MAX_TOKENS.get(model, DEFAULT_MAX_TOKENS))
 
     def describe(self):
-        return {"harness": "openai-agents via OpenRouter", "models": self.models(), "max_usd_per_task": self.budget(),
-                "max_output_tokens": self.output_limit(), **({"base_url": self.base_url} if self.base_url else {})}
+        return {"harness": "openai-agents via OpenRouter", **({"agent": self.agent} if self.agent else {}), "models": self.models(), "max_usd_per_task": self.budget(),
+                "max_output_tokens": self.output_limit(self.models()[0]), **({"base_url": self.base_url} if self.base_url else {})}
+
+
+def agent_models():
+    """agent -> the first model it will use when no model is named (BM_LLM_MODEL_A1.. and BM_LLM_MODEL apply)."""
+    return {a: OpenRouter(agent=a).models()[0] for a in AGENT_MODELS}
 
 
 def _sdk():
@@ -848,13 +864,29 @@ def _scrub_filter(data):
     return type(md)(input=scrub_history(list(md.input)), instructions=md.instructions)
 
 
+def _clean_names(sdk, log):
+    """The chat-completions model, with tool names cut at '<|': gpt-oss sometimes leaks its chat-format tag into a tool
+    name ('describe_schedule<|channel|>commentary'), and the SDK then stops the whole run (benchmark run 7). The call
+    itself is unchanged; each fix is logged."""
+    class Clean(sdk.OpenAIChatCompletionsModel):
+        async def get_response(self, *a, **kw):
+            r = await super().get_response(*a, **kw)
+            for it in r.output:
+                name = getattr(it, "name", None)
+                if getattr(it, "type", None) == "function_call" and isinstance(name, str) and "<|" in name:
+                    it.name = name.split("<|", 1)[0]
+                    log("tool_name_cleaned", was=name, now=it.name)
+            return r
+    return Clean
+
+
 async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, end_check, state, max_model_calls,
                    max_continues, log, on_tool):
     client = AsyncOpenAI(base_url=spec.base_url or OPENROUTER_URL, api_key=os.environ.get("OPENROUTER_API_KEY") or "test",
                          max_retries=spec.api_retries)
     agent = sdk.Agent(name="x2c", instructions=system, tools=[_sdk_tool(sdk, s, call, state, log, on_tool) for s in schemas],
-                      model=sdk.OpenAIChatCompletionsModel(model, openai_client=client),      # OpenRouter: chat completions
-                      model_settings=sdk.ModelSettings(max_tokens=spec.output_limit(),
+                      model=_clean_names(sdk, log)(model, openai_client=client),      # OpenRouter: chat completions
+                      model_settings=sdk.ModelSettings(max_tokens=spec.output_limit(model),
                                                        **({"extra_body": provider_routing(model)} if provider_routing(model) else {})),
                       **spec.extra)
     budget, calls = spec.budget(), [0]
@@ -1017,16 +1049,23 @@ def run(llm, system, task, *, tools, end_check=None, max_steps=6, max_continues=
     return g
 
 
+_BARE_HEX = re.compile(r'("(?:[^"\\]|\\.)*")|(-?0[xX][0-9a-fA-F_]+)')
+
+
 def parse_json_object(text):
-    """The first {...} object in a reply, or None."""
+    """The first {...} object in a reply, or None. A bare hex number (0x7FFF, not valid JSON) is read as the string
+    "0x7FFF", which every tool here accepts: in benchmark run 7 all three models wrote test inputs that way and their
+    whole answer was thrown away."""
     m = re.search(r"\{.*\}", text or "", re.S)
     if not m:
         return None
-    try:
-        v = json.loads(m.group(0))
-    except ValueError:
-        return None
-    return v if isinstance(v, dict) else None
+    for body in (m.group(0), _BARE_HEX.sub(lambda g: g.group(1) or f'"{g.group(2)}"', m.group(0))):
+        try:
+            v = json.loads(body)
+        except ValueError:
+            continue
+        return v if isinstance(v, dict) else None
+    return None
 
 
 def check_json_answer(text, tools_used, *, first_tool, keys, field_name, allowed):
