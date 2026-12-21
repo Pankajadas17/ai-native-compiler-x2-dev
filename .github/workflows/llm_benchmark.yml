@@ -26,10 +26,10 @@ on:
       model:
         description: "LLM model: one hosted model, or all three"
         type: choice
-        options: [all, nemotron-3-ultra, gpt-oss-120b, qwen3-coder-30b]
+        options: [all, nemotron-3-ultra, gpt-oss-120b, qwen3-coder, qwen3-coder-30b]
         default: all
       provider:
-        description: "API provider override (empty = OpenRouter for all three), e.g. qwen3-coder-30b=dashscope or gpt-oss-120b=groq"
+        description: "API provider override (empty = OpenRouter for all), e.g. qwen3-coder-30b=dashscope or gpt-oss-120b=groq"
         type: string
         default: ""
       agents:

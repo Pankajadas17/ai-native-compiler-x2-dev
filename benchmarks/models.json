@@ -5,7 +5,9 @@
   "gpt-oss-120b": {"group": "hosted", "default_provider": "openrouter", "providers": {
     "openrouter": {"id": "openai/gpt-oss-120b", "price": [0.09, 0.36]},
     "groq": {"id": "openai/gpt-oss-120b", "price": [0.15, 0.6]}}},
-  "qwen3-coder-30b": {"group": "hosted", "default_provider": "openrouter", "providers": {
+  "qwen3-coder": {"group": "hosted", "default_provider": "openrouter", "providers": {
+    "openrouter": {"id": "qwen/qwen3-coder", "price": [0.3, 1.0]}}},
+  "qwen3-coder-30b": {"group": "hosted-extra", "default_provider": "openrouter", "providers": {
     "openrouter": {"id": "qwen/qwen3-coder-30b-a3b-instruct", "price": [0.45, 2.25]},
     "dashscope": {"id": "qwen3-coder-30b-a3b-instruct", "price": [0.45, 2.25]}}},
   "codev-r1-7b": {"group": "local", "default_provider": "local", "providers": {"local": {"id": "zhuyaoyu/CodeV-R1-RL-Qwen-7B", "price": [0, 0]}},

@@ -905,6 +905,7 @@ def test_each_agent_gets_its_own_model(monkeypatch):
     assert h.OpenRouter().models()[0] == h.DEFAULT_MODEL                       # no agent: as before
     assert h.OpenRouter(agent="A2").output_limit(h.AGENT_MODELS["A2"]) == 16000   # nemotron reasons first
     assert h.OpenRouter(agent="A3").output_limit(h.AGENT_MODELS["A3"]) == h.DEFAULT_MAX_TOKENS
+    assert h.TEMPERATURE == 0                      # the pipeline and the model benchmark use the same setting
     monkeypatch.setenv("BM_LLM_MODEL_A2", "x/a2-only")
     assert h.OpenRouter(agent="A2").models()[0] == "x/a2-only" and h.OpenRouter(agent="A3").models()[0] == h.AGENT_MODELS["A3"]
     monkeypatch.setenv("BM_LLM_MODEL", "x/all")
