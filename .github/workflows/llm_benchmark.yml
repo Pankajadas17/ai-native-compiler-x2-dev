@@ -1,6 +1,7 @@
 # Actions -> llm_benchmark -> Run workflow. The same A1-A4 tasks for each hosted model, graded by code (see benchmarks/README.md).
 #   mock       free: checks the harness      preflight  free: keys, model IDs, cost estimate (no inference)
 #   paid       real calls: USES your API keys, only after confirm = APPROVE; hard cap $3, estimate-based
+#   logs       free: takes an earlier benchmark run (from_run = its run ID) and builds failures/ logs for it, no model calls
 # The three local models run in Google Colab (benchmarks/colab_benchmark.ipynb); merge the results afterwards.
 name: llm_benchmark
 
@@ -10,10 +11,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "mock = free harness check; preflight = free key/model check and cost estimate; paid = real models"
+        description: "mock = free harness check; preflight = free key/model check and cost estimate; paid = real models; logs = free failure logs of an earlier run"
         type: choice
-        options: [mock, preflight, paid]
+        options: [mock, preflight, paid, logs]
         default: mock
+      from_run:
+        description: "logs only: run ID of the earlier llm_benchmark run (the number in its URL .../actions/runs/<ID>)"
+        type: string
+        default: ""
       confirm:
         description: "paid only: type APPROVE after reading the preflight estimate"
         type: string
@@ -47,6 +52,7 @@ on:
 
 permissions:
   contents: read
+  actions: read          # logs mode downloads an earlier run's artifact
 
 concurrency:
   group: llm-paid        # the same group as agents.yml: a paid run never overlaps another paid run
@@ -59,6 +65,11 @@ jobs:
     env:
       MODE: ${{ inputs.mode || 'mock' }}
     steps:
+      - name: Logs mode needs a run ID
+        if: env.MODE == 'logs' && inputs.from_run == ''
+        run: |
+          echo "::error::Set from_run to the run ID of the earlier llm_benchmark run"
+          exit 1
       - name: Paid runs need your approval
         if: env.MODE == 'paid' && inputs.confirm != 'APPROVE'
         run: |
@@ -84,7 +95,23 @@ jobs:
       - run: uv sync --locked --all-extras
       - name: Grader tests
         run: uv run pytest -q benchmarks/test_graders.py
+      - name: Earlier run's artifact (logs mode)
+        if: env.MODE == 'logs'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: agent-benchmark-*
+          run-id: ${{ inputs.from_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: earlier/
+          merge-multiple: true
+      - name: Failure logs of the earlier run (logs mode, no model calls)
+        if: env.MODE == 'logs'
+        run: |
+          set -o pipefail
+          uv run python benchmarks/agent_benchmark.py --merge earlier --out bench_results | tee run.log
+          { echo "Failure logs for run ${{ inputs.from_run }}: see failures/INDEX.md in the artifact"; echo; cat bench_results/summary.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Benchmark
+        if: env.MODE != 'logs'
         env:
           OPENROUTER_API_KEY: ${{ env.MODE != 'mock' && secrets.OPENROUTER_API_KEY || '' }}
           DASHSCOPE_API_KEY: ${{ env.MODE != 'mock' && secrets.DASHSCOPE_API_KEY || '' }}
