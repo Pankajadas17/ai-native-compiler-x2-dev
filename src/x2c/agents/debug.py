@@ -16,6 +16,7 @@ from x2c.verification.debug import rule_based_candidates
 # ====================================================================================================
 
 MENU = "\n".join(f"   - {k}: {v['suspect']}" + (f" [applies only to: {v['only_for']}]" if v.get("only_for") else "")
+                 + f" [diagnosis category: {', '.join(sorted(v['categories']))}]"
                  for k, v in CAUSES.items()) + "\n   - unknown: none of the above fits the evidence"
 
 DEBUG_PROMPT = f"""You are the debug agent for a compiler-to-hardware verification flow (X2 behavioral model, mapper, adapters).
@@ -26,6 +27,10 @@ Rules:
 3. Check report_kind in diagnose_report: a cause marked "applies only to" must not be chosen for other report kinds.
    Choose cause_id ONLY from this menu (id: what it means). Use "unknown" if the evidence does not clearly support one;
    "unknown" is a GOOD answer when the failure does not match any menu entry.
+   A cause fits only when diagnose_report gives the failures one of its "diagnosis category" values below (and the
+   report kind is one it applies to). When no cause fits (e.g. localized_mismatch or numerical_mismatch in a plain
+   matmul report), answer "unknown": do not stretch the nearest entry to cover it. A hypothesis you tested with check_hypothesis and
+   that came back false rules that cause out.
 {MENU}
 4. Final answer: ONLY a JSON object with keys cause_id, confidence ("low"|"medium"|"high"), explanation, proposed_fix, next_check.
    Write it as your normal reply text. Do NOT call a tool (e.g. one named "json") to deliver the answer.
