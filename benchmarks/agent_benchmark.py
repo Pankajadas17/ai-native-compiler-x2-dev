@@ -774,7 +774,8 @@ def main():
     ap.add_argument("--agents", default="A1,A2,A3,A4")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--max-usd", type=float, default=3.0)
-    ap.add_argument("--max-usd-per-model", type=float, default=1.5)   # repeat=3 of nemotron or qwen is about $1.1-1.3
+    ap.add_argument("--max-usd-per-model", type=float, default=None,
+                    help="default: max-usd when one model runs, else max-usd split evenly over the models")
     ap.add_argument("--max-usd-per-task", type=float, default=0.15)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--jobs", type=int, default=3)
@@ -791,6 +792,8 @@ def main():
                                       or [k for k, v in cfg.items() if v["group"] == "hosted"])
     if not a.mock and set(models) - set(cfg):
         sys.exit(f"unknown model(s) {sorted(set(models) - set(cfg))}; known: {sorted(cfg)}")
+    if a.max_usd_per_model is None:                  # one model: the whole cap; several: an even share each
+        a.max_usd_per_model = a.max_usd / max(1, len(models))
     override = dict(x.split("=", 1) for x in a.provider.split(",") if x)
     specs = {} if a.mock else {m: resolve(m, cfg, override) for m in models}
     task_list = [t for t in tasks(a.mock) if t[0] in a.agents.split(",")]
