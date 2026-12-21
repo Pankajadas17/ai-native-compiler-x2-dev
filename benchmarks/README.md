@@ -1,6 +1,6 @@
 # A1-A4 model benchmark
 
-Six models, the same 66 tasks, graded by code (golden models, Yosys, Icarus). Simulation only, not silicon.
+Six models, the same 67 tasks, graded by code (golden models, Yosys, Icarus). Simulation only, not silicon.
 
 | Model | Where | Provider |
 |---|---|---|
@@ -13,7 +13,7 @@ Six models, the same 66 tasks, graded by code (golden models, Yosys, Icarus). Si
 
 | Agent | Tasks |
 |---|---|
-| A1 | tile arithmetic (4), mapping plans of the team workloads (3) |
+| A1 | tile arithmetic (4), YOLO26n layer 1 read from the team's mapping file (1), mapping plans of the team workloads (3) |
 | A2 | RTL with tools (8), RTL as plain text (8) |
 | A3 | repair with tools (8), repair as plain text (8), name the bug class (8), diagnose a failing X2 report (8) |
 | A4 | test plan (1), test inputs (3), Verilog testbench (4), assertions (3) |

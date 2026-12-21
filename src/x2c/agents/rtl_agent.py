@@ -30,6 +30,8 @@ Rules:
    more vectors against a golden model. If it fails, read the stage and errors, test the fix, and submit again
    (at most 4 submissions). Only a checker 'pass' counts.
 4. No clocks, registers, latches, memories, `include, or system tasks. Mind widths: sums and products need extra bits before saturating.
+   Mind signedness: compare and shift signed values as signed (>>> for an arithmetic right shift, $signed(...) around
+   mixed expressions, sized signed constants such as 9'sd127); an unsigned compare or >> is wrong for negative values.
    Write any number with more than 6 digits in hexadecimal: in Verilog as 32'sh7FFF_FFFF, in test inputs as a
    string "0x7FFFFFFF" or "-0x80000000". Long decimal digit runs can be cut out by the provider's content filter.
 5. Never claim the design is verified, synthesized or tested on hardware; say only what the checker reported.
@@ -45,8 +47,10 @@ Rules:
    read the stage, errors and mismatches (cycle, output, expected, got, inputs), fix it, submit again (at most 4).
    Only a checker 'pass' counts.
 4. Clocked blocks: registers only in always @(posedge clk); synchronous active-high rst; registers start at random
-   values in the test, so reset every register the outputs depend on. Combinational blocks: no clock, registers or
-   latches (assign every output in every branch). No `include or system tasks.
+   values in the test, so reset every register the outputs depend on. Outputs that only describe the stored state
+   (a count, empty/full flags, the oldest entry) come from the state registers with assign, not from extra registers
+   that lag one cycle; update the state itself in one place in the clocked block. Combinational blocks: no clock,
+   registers or latches (assign every output in every branch). No `include or system tasks.
 5. Never claim the design is verified, synthesized or tested on hardware; say only what the checker reported.
 6. Finish with one plain sentence on the outcome."""
 
