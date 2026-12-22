@@ -128,18 +128,18 @@ export X2C_FABULOUS_PYTHON=~/.fabenv/bin/python
 All of the above runs in GitHub Actions without a local setup. Each workflow is its own entry in the **Actions** tab
 (**Actions → name → Run workflow**) and offers only the options it uses:
 
-| Workflow | What it runs | Options |
+| Workflow | When to use it | Choices |
 |:--|:--|:--|
-| `full` | Everything normal in one run: pipeline, demo steps, optionally a mapped or compare operation, models, tests; optionally the agent proof afterwards, as its own job | all of them |
-| `pipeline` | `pipeline` (13 stages), `demo` (+ YOLO26n, MNIST, TCAM, a Keras model) or `model` (`all`, one, or a `file`) | model, model file, input, calibration, BMsemi revision |
-| `mapped` | A model's layers on the X2 crossbars as its mapping file says (`mapped`), or one layer against a reference's embedding values (`compare`) | operation, model, model file, input, layers, embedding, resize, BMsemi revision |
-| `e2e` | `x2c flow`: a model + its mapping file run on the X2 crossbars, chained to the final output, in order: inputs → mapping (team file; none: x2c writes one, A1 may improve it, code checks every choice) → check → TFLite reference → A4 tests of the file's risky spots → every layer on the crossbars + host ops → output vs TFLite (YOLO: boxes) → **the two files for the chip** in `flow/hardware/`: `1_efpga_bitstream.bit` and `2_crossbar_program.bin` (1-bit cells), checked from disk and in the fabric simulation → A3 only on a failure (repair: the fix agent tries in a copy, patch in the download, never merged). Every step logged (`flow/logs`). `none`/`mock` free, `openrouter` paid only when an agent runs | model or .tflite, mapping, input, layers, agents, repair, A4, hardware files |
-| `agents` | The proof that A1-A4 work, on planted bugs: free stand-ins (`mock`) or a hosted model (`openrouter`, paid) | provider, LLM model, repeat, BMsemi revision |
-| `llm_benchmark` | The same A1-A4 tasks for several models, to choose a model per agent (see `benchmarks/README.md`) | mode, model, provider, agents, repeat, spending cap, BMsemi revision |
-| `test` | The test suite | BMsemi revision |
+| **1 · Quick check (tests)** | After any change: the whole test suite, free, about 10 minutes | none |
+| **2 · Full check (before merging)** | Before merging into main: the pipeline (13 stages), the demos, every team model end to end, then the tests. Free | agents (also prove the agents on planted bugs: no / mock / openrouter, paid), bmsemi (pinned / latest) |
+| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
+| **4 · Agents proof (planted bugs)** | Measure A1-A4 on planted bugs, separate from every normal run | llm (mock free / openrouter paid), repeat |
+| **5 · Compare LLMs (benchmark)** | The same A1-A4 tasks for several hosted models, to choose a model per agent (see `benchmarks/README.md`) | mode, from_run (logs), confirm (paid), model, agents, repeat, max_usd |
 
-Set the BMsemi revision to `latest` to use the team's newest model weights instead of the pinned commit. The results
-appear on the run's summary page and in the `results-…` artifact.
+A field that a task does not use is ignored. The team's models are read at the pinned commit; only **2 · Full check**
+offers `latest`. Paid runs never overlap each other.
+
+The results appear on the run's summary page and in the `results-…` artifact.
 
 ### Artifacts
 

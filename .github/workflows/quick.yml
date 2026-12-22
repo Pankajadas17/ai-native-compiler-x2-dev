@@ -1,0 +1,17 @@
+# 1 · Quick check: the whole test suite, free, about 10 minutes. Run it after any change.
+# Nothing to choose. The team's models are read at the pinned commit (config/external_repos.json).
+# Download: results-tests-<n> (pytest log and junit.xml).
+name: "1 · Quick check (tests)"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    uses: ./.github/workflows/_run.yml
+    secrets: inherit
+    with:
+      run: tests

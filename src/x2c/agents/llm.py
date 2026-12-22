@@ -359,7 +359,9 @@ class GroqLLM:
         if client is None:
             from groq import Groq
             # SDK defaults are a 60 s read timeout AND 2 hidden retries per call; we control retries ourselves
-            client = Groq(timeout=REQUEST_TIMEOUT_S, max_retries=0)
+            from x2c.agents import replay                  # G94: BM_LLM_REPLAY saves/replays answers; off = as before
+            hc = replay.sync_http_client(timeout=REQUEST_TIMEOUT_S)
+            client = Groq(timeout=REQUEST_TIMEOUT_S, max_retries=0, **({"http_client": hc} if hc else {}))
         self.client = client
         self.time_budget_s, self.clock = CONVERSATION_BUDGET_S, time.monotonic
         self._deadline = None
@@ -716,7 +718,8 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
     step_limit_reached | budget_reached | llm_unavailable. Raises on a missing/wrong key and on programming errors."""
     sdk, AsyncOpenAI = _sdk()
     log = log or (lambda kind, **data: None)
-    if not spec.base_url and not os.environ.get("OPENROUTER_API_KEY"):
+    from x2c.agents import replay
+    if not spec.base_url and not os.environ.get("OPENROUTER_API_KEY") and replay.mode() != "replay":   # replay: no key needed
         raise RuntimeError("OPENROUTER_API_KEY is not set in this terminal (see docs/guide.md#8-the-agents-with-a-real-model-paid)")
     errors, tokens = [], {"input": 0, "output": 0}
     cost = 0.0
@@ -730,7 +733,11 @@ def converse(spec, system, task, schemas, call, end_check=None, *, max_model_cal
         if model in _SKIP:
             errors.append(f"{model}: {_SKIP[model]} (skipped)")
             continue
-        state = {"tools_used": [], "continues": 0, "tokens": {"input": 0, "output": 0}, "cost": 0.0}
+        if cost >= spec.budget():                 # G95: the cap is for the whole task, fallback models included
+            log("budget_reached", detail=f"spent ${cost:.3f} of ${spec.budget():.2f} before trying {model}")
+            return {"text": "", "stopped": "budget_reached", "steps": 0, "tools_used": [], "continues": 0,
+                    "llm_error": None, "model": None, "tokens": tokens, "cost_usd": round(cost, 6)}
+        state = {"tools_used": [], "continues": 0, "tokens": {"input": 0, "output": 0}, "cost": 0.0, "spent_before": cost}
         try:
             with _quiet_sdk(log):
                 text, stopped = asyncio.run(_one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, end_check,
@@ -886,8 +893,10 @@ def _clean_names(sdk, log):
 
 async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, end_check, state, max_model_calls,
                    max_continues, log, on_tool):
+    from x2c.agents import replay                          # G94: BM_LLM_REPLAY saves/replays answers; off = as before
+    hc = replay.async_http_client()
     client = AsyncOpenAI(base_url=spec.base_url or OPENROUTER_URL, api_key=os.environ.get("OPENROUTER_API_KEY") or "test",
-                         max_retries=spec.api_retries)
+                         max_retries=spec.api_retries, **({"http_client": hc} if hc else {}))
     agent = sdk.Agent(name="x2c", instructions=system, tools=[_sdk_tool(sdk, s, call, state, log, on_tool) for s in schemas],
                       model=_clean_names(sdk, log)(model, openai_client=client),      # OpenRouter: chat completions
                       model_settings=sdk.ModelSettings(max_tokens=spec.output_limit(model), temperature=TEMPERATURE,
@@ -903,8 +912,9 @@ async def _one_run(sdk, AsyncOpenAI, spec, model, system, task, schemas, call, e
             state["tokens"]["input"] += int(getattr(usage, "input_tokens", 0) or 0)
             state["tokens"]["output"] += int(getattr(usage, "output_tokens", 0) or 0)
             state["cost"] = estimate_usd(model, state["tokens"]["input"], state["tokens"]["output"])
-            if state["cost"] > budget:
-                raise BudgetReached(f"estimated ${state['cost']:.3f} > cap ${budget:.2f} (BM_LLM_MAX_USD)")
+            total = state.get("spent_before", 0.0) + state["cost"]         # G95: earlier models' cost counts too
+            if total > budget:
+                raise BudgetReached(f"estimated ${total:.3f} for this task > cap ${budget:.2f} (BM_LLM_MAX_USD)")
 
     log("start", model=model, tools=[s["name"] for s in schemas], max_usd=budget)
     try:

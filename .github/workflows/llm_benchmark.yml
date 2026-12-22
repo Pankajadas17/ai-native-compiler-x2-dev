@@ -1,9 +1,9 @@
-# Actions -> llm_benchmark -> Run workflow. The same A1-A4 tasks for each hosted model, graded by code (see benchmarks/README.md).
+# 5 · Compare LLMs: the same A1-A4 tasks for each hosted model, graded by code (see benchmarks/README.md).
 #   mock       free: checks the harness      preflight  free: keys, model IDs, cost estimate (no inference)
 #   paid       real calls: USES your API keys, only after confirm = APPROVE; hard cap $3, estimate-based
 #   logs       free: takes an earlier benchmark run (from_run = its run ID) and builds failures/ logs for it, no model calls
 # The three local models run in Google Colab (benchmarks/colab_benchmark.ipynb); merge the results afterwards.
-name: llm_benchmark
+name: "5 · Compare LLMs (benchmark)"
 
 on:
   pull_request:          # free mock run only: checks the harness before anything is merged
@@ -28,23 +28,15 @@ on:
         type: choice
         options: [all, nemotron-3-ultra, gpt-oss-120b, qwen3-coder, qwen3-coder-30b]
         default: all
-      provider:
-        description: "API provider override (empty = OpenRouter for all), e.g. qwen3-coder-30b=dashscope or gpt-oss-120b=groq"
-        type: string
-        default: ""
       agents:
-        description: "which agents"
+        description: "Which agents to test, comma-separated"
         type: string
         default: "A1,A2,A3,A4"
       repeat:
+        description: "How many times each model does each task (3 = a range, 3 times the cost)"
         type: choice
         options: ["1", "3"]
         default: "1"
-      bmsemi:
-        description: "BMsemi_Model version for the A1 mapping tasks: pinned (repeatable) or latest"
-        type: choice
-        options: [pinned, latest]
-        default: pinned
       max_usd:
         description: "total spending cap in US$ (never above 3)"
         type: string
@@ -83,7 +75,6 @@ jobs:
         run: |
           get() { python3 -c "import json; print(json.load(open('config/external_repos.json'))['$1']['$2'])"; }
           COMMIT="$(get BMsemi_Model commit)"
-          if [ "${{ inputs.bmsemi }}" = latest ]; then COMMIT=$(git ls-remote "$(get BMsemi_Model remote)" HEAD | cut -f1); fi
           echo "BMsemi_Model commit $COMMIT"
           git init -q BMsemi_Model
           git -C BMsemi_Model fetch -q --depth 1 "$(get BMsemi_Model remote)" "$COMMIT"
@@ -118,7 +109,7 @@ jobs:
           GROQ_API_KEY: ${{ env.MODE != 'mock' && secrets.GROQ_API_KEY || '' }}
           DASHSCOPE_BASE_URL: ${{ vars.DASHSCOPE_BASE_URL }}
           MODEL: ${{ inputs.model || 'all' }}
-          PROVIDER: ${{ inputs.provider }}
+          PROVIDER: ${{ vars.BM_BENCH_PROVIDER }}          # optional repository variable, e.g. gpt-oss-120b=groq
           AGENTS: ${{ inputs.agents || 'A1,A2,A3,A4' }}
           REPEAT: ${{ inputs.repeat || '1' }}
           MAX_USD: ${{ inputs.max_usd || '3' }}

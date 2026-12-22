@@ -697,27 +697,29 @@ Generated output goes to `chip_build/`, `deploy/` and `reports/`, which git igno
 
 ### GitHub Actions
 
-Six workflows, each run by hand (**Actions → name → Run workflow**) and each offering only the options it uses. The
+Five workflows, each run by hand (**Actions → name → Run workflow**) and each offering only the options it uses. The
 steps themselves live once, in `.github/workflows/_run.yml`, which the others call.
 
-| workflow | what it runs | options |
-|---|---|---|
-| `full` | **every normal part in one run**, in order: the pipeline, the demo steps, optionally one `mapped` or `compare` operation, the model step, then the whole test suite. Each part runs even if an earlier one failed; one summary and one `results-full-<n>` download. No planted bugs. With `llm` = `mock` or `openrouter` the agent proof runs **afterwards as its own job** (own summary, own `results-proof-<n>`); `llm` = `skip` (default) leaves it out | model, model_file, input, calib, bmsemi, operation, layers, embedding, resize, llm, llm_model, repeat |
-| `pipeline` | `run` = `pipeline`: `x2c pipeline --rebuild` with the pinned OSS CAD Suite and FABulous (13 stages, real team models); `demo`: the pipeline, then YOLO26n on `bus.jpg`, MNIST on its sample digit, TCAM on the two X2 blocks and a MobileNetV2 test model; `model`: `x2c pipeline --model M` for **model** = `all`, one of them, or `file` with **model_file** (a `.tflite`, `.onnx` or `.keras`; ONNX/Keras are converted first); **input**: a picture or `.npy`; **calib**: calibration pictures or `.npy` for the INT8 conversion | run, model, model_file, input, calib, bmsemi |
-| `mapped` | `operation` = `mapped`: **a model's layers on the X2 crossbars exactly as its mapping file says** (**layers**: all, N, N-M; `model` = yolo26n, or `file` with a `.tflite` whose `.m` sits next to it or in `config/mappings/`), each layer checked value by value against TFLite: `deploy/<model>/mapped/report.json`. `compare`: **one layer on the X2 crossbars vs the team's float embedding values** (**embedding**: a CSV or `.npy` path, e.g. `config/embeddings/yolo26n_layer0.csv`; **layers**: the layer number, `all` = find it by shape; **resize**: stretch or letterbox, as the reference): MATCH within INT8 rounding, or DIFFERENT: `deploy/<model>/compare/report.json`. Both free | operation, model, model_file, input, bmsemi, layers, embedding, resize |
-| `agents` | **the separate proof that the agents work, on planted bugs**: the fix agent on a planted sign bug, then `x2c eval agents` (A1 plans on every team graph, A2 Verilog, A3 on 12 planted bugs, A4 on 29), with `llm` = `mock` (free) or `openrouter` (paid) | llm, llm_model, repeat, bmsemi |
-| `llm_benchmark` | the same A1-A4 tasks for each hosted model, graded by code; `mock` and `preflight` are free, `paid` needs `confirm` = `APPROVE`. See `benchmarks/README.md` | mode, confirm, model, provider, agents, repeat, bmsemi, max_usd |
-| `test` | the whole test suite | bmsemi |
+| Workflow | When to use it | Choices |
+|:--|:--|:--|
+| **1 · Quick check (tests)** | After any change: the whole test suite, free, about 10 minutes | none |
+| **2 · Full check (before merging)** | Before merging into main: the pipeline (13 stages), the demos, every team model end to end, then the tests. Free | agents (also prove the agents on planted bugs: no / mock / openrouter, paid), bmsemi (pinned / latest) |
+| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
+| **4 · Agents proof (planted bugs)** | Measure A1-A4 on planted bugs, separate from every normal run | llm (mock free / openrouter paid), repeat |
+| **5 · Compare LLMs (benchmark)** | The same A1-A4 tasks for several hosted models, to choose a model per agent (see `benchmarks/README.md`) | mode, from_run (logs), confirm (paid), model, agents, repeat, max_usd |
+
+A field that a task does not use is ignored. The team's models are read at the pinned commit; only **2 · Full check**
+offers `latest`. Paid runs never overlap each other.
 
 **Real failures vs planted bugs.** The normal runs never plant a bug. Debugging is triggered only by a real failure: an operator that fails the chip chain gets A3 and up to 2 repairs (`x2c chain --repair 2`), and a deploy whose X2 result differs from the reference gets A3's diagnosis and is saved to `reports/a3_inbox/` (the casebook: `x2c casebook` to confirm it). `summary.md` starts with a **Real failures** table, or says none were found. Planted bugs exist only in `proof`, to measure the agents. A `proof` download also has `PROOF.md`: bug by bug, what was planted, what A3 said (rules alone, the model, the final answer), which of our tests and A4's tests caught it, and the fix agent's plant, diagnosis, repair (as a diff) and check.
 
 BMsemi_Model is fetched read-only at the commit pinned in `config/external_repos.json`, or, with **bmsemi** =
 `latest`, at the team's newest commit (their models are still being tuned). The summary names the commit used; present
 results from `pinned` runs. To make a good `latest` commit the pinned one: `x2c bmsemi pin latest`, commit, push
-(`x2c bmsemi status` compares the two). A nightly `latest` run can be added to `full.yml` or `pipeline.yml` with a `schedule:` trigger. Paid runs (`agents`,
-`llm_benchmark`, and the proof job of `full`) never overlap; each other workflow queues behind its own earlier run.
+(`x2c bmsemi status` compares the two). A nightly `latest` run can be added to `full.yml` with a `schedule:` trigger. Paid runs (`agents`,
+`llm_benchmark`, the proof job of `full`, and `model` with paid agents) never overlap; each other workflow queues behind its own earlier run.
 The secret `OPENROUTER_API_KEY` (Settings → Secrets and variables → Actions) is needed only for the proof with
-`openrouter` and for `llm_benchmark` (all three hosted models default to OpenRouter; `DASHSCOPE_API_KEY` / `GROQ_API_KEY` only for the provider overrides); use a key with a small spending limit.
+`openrouter` and for `llm_benchmark` (all three hosted models default to OpenRouter; `DASHSCOPE_API_KEY` / `GROQ_API_KEY` only for provider overrides, set in the repository variable `BM_BENCH_PROVIDER`); use a key with a small spending limit.
 
 GitHub never shows a secret again and hides it in the logs, but anyone with **write** access to the repository can run
 the workflow and could change it to read a secret: give write access only to people you trust.
@@ -794,3 +796,17 @@ The lint rules are in `pyproject.toml` (`[tool.ruff.lint]`); the code passes the
 fixtures imported by name. A command may need BMsemi_Model, the chip tools or an API key to run, never to show its
 help: modules that use BMsemi import it when a function is first called (`verification/x2_checks.py`,
 `frontend/bmsemi_models.py`), still with no silent fallback.
+
+
+## Replay cache for the agents (G94)
+
+A real model costs money and answers a little differently every time. With the replay cache, every answer from the
+model provider (OpenRouter or Groq) is saved on disk, keyed by the exact request (model, prompt, tools, settings). The
+same request later gets the saved answer: no cost, no network, an identical result. Off unless you set it.
+
+    export BM_LLM_REPLAY=record      # call the model and save every answer (uses the API key)
+    export BM_LLM_REPLAY=replay      # saved answers only; a new request stops with a clear error, never calls (no key needed)
+    export BM_LLM_REPLAY=auto        # saved answer if there is one, else call and save
+    export BM_LLM_REPLAY_DIR=reports/llm_replay   # where the answers are kept (the default)
+
+The API key is never saved, and an error answer (429, 5xx) is never saved, so it is retried next time.

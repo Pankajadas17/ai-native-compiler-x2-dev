@@ -37,11 +37,12 @@ Then `AGENT_MODELS` in `src/x2c/agents/llm.py` is set to the choices, and the `a
 - Assertions are *immediate* assertions. Concurrent SystemVerilog assertions are not supported by open-source Yosys.
 - Tool-based tasks need a model that can call tools. Compare the Verilog-specialised models mainly on plain-text tasks.
 
-## GitHub Actions (workflow `llm_benchmark`)
+## GitHub Actions (workflow "5 · Compare LLMs", file `llm_benchmark.yml`)
 
 Secret: `OPENROUTER_API_KEY` (all three hosted models use it by default). Optional: `DASHSCOPE_API_KEY` (provider
 `qwen3-coder-30b=dashscope`; for another region set the repository variable `DASHSCOPE_BASE_URL`) and `GROQ_API_KEY`
-(`gpt-oss-120b=groq`).
+(`gpt-oss-120b=groq`). A provider override is set in the repository variable `BM_BENCH_PROVIDER`
+(Settings → Secrets and variables → Actions → Variables), e.g. `gpt-oss-120b=groq`.
 
 1. `mode = mock`: free, checks the harness.
 2. `mode = preflight`: free, checks keys and model IDs and prints the cost estimate. It does not try inference.
