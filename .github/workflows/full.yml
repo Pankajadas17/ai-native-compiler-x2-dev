@@ -1,75 +1,28 @@
-# Actions -> full -> Run workflow. Every NORMAL part in one run, in order: the pipeline (13 stages), the demo steps, then
-# optionally one mapped or compare operation, the model step (model / model_file / input / calib), then the whole test
-# suite; every field applies to the parts that use it, bmsemi to all of them. Each part runs even if an earlier one failed.
-# No planted bugs here: A3 and the repairs run only when a stage really fails.
-# The agent proof (planted bugs, mock or paid) is NOT part of this run's results: with llm = mock or openrouter it runs
-# afterwards as its own job with its own summary and download (results-proof-<n>); llm = skip (the default) leaves it out.
-name: full
+# 2 · Full check: everything, before merging into main. Free unless agents = openrouter.
+#   the pipeline (13 stages: operators, formal proofs, engine bitstream, X2 models, deploy, fabric, run)
+#   -> demos (TCAM on the two X2 blocks, a MobileNetV2 test model from any .tflite)
+#   -> every team model end to end (yolo26n, mobilenetv2, deepgate, mnist, tcam) on its sample picture
+#   -> the whole test suite. Each part runs even if an earlier one failed.
+# agents: also run the separate proof on PLANTED bugs afterwards (its own download, never mixed with this run's results).
+# Download: results-full-<n> (summary.md first), and results-proof-<n> when agents is not "no".
+name: "2 · Full check (before merging)"
 
 on:
   workflow_dispatch:
     inputs:
-      model:
-        description: "which model (file = the path in model_file)"
+      agents:
+        description: "Also prove the agents on planted bugs? no / mock (free stand-ins) / openrouter (real models, PAID, about $0.05)"
         type: choice
-        options: [all, yolo26n, mobilenetv2, deepgate, mnist, tcam, file]
-        default: all
-      model_file:
-        description: "model = file: a .tflite, .onnx or .keras path in this repository (mapped/compare: a .tflite with its .m file)"
-        type: string
-        default: ""
-      input:
-        description: "a picture or .npy path in this repository (empty: the team's bus.jpg / sample digit, or random data)"
-        type: string
-        default: ""
-      calib:
-        description: "an .onnx/.keras file: calibration pictures folder or .npy path for the INT8 conversion (empty: random values, a poor INT8 model)"
-        type: string
-        default: ""
+        options: ["no", mock, openrouter]
+        default: "no"
       bmsemi:
-        description: "BMsemi_Model version: pinned (repeatable results) or latest (the team's newest weights)"
+        description: "Team's models: pinned (repeatable) or latest (their newest commit)"
         type: choice
         options: [pinned, latest]
         default: pinned
-      operation:
-        description: "also run: none, mapped (a model's layers as its mapping file says) or compare (a layer vs the reference's embedding values)"
-        type: choice
-        options: [none, mapped, compare]
-        default: none
-      layers:
-        description: "layers of the mapping file: all, N, N-M or 1-10,20 (compare: one layer N, or all = find it by shape)"
-        type: string
-        default: "all"
-      embedding:
-        description: "compare: the reference's float embedding values, a CSV (y,x,c0..) or .npy path in this repository"
-        type: string
-        default: ""
-      resize:
-        description: "compare: how the reference resized the picture (stretch = the team's layer-0 script; letterbox = YOLO grey bars)"
-        type: choice
-        options: [stretch, letterbox]
-        default: stretch
-      llm:
-        description: "agent proof afterwards: skip, mock (free) or openrouter (paid, uses the OPENROUTER_API_KEY secret)"
-        type: choice
-        options: [skip, mock, openrouter]
-        default: skip
-      llm_model:
-        description: "OpenRouter model for every agent (empty = each agent's own: AGENT_MODELS in src/x2c/agents/llm.py)"
-        type: string
-        default: ""
-      repeat:
-        description: "run the agents N times for each agent's rate and range; costs N times one run"
-        type: choice
-        options: ["1", "2", "3", "5"]
-        default: "1"
 
 permissions:
   contents: read
-
-concurrency:
-  group: x2c-full
-  cancel-in-progress: false
 
 jobs:
   full:
@@ -77,19 +30,11 @@ jobs:
     secrets: inherit
     with:
       run: full
-      model: ${{ inputs.model }}
-      model_file: ${{ inputs.model_file }}
-      input: ${{ inputs.input }}
-      calib: ${{ inputs.calib }}
       bmsemi: ${{ inputs.bmsemi }}
-      layers: ${{ inputs.layers }}
-      embedding: ${{ inputs.embedding }}
-      resize: ${{ inputs.resize }}
-      map_op: ${{ inputs.operation != 'none' && inputs.operation || '' }}
 
   proof:
     needs: full
-    if: ${{ always() && inputs.llm != 'skip' }}
+    if: ${{ always() && inputs.agents != 'no' }}
     concurrency:
       group: llm-paid               # a paid run never overlaps another paid run
       cancel-in-progress: false
@@ -98,6 +43,4 @@ jobs:
     with:
       run: proof
       bmsemi: ${{ inputs.bmsemi }}
-      llm: ${{ inputs.llm }}
-      llm_model: ${{ inputs.llm_model }}
-      repeat: ${{ inputs.repeat }}
+      llm: ${{ inputs.agents }}

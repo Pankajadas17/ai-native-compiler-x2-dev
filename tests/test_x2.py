@@ -1634,9 +1634,9 @@ def test_one_yolo26n_layer_runs_on_the_crossbars_as_the_mapping_file_says(tmp_pa
 def test_mapped_run_is_a_workflow_choice_and_in_the_summary(tmp_path, monkeypatch):
     yaml = pytest.importorskip("yaml")
     d = Path(__file__).resolve().parents[1] / ".github/workflows"
-    wf = yaml.safe_load((d / "mapped.yml").read_text())
+    wf = yaml.safe_load((d / "model.yml").read_text())          # "3 · Run a model", task = mapped or compare
     ins = wf[True]["workflow_dispatch"]["inputs"]
-    assert ins["operation"]["options"] == ["mapped", "compare"] and ins["layers"]["default"] == "all"
+    assert {"mapped", "compare"} <= set(ins["task"]["options"]) and ins["layers"]["default"] == "all"
     assert len(ins) <= 25                                       # GitHub's limit since 2025-12-04
     shared = yaml.safe_load((d / "_run.yml").read_text())
     step = next(s for s in shared["jobs"]["run"]["steps"] if s.get("name", "").startswith("Mapped"))

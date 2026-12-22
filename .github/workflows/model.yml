@@ -1,0 +1,73 @@
+# 3 · Run a model: one model, one task. Free unless agents = openrouter.
+#   flow     the model + its mapping file -> every layer on the X2 crossbars -> the final output, every op compared
+#            with TFLite; the two chip files (eFPGA bitstream + crossbar program); agents only if something fails
+#   mapped   every layer on the X2 crossbars exactly as the mapping file says, value by value against TFLite
+#   compare  one layer on the X2 crossbars against the team's float embedding values (needs: embedding)
+#   deploy   deploy and run the model on its sample picture (any team model, or your file)
+# Fields a task does not use are ignored. mapped, compare and flow need a mapping file: yolo26n has the team's;
+# for "my file", put <name>.m next to the .tflite.
+# Download: results-<task>-<n>  (flow: START_HERE.md first)
+name: "3 · Run a model"
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "What to do: flow (end to end) / mapped (layers vs TFLite) / compare (a layer vs float values) / deploy (deploy and run)"
+        type: choice
+        options: [flow, mapped, compare, deploy]
+        default: flow
+      model:
+        description: "Which model (my file = give model_file below)"
+        type: choice
+        options: [yolo26n, mobilenetv2, deepgate, mnist, tcam, my file]
+        default: yolo26n
+      model_file:
+        description: "Only for 'my file': path of an INT8 .tflite (or .onnx / .keras for deploy) in this repository"
+        type: string
+        default: ""
+      input:
+        description: "Optional: a picture path in this repository (empty = the model's sample picture)"
+        type: string
+        default: ""
+      layers:
+        description: "flow / mapped / compare: which layers, e.g. all, 1, 1-10 (compare: one layer number)"
+        type: string
+        default: all
+      embedding:
+        description: "compare only: the team's float values (.csv or .npy path in this repository)"
+        type: string
+        default: config/embeddings/yolo26n_layer0.npy
+      agents:
+        description: "flow only, used if something fails: mock (free) / none (code only) / openrouter (real models, PAID, cents)"
+        type: choice
+        options: [mock, none, openrouter]
+        default: mock
+      chip_files:
+        description: "flow only: also build the two chip files (about 5 minutes more)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ inputs.agents == 'openrouter' && inputs.task == 'flow' && 'llm-paid' || format('model-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    uses: ./.github/workflows/_run.yml
+    secrets: inherit
+    with:
+      run: ${{ inputs.task == 'flow' && 'e2e' || inputs.task == 'deploy' && 'model' || inputs.task }}
+      model: ${{ inputs.model == 'my file' && 'file' || inputs.model }}
+      model_file: ${{ inputs.model_file }}
+      input: ${{ inputs.input }}
+      layers: ${{ inputs.layers }}
+      embedding: ${{ inputs.embedding }}
+      llm: ${{ inputs.agents }}
+      flow_opts: >-
+        --x2 auto
+        ${{ inputs.chip_files && '--hardware' || '' }}
+        --repair 2 --a4

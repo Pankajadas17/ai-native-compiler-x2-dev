@@ -1019,23 +1019,38 @@ def test_the_pipeline_with_agents_adds_the_operators_and_passes_the_model_on(mon
     assert "--llm" not in calls[-1] and "--llm" not in calls[-2]
 
 
-def test_the_e2e_workflow_runs_the_flow():
-    """e2e = x2c flow: the model + its mapping file on the crossbars; options pass through; the logs reach the download."""
+def test_the_model_workflow_runs_the_flow():
+    """3 · Run a model, task = flow -> x2c flow (run e2e): the model + its mapping file on the crossbars; the chip files
+    by choice, repairs and A4 always on; no planted bug; the logs reach the download; paid agents share the paid group."""
     wfs = _workflows()
-    w = wfs["e2e"]
-    assert w["jobs"]["run"]["with"]["run"] == "e2e" and w["concurrency"]["group"] == wfs["agents"]["concurrency"]["group"]
+    w = wfs["model"]
+    run = w["jobs"]["run"]["with"]["run"]
+    assert "inputs.task == 'flow' && 'e2e'" in run and "inputs.task == 'deploy' && 'model'" in run
+    assert "'llm-paid'" in w["concurrency"]["group"] and wfs["agents"]["concurrency"]["group"] == "llm-paid"
     ins = w[True]["workflow_dispatch"]["inputs"]
-    assert len(ins) <= 25 and {"model_file", "mapping", "layers", "llm", "repair"} <= set(ins)
-    assert not {"plant_bug", "demo_bug", "suggest"} & set(ins) and ins["repair"]["default"] == "2"
+    assert ins["task"]["options"] == ["flow", "mapped", "compare", "deploy"]
+    assert not {"plant_bug", "demo_bug", "suggest", "repair", "calib", "resize"} & set(ins)
+    opts = w["jobs"]["run"]["with"]["flow_opts"]
+    assert "--repair 2" in opts and "--a4" in opts and "--hardware" in opts and ins["chip_files"]["default"] is True
+    assert "--plant-bug" not in opts and "--demo-bug" not in opts
     steps = wfs["_run"]["jobs"]["run"]["steps"]
     step = next(s for s in steps if s.get("name", "").startswith("Flow:"))
     assert step["if"] == "env.RUN == 'e2e'" and "x2c flow" in step["run"] and '"${OPTS[@]}"' in step["run"]
     names = [s.get("name", "") for s in steps]
     assert names.index("Flow logs into the download and the run page") < names.index("Upload results")
-    assert "--plant-bug" not in w["jobs"]["run"]["with"]["flow_opts"] and "--demo-bug" not in w["jobs"]["run"]["with"]["flow_opts"]
-    assert "--hardware" in w["jobs"]["run"]["with"]["flow_opts"] and ins["hardware"]["default"] is True
     assert "e2e" in next(s for s in steps if s.get("name", "").startswith("FABulous"))["if"]
-    assert "--repair" in w["jobs"]["run"]["with"]["flow_opts"]
+
+
+def test_workflows_offer_only_the_choices_they_need():
+    """Five buttons, numbered in the order to use them; every choice says what it does; few choices each."""
+    wfs = {k: v for k, v in _workflows().items() if k != "_run"}
+    assert set(wfs) == {"quick", "full", "model", "agents", "llm_benchmark"}
+    assert sorted(w["name"][0] for w in wfs.values()) == ["1", "2", "3", "4", "5"]
+    limits = {"quick": 0, "full": 2, "model": 8, "agents": 2, "llm_benchmark": 7}
+    for k, w in wfs.items():
+        ins = (w[True].get("workflow_dispatch") or {}).get("inputs") or {}
+        assert len(ins) <= limits[k], (k, sorted(ins))
+        assert all(v.get("description") for v in ins.values()), k
 
 
 def test_bmsemi_pin_writes_only_a_full_commit_id(tmp_path, monkeypatch):
@@ -1214,7 +1229,7 @@ def test_planted_bugs_run_only_in_the_proof_run():
     assert wfs["agents"]["jobs"]["run"]["with"]["run"] == "proof"
     assert wfs["full"]["jobs"]["proof"]["with"]["run"] == "proof" and wfs["full"]["jobs"]["proof"]["needs"] == "full"
     assert wfs["full"]["jobs"]["proof"]["concurrency"]["group"] == wfs["agents"]["concurrency"]["group"]   # paid runs never overlap
-    assert wfs["pipeline"][True]["workflow_dispatch"]["inputs"]["run"]["options"] == ["pipeline", "demo", "model"]
+    assert wfs["model"][True]["workflow_dispatch"]["inputs"]["task"]["options"] == ["flow", "mapped", "compare", "deploy"]
     planted = ("--demo-bug", "eval agents", "eval a3", "eval a4")
     for st in wfs["_run"]["jobs"]["run"]["steps"]:
         body = str(st.get("run", ""))
@@ -1388,3 +1403,15 @@ def test_every_planted_bug_has_a_plain_description():
               "HOLDOUT_swap_first_two_columns", "HOLDOUT_int8_wraparound", "HOLDOUT_zero_last_row",
               "LATENT_wrap16", "LATENT_long_k", "LATENT_int8_min_clamp"] + [l for l, _ in f.EXTENDED]
     assert all(f.planted(l) != "(no description)" for l in labels), [l for l in labels if f.planted(l) == "(no description)"]
+
+
+def test_full_with_every_model_does_not_deploy_yolo_or_mnist_twice():
+    """G94: in full with model = all, the Model step deploys and runs YOLO26n and MNIST on the same pictures, so the
+    demo steps for them are skipped there (they still run in demo, and in full with one chosen model)."""
+    steps = {s.get("name", ""): s for s in _workflows()["_run"]["jobs"]["run"]["steps"]}
+    for name in ("Demo: YOLO26n deployed from the team's .tflite", "Demo: YOLO26n on a photo (the team's bus.jpg)",
+                 "Demo: MNIST on the team's sample digit"):
+        cond = steps[name]["if"].replace(" ", "")
+        assert "env.RUN=='demo'" in cond and "env.MODEL_CHOICE!='all'" in cond and "failure()" in cond, name
+    tcam = steps["Demo: TCAM search on the two X2 blocks (the team's bus.jpg)"]["if"]
+    assert "MODEL_CHOICE" not in tcam                       # TCAM's demo uses --sim, unlike the Model step: it stays
