@@ -256,6 +256,7 @@ jobs:
           [ -f flow.log ] && cp flow.log results/flow_console.txt
           if [ -f flow_out/logs/run_log.txt ]; then
             { echo '## x2c flow'; echo; echo '```text'; cat flow_out/logs/run_log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            [ -f flow_out/logs/agents/AGENTS.md ] && cat flow_out/logs/agents/AGENTS.md >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Upload results
         if: always()

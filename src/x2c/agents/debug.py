@@ -61,12 +61,12 @@ def check_answer(text, tools_used, first_tool, menu_ids):
                                      allowed=set(menu_ids))
 
 
-def run_debug_agent(llm, report_path, max_steps=6, log_path="reports/debug_agent_log.jsonl"):
+def run_debug_agent(llm, report_path, max_steps=6, log_path="reports/debug_agent_log.jsonl", full_log=False):
     """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the no-model stand-in MockDebugLLM, GroqLLM, test doubles). Code validates the answer either way."""
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     goal = f"Diagnose the failures in the verification report. report_path={report_path}"
-    log = harness.jsonl_logger(log_path)
+    log = harness.jsonl_logger(log_path, full=full_log)
     run = harness.run(llm, DEBUG_PROMPT, goal, max_steps=max_steps, max_model_calls=max_steps + 6,
                       end_check=lambda text, used: check_answer(text, used, "diagnose_report", CAUSE_IDS), log=log,
                       tools=dict(schemas=debug_tools.DEBUG_TOOL_SCHEMAS, call=debug_tools.call_debug_tool,

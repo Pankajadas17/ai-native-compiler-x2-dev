@@ -38,6 +38,7 @@ from pathlib import Path
 import numpy as np
 
 from x2c import paths
+from x2c.agents import flow_page as AP
 
 EVIDENCE = ("x2c's X2 crossbar model (32 x 32, 4-bit cells) per the mapping file, chained with TFLite's reference "
             "kernels as code; every tensor compared with TFLite; NOT the fabric, NOT silicon")
@@ -115,6 +116,11 @@ def resolve_input(g, it, name, image, seed):
     return T.model_input(it, seed=seed), None, None, f"random INT8, seed {seed}"
 
 
+def a1_verdict(a1):
+    return (f"{len(a1['accepted'])} choice(s) accepted (legal and cheaper), {len(a1['rejected'])} refused; "
+            "every other layer keeps the baseline")
+
+
 def a3_report(g, op, Lm, it, hw, x2, fault, path, layer_no, chain_rows):
     """A3's evidence for the first failing crossbar layer, on TFLite's own input to it: accumulators (crossbar vs exact
     integers) and the INT8 output (crossbar vs TFLite), as samples (positions x channels)."""
@@ -148,7 +154,7 @@ def run_a3(llm_name, model, report_path, log_path):
     from x2c.agents.debug import run_debug_agent
     from x2c.agents.llm import MockDebugLLM
     llm = make_llm(llm_name, "A3", model)
-    d = run_debug_agent(MockDebugLLM() if llm in (None, "mock") else llm, str(report_path), log_path=str(log_path))
+    d = run_debug_agent(MockDebugLLM() if llm in (None, "mock") else llm, str(report_path), log_path=str(log_path), full_log=True)
     from x2c.verification.debug import CAUSES
     return {"final_cause": d["final_cause"], "final_cause_source": d["final_cause_source"],
             "known_fix": d.get("known_fix_for_cause") or (CAUSES.get(d["final_cause"]) or {}).get("fix"),
@@ -171,6 +177,12 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     out.mkdir(parents=True, exist_ok=True)
     log = Log(out)
     rep = {"model": name, "tflite": str(tfl), "evidence_level": EVIDENCE, "llm": llm, "ok": False, "a3": None}
+    ad = log.dir / "agents"
+    ad.mkdir(exist_ok=True)
+    who = rep["agents"] = {"A1": AP.unused("the run stopped before it"), "A2": AP.unused(AP.A2_WHY),
+                           "A3": AP.unused("no crossbar check failed, so there was nothing to debug"),
+                           "A4": AP.unused("the run stopped before it"),
+                           "fix": AP.unused("nothing to repair")}
     log.line(f"x2c flow {name}  {time.strftime('%Y-%m-%d %H:%M:%S')}  llm={llm}" + (f"  planted bug={plant_bug}" if plant_bug else ""))
 
     # 1. inputs ------------------------------------------------------------------------------------------------
@@ -195,6 +207,8 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     if mpath is None:
         w = MW.write(g, name, hw, a1_llm, log_path=log.dir / "agents" / "a1_mapping.jsonl")
         mpath = MW.save(out / "mapping" / f"{name}_x2c.m", w["text"])
+        who["A1"] = (AP.used(ad, "a1_mapping.jsonl", "the model has no team mapping file", a1_verdict(w["a1"])) if w["a1"]
+                     else AP.unused("llm = none: code wrote the baseline mapping without an agent"))
         rep["mapping_source"] = "x2c (no team file: " + ("A1 + code check" if w["a1"] else "baseline") + ")"
         log.step("mapping", True, f"no team mapping file: x2c wrote {mpath.name} ({rep['mapping_source']}); replace it "
                  "with the team's file when it arrives", {"path": str(mpath), "a1": w["a1"], "cost_x2c_estimate": w["cost"]},
@@ -202,10 +216,13 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     else:
         rep["mapping_source"] = "team file"
         data = {"path": str(mpath), "sha256": hashlib.sha256(Path(mpath).read_bytes()).hexdigest()}
+        who["A1"] = AP.unused("the team's mapping file is there and is used as it is (suggest = off)")
         if suggest:
             s = MW.suggest(g, M.load(mpath), name, hw, a1_llm, log_path=log.dir / "agents" / "a1_suggest.jsonl")
             (log.dir / "agents").mkdir(exist_ok=True)
             (log.dir / "agents" / "a1_suggestions.json").write_text(json.dumps(s, indent=1, default=_j), encoding="utf-8")
+            who["A1"] = (AP.used(ad, "a1_suggest.jsonl", "suggest = on", a1_verdict(s["a1"]) + "; the team's file still runs")
+                         if s["a1"] else AP.unused("llm = none: code alone compared the choices"))
             data["suggestions"] = {"cheaper_layers_by_x2c_estimate": s["cheaper_layers"], "file": "logs/agents/a1_suggestions.json"}
         log.step("mapping", True, f"team file {Path(mpath).name}" + (f"; A1 suggests other choices for {len(data['suggestions']['cheaper_layers_by_x2c_estimate'])} layers (suggestions only)" if suggest else ""),
                  data, time.time() - t)
@@ -240,6 +257,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
 
     # 5. A4 tests ----------------------------------------------------------------------------------------------
     rep["a4"] = None
+    who["A4"] = AP.unused("switched off (a4 = off, or llm = none)")
     if (a4 if a4 is not None else llm != "none"):
         t = time.time()
         from x2c.agents import mapping_tests as MT
@@ -247,10 +265,19 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         r = MT.plan(MT.MockMappingTestLLM() if a4_llm in (None, "mock") else a4_llm, g, m, hw,
                     log_path=log.dir / "agents" / "a4_mapping_tests.jsonl")
         sc = MT.self_check(g, m, hw, r["tests"])
+        fallback = None
+        if not any("passed" in x_ for x_ in r["results"]):      # no usable test from the model: that is not a crossbar failure
+            fallback = (r["agent"] or {}).get("llm_error") or "the model gave no test that can run"
+            r = {**r, "tests": (sp := MT.stand_in_plan(r["features"])), "results": MT.run_tests(g, m, hw, sp)}
+            sc = MT.self_check(g, m, hw, sp)
         healthy = [x_ for x_ in r["results"] if "passed" in x_]
         ok4 = bool(healthy) and all(x_["passed"] for x_ in healthy)
         rep["a4"] = {"tests": len(r["tests"]), "all_pass_on_healthy": ok4, "planted_bugs_caught": sc["caught_count"],
-                     "missed": sc["missed"], "agent": r["agent"]}
+                     "missed": sc["missed"], "agent": r["agent"], "fallback": fallback}
+        who["A4"] = AP.used(ad, "a4_mapping_tests.jsonl", "tests the mapping file before the full run",
+                            f"{sum(x_['passed'] for x_ in healthy)}/{len(healthy)} tests pass on the healthy crossbar model, "
+                            f"the tests catch {sc['caught_count']} planted bugs (missed: {', '.join(sc['missed']) or 'none'})"
+                            + (f"; the code's own test list was used, because: {fallback}" if fallback else ""))
         log.step("a4-tests", ok4, f"{len(healthy)} tests on the mapping's risky spots, "
                  f"{sum(x_['passed'] for x_ in healthy)} pass on the healthy model; they catch {sc['caught_count']} planted bugs",
                  {"tests": r["tests"], "results": r["results"], "self_check": sc, "agent": r["agent"]}, time.time() - t)
@@ -358,6 +385,8 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
             import shutil
             shutil.copy2(path, log.dir / "agents" / "a3_evidence.json")
             rep["a3"]["report"] = "logs/agents/a3_evidence.json"
+            who["A3"] = AP.used(ad, "a3_log.jsonl", f"{ev['facts']['first_failing_step']} failed",
+                                f"cause = {rep['a3']['final_cause']} ({'the answer agrees with the code rules' if rep['a3']['final_cause_source'] == 'llm_validated' else rep['a3']['final_cause_source']}); suggested fix: {rep['a3']['known_fix'] or '-'}")
             log.step("debug", None, f"A3 ({rep['a3']['model']}): {rep['a3']['final_cause']} at {ev['facts']['first_failing_step']}"
                      f" ({ev['facts']['where']}); fix: {(rep['a3']['known_fix'] or '-')[:120]}", {"a3": rep["a3"]}, time.time() - t)
         else:
@@ -370,6 +399,12 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
 
 
 def _finish(rep, out, log):
+    log.line("Agents in this run (details: logs/agents/AGENTS.md)"
+             + (": NO AI model was called, llm = " + rep["llm"] if rep["llm"] in ("none", "mock") else ""))
+    for n, a in rep["agents"].items():
+        log.line(AP.line(n, a))
+    AP.write(log.dir / "agents", rep["agents"], rep["llm"])
+    rep["agents"] = {n: {k: (len(v) if isinstance(v, list) else v) for k, v in a.items()} for n, a in rep["agents"].items()}
     rep["logs"] = {"run_log": "logs/run_log.txt", "steps": "logs/steps/", "layers": "logs/layers/", "agents": "logs/agents/"}
     (Path(out) / "report.json").write_text(json.dumps(rep, indent=1, default=_j) + "\n", encoding="utf-8")
     log.line(f"FLOW {'EXACT' if rep['ok'] else 'NOT EXACT'}  [{EVIDENCE}]  -> {Path(out).as_posix()}/report.json "
@@ -443,6 +478,9 @@ def repair(a):
     (d / "fix_report.json").write_text(json.dumps(rec, indent=1, default=str) + "\n", encoding="utf-8")
     if rec.get("diff"):                   # the fix as a patch: review it, then `git apply logs/agents/fix.patch`
         (d / "fix.patch").write_text(rec["diff"] + "\n", encoding="utf-8")
+    with (d / "AGENTS.md").open("a", encoding="utf-8") as f:
+        f.write(f"\n## fix agent (repair)\n\nUSED: a check failed and repair was on. Result: **{rec.get('status')}**. "
+                "Every step: `fix_report.json`" + ("; the change: `fix.patch` (not merged)" if rec.get("diff") else "") + "\n")
     print(f"REPAIR: {rec.get('status')}  (logs/agents/fix_report.json)"
           + (f"  branch {rec.get('branch')} (review it; nothing is merged by itself)" if str(rec.get("status", "")).startswith("fixed") else ""))
     return 0 if str(rec.get("status", "")).startswith("fixed") or rec.get("status") == "nothing_to_fix" else 1

@@ -1028,7 +1028,39 @@ def plain_loop(llm, task, schemas, call, *, system=None, end_check=None, max_ste
 def run(llm, system, task, *, tools, end_check=None, max_steps=6, max_continues=2, max_model_calls=None, log=None,
         catch_llm_errors=True):
     """One agent task, whatever the model. tools = dict(schemas, call, system (for plain_loop; None = the model's
-    default), force_final, on_tool). The same tools and end-of-turn check are used on every path."""
+    default), force_final, on_tool). The same tools and end-of-turn check are used on every path. With a full log
+    (jsonl_logger(path, full=True)) the whole conversation is written, for a real model and a free stand-in alike: what the agent was told, every tool call with
+    what the code answered, every reply the code sent back (and why), and the final answer."""
+    if not getattr(log, "full", False):
+        return _run(llm, system, task, tools=tools, end_check=end_check, max_steps=max_steps, max_continues=max_continues,
+                    max_model_calls=max_model_calls, log=log, catch_llm_errors=catch_llm_errors)
+    real = isinstance(llm, (OpenRouter, GroqLLM))
+    log("asked", who="AI model" if real else f"free stand-in {type(llm).__name__} (fixed rules, no AI model)",
+        instructions=system, task=task, tools=[t["name"] for t in tools["schemas"]])
+
+    def call(name, args):
+        res = tools["call"](name, args)
+        log("tool_call", tool=name, args=args, code_answered=res)
+        return res
+
+    def check(text, used):
+        reason = end_check(text, used)
+        if reason:
+            log("sent_back", reply=text, why=reason)
+        return reason
+    try:
+        out = _run(llm, system, task, tools={**tools, "call": call}, end_check=check if end_check else None,
+                   max_steps=max_steps, max_continues=max_continues, max_model_calls=max_model_calls, log=log,
+                   catch_llm_errors=catch_llm_errors)
+    except Exception as e:
+        log("crashed", error=f"{type(e).__name__}: {str(e)[:400]}")
+        raise
+    log("answer", text=out["text"], stopped=out["stopped"], model=out.get("model"), cost_usd=out.get("cost_usd"),
+        llm_error=out.get("llm_error"))
+    return out
+
+
+def _run(llm, system, task, *, tools, end_check, max_steps, max_continues, max_model_calls, log, catch_llm_errors):
     loop_args = dict(system=tools.get("system", system), end_check=end_check, max_steps=max_steps, max_continues=max_continues,
                      force_final=tools.get("force_final", True), on_tool=tools.get("on_tool"))
     if not isinstance(llm, OpenRouter):
@@ -1090,8 +1122,9 @@ def check_json_answer(text, tools_used, *, first_tool, keys, field_name, allowed
     return None
 
 
-def jsonl_logger(path):
-    """A log(kind, **data) function that appends one JSON line per event to path."""
+def jsonl_logger(path, full=False):
+    """A log(kind, **data) function that appends one JSON line per event to path. full: run() also writes the whole
+    conversation (what was asked, every tool answer, the final answer), for stand-ins too; x2c flow uses it."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("", encoding="utf-8")
@@ -1099,4 +1132,5 @@ def jsonl_logger(path):
     def log(kind, **data):
         with p.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"t": time.strftime("%H:%M:%S"), "kind": kind, **data}, default=str) + "\n")
+    log.full = full
     return log
