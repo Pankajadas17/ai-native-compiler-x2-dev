@@ -217,6 +217,8 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
                  time.time() - t)
     else:
         rep["mapping_source"] = "team file"
+        (out / "mapping").mkdir(exist_ok=True)               # a copy of the file that ran, in the same folder as the results
+        (out / "mapping" / Path(mpath).name).write_bytes(Path(mpath).read_bytes())
         data = {"path": str(mpath), "sha256": hashlib.sha256(Path(mpath).read_bytes()).hexdigest()}
         who["A1"] = AP.unused("the team's mapping file is there and is used as it is (suggest = off)")
         if suggest:
