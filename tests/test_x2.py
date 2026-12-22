@@ -1769,3 +1769,60 @@ def test_coverage_on_a_real_model_writes_its_report(tmp_path):
     assert rep["ops"] == 65 and rep["runs_on"]["x2"] == 53
     assert {j["block"] for j in rep["a2_jobs"]} == {"add8_rescale", "avgpool8"}           # its residual adds + the pool
     assert "A2's work list" in (tmp_path / "COVERAGE.md").read_text()
+
+
+def test_coverage_keeps_integer_index_arithmetic_on_the_host():
+    from types import SimpleNamespace as N
+    from x2c.commands.coverage import analyse
+    g = _cov_graph([("ADD", [30, 31], [32], None), ("MUL", [30, 31], [33], None)])
+    for i in (30, 31, 32, 33):
+        g.tensors[i].dtype, g.tensors[i].scale, g.tensors[i].zero_point = "int64", [], []
+    rep = analyse(g)
+    assert [r["runs_on"] for r in rep["rows"]] == ["host", "host"] and rep["a2_jobs"] == []
+    assert "index arithmetic" in rep["rows"][0]["why"]
+
+
+# ---- add8_rescale: TFLite's INT8 ADD with different scales, as an eFPGA block (A2's first job) ----
+def _add_graph(sa, za, sb, zb, so, zo, kind="ADD", act=None):
+    from types import SimpleNamespace as N
+    t = {i: N(index=i, shape=(1, 4, 4, 8), dtype="int8", scale=[s], zero_point=[z])
+         for i, (s, z) in enumerate([(sa, za), (sb, zb), (so, zo)])}
+    return N(ops=[N(index=7, type=kind, inputs=[0, 1], outputs=[2], options={"activation": act})], tensors=t)
+
+
+_ADD_CASES = [(0.0236, -3, 0.0412, 5, 0.0519, -1, "ADD", None), (0.1, 10, 0.05, -20, 0.08, 0, "SUB", None),
+              (0.02, 0, 0.03, -128, 0.04, -128, "ADD", "RELU")]
+
+
+@pytest.mark.parametrize("case", _ADD_CASES)
+def test_add8_rescale_golden_is_tflites_own_kernel_on_every_input_pair(case):
+    from x2c.compiler import add8_rescale as R
+    from x2c.verification import tflite as T
+    g = _add_graph(*case)
+    op = g.ops[0]
+    a, b = np.meshgrid(np.arange(-128, 128), np.arange(-128, 128))
+    A, B = a.ravel().astype(np.int8), b.ravel().astype(np.int8)
+    assert np.array_equal(R.golden(A, B, R.params_from_op(g, op)), T.OPS[op.type](g, op, A, B)[0].astype(np.int64))
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not (shutil.which("yowasp-yosys") or shutil.which("yosys")), reason="needs Yosys")
+def test_add8_rescale_verilog_passes_every_input_pair_and_a_plain_add_does_not():
+    from x2c.compiler import add8_rescale as R
+    p = R.params_from_op(_add_graph(*_ADD_CASES[1]), _add_graph(*_ADD_CASES[1]).ops[0])
+    r = R.verify(p)
+    assert r["status"] == "pass" and r["vectors"] == 65536
+    plain = ("module add8_rescale(input wire signed [7:0] a, input wire signed [7:0] b, output wire signed [7:0] y);\n"
+             " wire signed [8:0] s = a - b; assign y = (s > 127) ? 8'sd127 : (s < -128) ? -8'sd128 : s[7:0];\nendmodule\n")
+    bad = R.verify(p, plain)
+    assert bad["status"] == "fail" and bad["stage"] == "function"
+
+
+def test_block_command_writes_one_verilog_file_per_rescaling_add(tmp_path):
+    pytest.importorskip("tflite")
+    from tests.helpers import FIXTURES
+    from x2c.commands import block as Bk
+    assert Bk.main([str(FIXTURES / "tflite/keras_mobilenet_v2.tflite"), "--out", str(tmp_path)]) == 0
+    s = json.loads((tmp_path / "summary.json").read_text())
+    assert s["blocks"] == 10 and s["verified"] is False and len(list(tmp_path.glob("add8_rescale_op*.v"))) == 10
+    assert "module add8_rescale" in (tmp_path / s["ops"][0]["file"]).read_text()

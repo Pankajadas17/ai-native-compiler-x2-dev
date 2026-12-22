@@ -836,7 +836,7 @@ For any fully INT8 `.tflite` model, every operation gets one place:
 |---|---|
 | X2 crossbars | the matrix ops: CONV_2D, DEPTHWISE_CONV_2D, FULLY_CONNECTED, TRANSPOSE_CONV |
 | eFPGA epilogue | after an X2 op: its requantization and the element-wise op right after it (SiLU, RELU, ...), as the layer's 256-byte table. The per-layer numbers are data loaded at run time (`hardware/rtl/x2_epilogue.v`), so one bitstream serves every model |
-| eFPGA existing block | `max8` (MAX_POOL_2D, MAXIMUM, REDUCE_MAX), `add8_sat` (an ADD whose inputs and output share one scale) |
+| eFPGA existing block | `max8` (MAX_POOL_2D, MAXIMUM, REDUCE_MAX), `add8_sat` (an ADD whose inputs and output share one scale). Only int8 data counts: int32/int64 index arithmetic stays on the host |
 | data movement | reshape, concat, pad, slice ...: no arithmetic |
 | host computer | the rest |
 
@@ -844,8 +844,23 @@ For the host ops it lists the new eFPGA blocks that would take them over (for ex
 different scales) and how many ops each covers. That is A2's work list: A2 writes a block only for such a gap, and the
 Yosys checks and the equivalence proof decide.
 
-    x2c coverage yolo26n                 # 440 ops: X2 102, epilogue 174, blocks 8, data 108, host 48
+    x2c coverage yolo26n                 # 440 ops: X2 102, epilogue 174, blocks 5, data 108, host 51
     x2c coverage path/to/model.tflite
 
 On GitHub: **3 · Run a model**, task = `coverage`. Report: `reports/coverage/<model>/COVERAGE.md` and `coverage.json`.
 Evidence: the model file's graph and numbers; where an op can run, not a measurement of the chip.
+
+
+## The first new block: add8_rescale (A2's work list, item 1)
+
+An INT8 ADD's two inputs usually have different scales, so `add8_sat` would be wrong for them. `add8_rescale` is
+TFLite's own integer ADD (both inputs to a common scale, add, rescale to the output) with one layer's numbers baked in,
+generated as Verilog by a template (`src/x2c/compiler/add8_rescale.py`).
+
+    x2c block yolo26n                  # the Verilog of its 21 rescaling ADD/SUB ops: reports/blocks/yolo26n/
+    x2c block yolo26n --verify         # each checked by Yosys on all 65,536 input pairs vs TFLite (about 1 min each)
+
+The check tries every possible input, so a pass is complete for that layer's numbers. `verify()` judges any Verilog
+for the block the same way, so a version written by A2 is held to the identical test. Not measured here: the block's
+size and timing on the chip (the chip chain measures them); the multiplies are wide, so it may need the chip's
+multiplier blocks or a step-by-step version, as the epilogue does.

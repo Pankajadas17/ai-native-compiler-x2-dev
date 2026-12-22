@@ -97,7 +97,11 @@ def analyse(g, tile_rows=32):
         if op.index in place:
             continue
         t = op.type
-        if t in MAX_OPS:
+        int8_data = g.tensors[op.outputs[0]].dtype in INT8 and _q(g, op.outputs[0]) is not None
+        if t in ("ADD", "SUB", "MUL", "MINIMUM", "MAXIMUM") + MAX_OPS and not int8_data:
+            place[op.index] = "host"                  # integer index arithmetic (int32/int64), not int8 data
+            why[op.index] = f"stays on the host: {g.tensors[op.outputs[0]].dtype} index arithmetic, not int8 data"
+        elif t in MAX_OPS:
             place[op.index], why[op.index] = "block", "max8 (a tree of them for a window or a reduction)"
         elif t == "ADD" and len({_q(g, i) for i in list(op.inputs[:2]) + [op.outputs[0]]}) == 1:
             place[op.index], why[op.index] = "block", "add8_sat (inputs and output share one scale and zero point)"
