@@ -613,15 +613,19 @@ def test_overconfident_llm_on_unseen_bug_is_not_validated(label, fault, make_rep
         out = run_debug_agent(Scripted(json.dumps({"cause_id": claim, "confidence": "high"})), path,
                               log_path=str(tmp_path / "l.jsonl"))
         assert not out["validated"] and not out["validation"]["supported_by_evidence"]
+        assert out["final_cause"].startswith("proven:")                  # G97: the wrong claim never wins
     honest = run_debug_agent(Scripted(json.dumps({"cause_id": "unknown", "confidence": "low"})), path,
                              log_path=str(tmp_path / "m.jsonl"))
-    assert honest["validated"]
+    # G97: an experiment proves the exact cause, so "unknown" is no longer the best answer; the system gives the proof
+    assert honest["final_cause"].startswith("proven:") and honest["proof"]["holds"]
 
 
-def test_mock_agent_answers_unknown_on_unseen_bug(make_report, tmp_path):
+def test_mock_agent_answers_unknown_on_unseen_bug_and_the_system_proves_the_cause(make_report, tmp_path):
     path = make_report("u_clip", "matmul", faults.clipped_output)
     out = run_debug_agent(MockDebugLLM(), path, log_path=str(tmp_path / "l.jsonl"))
-    assert out["diagnosis"]["cause_id"] == "unknown" and out["validated"]
+    assert out["diagnosis"]["cause_id"] == "unknown"                     # the stand-in knows only the rules
+    assert out["final_cause"] == "proven:clipped" and out["proof"]["params"] == {"lo": -20.0, "hi": 20.0}
+    assert out["final_cause_source"].startswith("experiment_search")
 
 
 def test_blind_mode_hides_the_answer_key(make_report):
@@ -654,7 +658,7 @@ def test_system_overrides_overconfident_llm_on_unseen_bug(make_report, tmp_path)
     path = make_report("u_stale", "matmul", faults.stale_accumulator)
     out = run_debug_agent(Scripted(_claim("mapper_dropped_output_channel")), path, log_path=str(tmp_path / "l.jsonl"))
     assert out["diagnosis"]["cause_id"] == "mapper_dropped_output_channel"      # what the raw LLM said
-    assert out["final_cause"] == "unknown" and out["final_cause_source"].startswith("unknown_fallback")
+    assert out["final_cause"] == "proven:running_sum" and out["final_cause_source"].startswith("experiment_search (llm claim rejected")
 
 
 def test_system_falls_back_to_rules_when_llm_is_wrong_on_a_known_bug(make_report, tmp_path):
@@ -667,7 +671,9 @@ def test_system_uses_llm_answer_when_validated_and_honest_unknown_is_confirmed(m
     p1 = make_report("sf", "matmul", faults.sign_flip)
     ok = run_debug_agent(Scripted(_claim("output_sign_inverted")), p1, log_path=str(tmp_path / "a.jsonl"))
     assert ok["final_cause"] == "output_sign_inverted" and ok["final_cause_source"] == "llm_validated"
-    p2 = make_report("u_clip", "matmul", faults.clipped_output)
+    # a bug that neither a rule nor an experiment explains: an honest "unknown" is confirmed
+    noisy = faults._mutate(lambda o: o + (np.arange(o.size).reshape(o.shape) % 3))
+    p2 = make_report("u_noise", "matmul", noisy)
     unk = run_debug_agent(Scripted(_claim("unknown")), p2, log_path=str(tmp_path / "b.jsonl"))
     assert unk["final_cause"] == "unknown" and unk["final_cause_source"] == "llm_unknown_confirmed_by_rules"
 
@@ -746,7 +752,7 @@ def test_llm_outage_still_yields_a_rule_based_system_answer(make_report, tmp_pat
     path2 = make_report("clip_out", "matmul", faults.clipped_output)
     llm2 = GroqLLM(model="a", client=_GroqClient([_Http(503)] * 20), fallback_models=[], retries=0, sleep=lambda s: None)
     out2 = run_debug_agent(llm2, path2, log_path=str(tmp_path / "m.jsonl"))
-    assert out2["final_cause"] == "unknown" and "llm unavailable" in out2["final_cause_source"]
+    assert out2["final_cause"] == "proven:clipped" and "llm unavailable" in out2["final_cause_source"]   # G97: code's search
 
 
 def test_auth_errors_still_raise_instead_of_being_hidden(make_report, tmp_path):
@@ -950,7 +956,7 @@ def test_the_agent_on_the_harness_is_sent_back_until_it_keeps_the_contract(make_
 
     with FakeModel(script) as fm:
         out = run_debug_agent(OpenRouter(model="fake", base_url=fm.url), path, log_path=str(tmp_path / "l.jsonl"))
-    assert fm.tools_offered() == ["check_hypothesis", "diagnose_report", "reproduce_failure"]
+    assert fm.tools_offered() == ["check_hypothesis", "diagnose_report", "reproduce_failure", "run_experiment"]
     assert out["end_of_turn_sendbacks"] == 2 and out["model"] == "fake"
     assert out["final_cause"] == "output_sign_inverted" and out["final_cause_source"] == "llm_validated" and out["validated"]
 

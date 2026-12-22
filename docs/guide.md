@@ -810,3 +810,19 @@ same request later gets the saved answer: no cost, no network, an identical resu
     export BM_LLM_REPLAY_DIR=reports/llm_replay   # where the answers are kept (the default)
 
 The API key is never saved, and an error answer (429, 5xx) is never saved, so it is retried next time.
+
+
+## A3 proves causes the rule menu lacks (G97)
+
+When no rule explains a failure, A3 (or, without a model, code's own search) tries **experiments**: precise claims
+such as "the outputs are clipped to [-20, 20]", "columns 0 and 1 are swapped", "the outputs wrap in an 8-bit register",
+"the last row is always 0", "each row also carries the previous rows". Code checks the claim on **every test of the
+report**. The cause is accepted as `proven:<experiment>` (with its settings in `proof`) only if it explains every
+failing test, contradicts no passing test, changes at least one result, and no other experiment fits too. Otherwise the
+answer stays `unknown`. A model's proof is always checked again by code.
+
+    x2c eval a3 --llm mock --unseen --holdout     # free: 12/12, the 5 unseen bugs proven by code's search
+
+Experiments: clipped(lo, hi), wrapped(bits), swapped_columns(i, j), swapped_rows(i, j), zeroed_row(row),
+zeroed_column(col), running_sum(axis), rows_late(by) (`src/x2c/verification/experiments.py`).
+Evidence level: the report's numbers from the Python X2 model; NOT RTL, NOT silicon.

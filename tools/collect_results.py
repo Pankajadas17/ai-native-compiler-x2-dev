@@ -550,7 +550,8 @@ def proof_log():
     if not isinstance(ans, list):
         L += ["Not run (no reports/eval_a3_answers.json).", ""]
     else:
-        L += ["\"unknown\" is the right answer for a bug A3's knowledge does not cover; a specific wrong cause is a failure.", "",
+        L += ["A bug outside the rule menu is answered \"proven:<experiment>\" when one experiment, checked by code on every "
+              "test, explains it (G97); \"unknown\" when nothing does. A specific wrong cause is a failure.", "",
               "| Bug | What was planted | Right answer | Rules alone | Model said | Final answer | |", "|---|---|---|---|---|---|:-:|"]
         for r in ans:
             ok = r.get("system_cause") == r.get("truth")

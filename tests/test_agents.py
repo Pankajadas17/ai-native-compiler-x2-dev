@@ -2711,3 +2711,86 @@ def test_the_spending_cap_covers_the_whole_task_with_its_fallback_models(xx__age
                                                groq_fallback=False), "add8_sat", r, jd)
     assert seen.count("b") == 1 and d["stopped"] == "budget_reached"
     assert 1.0 < d["cost_usd"] < 1.3
+
+
+# ====================================================================================================
+# G97: A3 proves causes the rule menu lacks, by experiments that code checks on every test
+# ====================================================================================================
+def _exp_report(fault, n=12, seed=3):
+    """A matmul-style report: expected = random INT outputs, actual = fault(expected); passed where they agree."""
+    rng = np.random.default_rng(seed)
+    results = []
+    for i in range(n):
+        e = rng.integers(-40, 41, (int(rng.integers(2, 6)), int(rng.integers(2, 6)))).astype(float)
+        a = fault(e)
+        results.append({"test": f"random_{i}", "shape": list(e.shape), "expected": e.tolist(), "actual": a.tolist(),
+                        "passed": bool(a.shape == e.shape and np.allclose(a, e))})
+    return {"level": "python_behavioral_simulation (NOT RTL, NOT silicon)", "total": n,
+            "passed": sum(r["passed"] for r in results), "results": results}
+
+
+_EXP_FAULTS = {
+    "clipped": lambda o: np.clip(o, -20, 20),
+    "running_sum": lambda o: np.cumsum(o, axis=0),
+    "swapped_columns": lambda o: o[:, [1, 0] + list(range(2, o.shape[1]))],
+    "wrapped": lambda o: ((o + 32) % 64) - 32,                                  # a 6-bit register
+    "zeroed_row": lambda o: np.vstack([o[:-1], np.zeros((1, o.shape[1]))]),
+}
+
+
+@pytest.mark.parametrize("family", sorted(_EXP_FAULTS))
+def test_an_experiment_proves_exactly_the_planted_unseen_bug(family):
+    from x2c.verification import experiments as X
+    s = X.search(_exp_report(_EXP_FAULTS[family]))
+    assert s["families"] == [family] and s["proven"]["holds"]
+
+
+def test_no_experiment_is_proven_for_a_correct_x2_or_a_menu_bug():
+    from x2c.verification import experiments as X
+    assert X.search(_exp_report(lambda o: o.copy()))["proven"] is None          # nothing fails: nothing to prove
+    for menu_bug in (lambda o: -o, lambda o: o + 1, lambda o: o * 2):            # the rule menu's own bugs
+        assert X.search(_exp_report(menu_bug))["families"] == []
+
+
+def test_a_claim_that_one_test_contradicts_or_with_wrong_params_does_not_hold():
+    from x2c.verification import experiments as X
+    rep = _exp_report(_EXP_FAULTS["clipped"])
+    assert X.check(rep, "clipped", {"lo": -20, "hi": 20})["holds"]
+    wrong = X.check(rep, "clipped", {"lo": -25, "hi": 25})
+    assert not wrong["holds"] and wrong["contradicted_by"]
+    assert "error" in X.check(rep, "clipped", {"lo": -20})                         # every parameter is required
+    assert "error" in X.check(rep, "teleported", {})
+
+
+def _proving_model(answer_json, experiment, params):
+    def script(messages, request):
+        used = calls_so_far(messages)
+        if "diagnose_report" not in used:
+            return ("tool", "diagnose_report", {"report_path": "reports/case.json"})
+        if "run_experiment" not in used:
+            return ("tool", "run_experiment", {"report_path": "reports/case.json", "experiment": experiment, "params": params})
+        return ("text", json.dumps(answer_json))
+    return script
+
+
+@_mark_agent_harness_0
+def test_a3_model_proof_is_accepted_only_after_code_rechecks_it(tmp_path, monkeypatch):
+    from x2c.agents.debug import run_debug_agent
+    import x2c.verification.debug as dbg
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "reports").mkdir()
+    monkeypatch.setattr(dbg, "REPORTS_DIR", (tmp_path / "reports").resolve())      # the tools may read only reports/
+    (tmp_path / "reports/case.json").write_text(json.dumps(_exp_report(_EXP_FAULTS["clipped"])))
+    base = {"confidence": "high", "explanation": "every output saturates at +-20", "proposed_fix": "widen the output",
+            "next_check": "a case with outputs above 20"}
+    good = dict(base, cause_id="proven:clipped", params={"lo": -20, "hi": 20})
+    with FakeModel(_proving_model(good, "clipped", {"lo": -20, "hi": 20})) as fm:
+        d = run_debug_agent(h.OpenRouter(model="fake", base_url=fm.url), "reports/case.json", log_path="reports/log.jsonl")
+    assert d["final_cause"] == "proven:clipped" and d["final_cause_source"] == "llm_experiment_confirmed"
+    assert d["proof"]["holds"] and d["proof"]["params"] == {"lo": -20.0, "hi": 20.0}
+    # a proof with the wrong settings is rejected; code's own search still finds the true cause
+    bad = dict(base, cause_id="proven:clipped", params={"lo": -30, "hi": 30})
+    with FakeModel(_proving_model(bad, "clipped", {"lo": -30, "hi": 30})) as fm:
+        d = run_debug_agent(h.OpenRouter(model="fake", base_url=fm.url), "reports/case.json", log_path="reports/log.jsonl")
+    assert not d["validated"] and d["final_cause"] == "proven:clipped"
+    assert d["final_cause_source"].startswith("experiment_search (llm claim rejected")
