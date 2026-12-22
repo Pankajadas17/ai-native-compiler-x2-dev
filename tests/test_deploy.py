@@ -1031,6 +1031,8 @@ def test_the_e2e_workflow_runs_the_flow():
     names = [s.get("name", "") for s in steps]
     assert names.index("Flow logs into the download and the run page") < names.index("Upload results")
     assert "--plant-bug" not in w["jobs"]["run"]["with"]["flow_opts"] and "--demo-bug" not in w["jobs"]["run"]["with"]["flow_opts"]
+    assert "--hardware" in w["jobs"]["run"]["with"]["flow_opts"] and ins["hardware"]["default"] is True
+    assert "e2e" in next(s for s in steps if s.get("name", "").startswith("FABulous"))["if"]
     assert "--repair" in w["jobs"]["run"]["with"]["flow_opts"]
 
 

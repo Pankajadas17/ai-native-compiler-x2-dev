@@ -150,3 +150,43 @@ def test_the_team_s_model_given_as_a_file_uses_the_team_s_mapping():
     import x2c.compiler.maestro as M
     from x2c.frontend.bmsemi_models import TEAM_TFLITE
     assert M.mapping_for("some/folder/" + TEAM_TFLITE["yolo26n"].split("/")[-1]) == M.mapping_for("yolo26n") != None  # noqa: E711
+
+
+@pytest.mark.parametrize("model", [MNIST, MOBILENET])
+def test_the_crossbar_program_file_alone_reproduces_every_layer(model, tmp_path):
+    """2_crossbar_program.bin read back from disk: its cells give TFLite's values in every layer (1-bit cells)."""
+    import x2c.compiler.maestro as M
+    import x2c.frontend.sources as S
+    import x2c.verification.tflite as T
+    from x2c.compiler import hardware_files as H
+    from x2c.compiler import mapping_writer as MW
+    g, hw = S.load(model), _hw()
+    m = M.parse(MW.write(g, "net", hw)["text"])
+    it = T.interpreter(str(model))
+    T.run_model(it, T.model_input(it, seed=3))
+    r = H.make(g, m, "net", it, hw, tmp_path / "hardware", tmp_path / "logs")
+    assert all(x["differ"] == 0 for x in r["layers"]) and len(r["layers"]) == len(m["layers"])
+    assert r["program"]["cell_bits"] == 1 and "2_crossbar_program.bin" in (tmp_path / "hardware" / "README.md").read_text()
+    if "error" in r["bitstream"]:                               # no chip tools here: said plainly, never a pass
+        assert not r["ok"] and not (tmp_path / "hardware" / "1_efpga_bitstream.bit").exists()
+    else:
+        assert r["ok"] and (tmp_path / "hardware" / "1_efpga_bitstream.bit").stat().st_size == r["bitstream"]["bytes"]
+        assert r["replay"]["reads_equal"] == r["replay"]["reads"] > 0
+
+
+def test_a_damaged_program_file_is_caught(tmp_path):
+    import x2c.compiler.maestro as M
+    import x2c.frontend.sources as S
+    from x2c.compiler import hardware_files as H
+    from x2c.compiler import mapping_writer as MW
+    g, hw = S.load(MNIST), _hw()
+    H.write(g, M.parse(MW.write(g, "net", hw)["text"]), {**hw, "x2": {**hw["x2"], "cell_bits": 1}}, tmp_path, 63)
+    f = tmp_path / H.PROGRAM
+    good = H.read(tmp_path, hw)[1]
+    data = bytearray(f.read_bytes())
+    data[0] ^= 3                                                # the first cell write: RESET <-> SET
+    f.write_bytes(bytes(data))
+    assert (H.read(tmp_path, hw)[1][0] != good[0]).any()
+    f.write_bytes(bytes(data[:-4]))
+    with pytest.raises(ValueError, match="cut or damaged"):
+        H.read(tmp_path, hw)

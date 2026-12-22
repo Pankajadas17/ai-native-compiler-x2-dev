@@ -101,7 +101,7 @@ jobs:
       - name: Python environment (uv)
         run: uv sync --locked --all-extras
       - name: FABulous (tile Verilog for the configured-fabric stage)
-        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
+        if: env.RUN == 'e2e' || env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
         run: |
           PKG=$(uv run python -c "from x2c.verification.fabric_sim import FABULOUS_PIP; print(FABULOUS_PIP)")
           python3 -m venv /tmp/fabenv

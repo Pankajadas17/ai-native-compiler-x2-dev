@@ -22,6 +22,8 @@ Steps, in this order (each written to <out>/logs/run_log.txt and <out>/logs/step
   8. debug        ONLY if a check failed: A3 names the cause from the first failing layer's accumulators; with
                   --repair N (and a real code bug) the fix agent changes the X2-path code in a throw-away copy, the
                   flow runs again there, and a fix that passes is kept on a branch for you to review (never merged)
+     hardware     with --hardware, after an exact run: <out>/hardware/1_efpga_bitstream.bit + 2_crossbar_program.bin, the
+                  two files for the chip (1-bit cells), computed back from disk and simulated (compiler/hardware_files)
   9. report       <out>/report.json; per layer <out>/logs/layers/layerN.json; tensors of the first 5 layers and of
                   every failing layer (--save-all: every layer)
 Evidence: x2c's X2 crossbar model per the mapping file and TFLite's reference kernels; NOT the fabric, NOT silicon.
@@ -165,7 +167,7 @@ def run_a3(llm_name, model, report_path, log_path):
 
 
 def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="auto", llm="none", llm_model=None,
-         a4=None, suggest=False, plant_bug=None, save_all=False, out=None):
+         a4=None, suggest=False, plant_bug=None, save_all=False, out=None, hardware=False):
     import x2c.compiler.maestro as M
     import x2c.frontend.sources as S
     import x2c.verification.tflite as T
@@ -373,7 +375,20 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
 
     rep["ok"] = chain_ok and same and (rep["a4"] is None or rep["a4"]["all_pass_on_healthy"])
 
-    # 8. debug (only on a failure) -----------------------------------------------------------------------------
+    # 8. the two files for the chip (only of a run that is exact) ----------------------------------------------
+    if hardware and rep["ok"]:
+        t = time.time()
+        from x2c.compiler import hardware_files as HF
+        h = HF.make(g, m, name, it, hw, out / "hardware", log.dir / "hardware")
+        rep["hardware"] = {k: h[k] for k in ("ok", "summary", "program", "bitstream", "folder")}
+        log.step("hardware", h["ok"], h["summary"], h, time.time() - t)
+        rep["ok"] = h["ok"]
+        if not h["ok"]:
+            who["A3"] = AP.unused("the crossbar layers are exact; the hardware files failed (see the hardware step)")
+            rep["steps"] = log.steps
+            return _finish(rep, out, log)
+
+    # 9. debug (only on a failure) -----------------------------------------------------------------------------
     if not rep["ok"]:
         t = time.time()
         if failing:
@@ -426,6 +441,7 @@ def main(argv=None):
     ap.add_argument("--model-name", dest="llm_model", default=None, help="one OpenRouter model for every agent")
     ap.add_argument("--a4", dest="a4", action="store_true", default=None, help="run A4's mapping tests even with --llm none (stand-in plan)")
     ap.add_argument("--no-a4", dest="a4", action="store_false", help="skip A4's mapping tests")
+    ap.add_argument("--hardware", action="store_true", help="also write the two files for the chip (needs the chip repo + OSS CAD Suite)")
     ap.add_argument("--suggest", action="store_true", help="A1 compares its choices with the team's file (suggestions only)")
     ap.add_argument("--repair", type=int, default=0, help="on a failure: let the fix agent try (at most N checks; needs git)")
     ap.add_argument("--plant-bug", help="a planted X2 bug (x2c eval a4's list) in every crossbar layer: watch A3 name it")
@@ -440,7 +456,7 @@ def main(argv=None):
         # the repair lane works on a throw-away copy of the code; the flow runs first only when no demo bug is planted
         if not a.demo_bug:
             rep = flow(a.model, a.mapping, a.image, a.seed, a.layers, a.x2, a.llm, a.llm_model, a.a4, a.suggest,
-                       a.plant_bug, a.save_all, a.out)
+                       a.plant_bug, a.save_all, a.out, a.hardware)
             if rep["ok"]:
                 return 0
             if a.plant_bug:
@@ -448,7 +464,7 @@ def main(argv=None):
                 return 1
         return repair(a)
     rep = flow(a.model, a.mapping, a.image, a.seed, a.layers, a.x2, a.llm, a.llm_model, a.a4, a.suggest, a.plant_bug,
-               a.save_all, a.out)
+               a.save_all, a.out, a.hardware)
     return 0 if rep["ok"] else 1
 
 

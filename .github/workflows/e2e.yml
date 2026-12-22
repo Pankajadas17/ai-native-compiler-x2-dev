@@ -8,6 +8,9 @@
 #   6. chain       input -> every layer on the X2 crossbars as the file places it -> host ops -> ... -> final output,
 #                  every op compared with TFLite
 #   7. output      the final output (YOLO: detections + the picture with boxes) vs TFLite
+#      hardware    the two files for the chip, in flow/hardware: 1_efpga_bitstream.bit and 2_crossbar_program.bin (1-bit
+#                  cells), only of an exact run; computed back from disk, and the first jobs run on the real bitstream in
+#                  the chip's fabric simulation
 #   8. debug       ONLY on a failure: A3 names the cause; repair > 0: the fix agent changes the X2-path code in a copy,
 #                  the flow runs again there; a fix that passes is saved as a patch in the download (never merged)
 # llm none = code only (free); mock = free stand-ins; openrouter = each agent's own model, USES the OPENROUTER_API_KEY
@@ -58,6 +61,10 @@ on:
         description: "A4's tests of the mapping file's risky spots"
         type: boolean
         default: true
+      hardware:
+        description: "make the two files for the chip: the eFPGA bitstream and the crossbar program (about 5 minutes more)"
+        type: boolean
+        default: true
       x2:
         description: "crossbar model: auto (bit-level for up to 5 layers, else the equivalent fast one), bit, fast"
         type: choice
@@ -96,6 +103,7 @@ jobs:
       bmsemi: ${{ inputs.bmsemi }}
       flow_opts: >-
         --x2 ${{ inputs.x2 }}
+        ${{ inputs.hardware && '--hardware' || '' }}
         ${{ inputs.repair != '0' && format('--repair {0}', inputs.repair) || '' }}
         ${{ inputs.a4 && '--a4' || '--no-a4' }}
         ${{ inputs.save_all && '--save-all' || '' }}
