@@ -51,3 +51,76 @@ def _restore_agent_reports(tmp_path_factory):
             else:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, p)
+
+
+# ---- G93: the suite runs cleanly on a machine without the optional tools ----------------------------------------
+# A test that needs Yosys, the agents library, the BMsemi_Model clone or the sky130-reram-fpga clone is SKIPPED with
+# the reason when that tool is missing, instead of failing. On GitHub (tools installed) nothing changes: these errors
+# can only appear when a tool is absent.
+import importlib.util
+import os
+import socket
+
+collect_ignore = []
+if importlib.util.find_spec("BMsemi_Model") is None:
+    collect_ignore.append("test_bmsemi.py")          # it imports BMsemi_Model at the top; clone it to run these tests
+
+_MISSING_TOOL = (
+    ("RuntimeError", "Yosys not found"),
+    ("ModuleNotFoundError", "No module named 'agents'"),
+    ("ModuleNotFoundError", "Cannot import BMsemi_"),
+    ("ModuleNotFoundError", "No module named 'BMsemi_Model'"),
+    ("ChipRepoError", "not a sky130-reram-fpga checkout"),
+    ("FileNotFoundError", "BMsemi_Model not found at"),
+    ("HarnessUnavailable", "the agent harness is not installed"),
+)
+
+
+def _missing_tool(excinfo):
+    if excinfo is None:
+        return None
+    name, text = type(excinfo.value).__name__, str(excinfo.value)
+    for kind, needle in _MISSING_TOOL:
+        if name == kind and needle in text:
+            return f"{kind}: {needle} (optional tool not installed here)"
+    return None
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    if rep.failed and call.when in ("setup", "call"):
+        why = _missing_tool(call.excinfo)
+        if why:
+            rep.outcome = "skipped"
+            rep.longrepr = (str(item.path), item.location[1] or 0, f"Skipped: {why}")
+
+
+# Unit tests must never reach the internet (a run once tried openrouter.ai 20 times). Local sockets stay allowed.
+_real_connect = socket.socket.connect
+_LOCAL = ("127.0.0.1", "::1", "localhost", "0.0.0.0")
+
+
+def _guarded_connect(self, address):
+    host = address[0] if isinstance(address, tuple) else None
+    if host is not None and host not in _LOCAL:
+        raise OSError(f"network blocked in tests: {host} (set X2C_TEST_NETWORK=1 to allow)")
+    return _real_connect(self, address)
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    if os.environ.get("X2C_TEST_NETWORK") != "1":
+        for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.delenv(var, raising=False)       # a proxy would hide the real host from the guard
+        monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
+
+
+# Tests must not depend on this machine's git identity (the fix-agent test assumed none was set).
+@pytest.fixture(autouse=True)
+def _no_global_git_identity(monkeypatch, tmp_path_factory):
+    empty = tmp_path_factory.getbasetemp() / "empty_gitconfig"
+    empty.touch()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
