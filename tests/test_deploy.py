@@ -1017,14 +1017,19 @@ def test_the_pipeline_with_agents_adds_the_operators_and_passes_the_model_on(mon
     assert "--llm" not in calls[-1] and "--llm" not in calls[-2]
 
 
-def test_the_e2e_workflow_runs_one_model_through_the_agents():
+def test_the_e2e_workflow_runs_the_flow():
+    """e2e = x2c flow: the model + its mapping file on the crossbars; options pass through; the logs reach the download."""
     wfs = _workflows()
     w = wfs["e2e"]
     assert w["jobs"]["run"]["with"]["run"] == "e2e" and w["concurrency"]["group"] == wfs["agents"]["concurrency"]["group"]
-    assert w[True]["workflow_dispatch"]["inputs"]["model"]["options"] == ["mobilenetv2", "deepgate", "mnist", "yolo26n"]
-    step = next(s for s in wfs["_run"]["jobs"]["run"]["steps"] if s.get("name", "").startswith("End to end"))
-    assert step["if"] == "env.RUN == 'e2e'" and '--llm "$LLM"' in step["run"]
-    assert any("e2e" in str(s.get("if", "")) for s in wfs["_run"]["jobs"]["run"]["steps"] if s.get("name", "").startswith("OSS CAD"))
+    ins = w[True]["workflow_dispatch"]["inputs"]
+    assert len(ins) <= 25 and {"model_file", "mapping", "layers", "llm", "repair", "plant_bug", "demo_bug"} <= set(ins)
+    steps = wfs["_run"]["jobs"]["run"]["steps"]
+    step = next(s for s in steps if s.get("name", "").startswith("Flow:"))
+    assert step["if"] == "env.RUN == 'e2e'" and "x2c flow" in step["run"] and '"${OPTS[@]}"' in step["run"]
+    names = [s.get("name", "") for s in steps]
+    assert names.index("Flow logs into the download and the run page") < names.index("Upload results")
+    assert "--plant-bug" in w["jobs"]["run"]["with"]["flow_opts"] and "--repair" in w["jobs"]["run"]["with"]["flow_opts"]
 
 
 def test_bmsemi_pin_writes_only_a_full_commit_id(tmp_path, monkeypatch):

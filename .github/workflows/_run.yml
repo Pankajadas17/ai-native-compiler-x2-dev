@@ -47,6 +47,12 @@ on:
       map_op:
         type: string
         default: ""
+      mapping:
+        type: string
+        default: ""
+      flow_opts:
+        type: string
+        default: ""
 
 jobs:
   run:
@@ -190,30 +196,27 @@ jobs:
           done
           echo "EXPECT=$EXPECT" >> "$GITHUB_ENV"
           exit $fail
-      - name: "End to end: a BMsemi model -> the agents (A2 operators, A1 mapping, A3 debug) -> the X2 crossbars -> a new input"
+      - name: "Flow: the model + its mapping file -> every layer on the X2 crossbars -> the final output (agents only on a failure)"
         if: env.RUN == 'e2e'
         env:
           OPENROUTER_API_KEY: ${{ inputs.llm == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
           BM_LLM_MODEL: ${{ inputs.llm_model }}
           BM_LLM_IGNORE_PROVIDERS: ${{ vars.BM_LLM_IGNORE_PROVIDERS }}
+          MAPPING: ${{ inputs.mapping }}
+          FLOW_OPTS: ${{ inputs.flow_opts }}
         run: |
           if [ "$LLM" = openrouter ] && [ -z "$OPENROUTER_API_KEY" ]; then
             echo "::error::llm = openrouter needs the OPENROUTER_API_KEY secret"; exit 1
           fi
-          mkdir -p demo_logs
-          BUS=BMsemi_Model/projects/2_building_blocks/TCAM_Search_FPGA/zcu106_tcam_rag_flow/deploy/tcam_yolo_shared_pe/bus.jpg
-          DIGIT=BMsemi_Model/projects/2_building_blocks/Neuromorphic_compiler_V2/artifacts/sample_digit.png
-          M="$MODEL_CHOICE"
-          case "$M" in
-            mnist|mobilenetv2) IMG="${INPUT:-$DIGIT}" ;;
-            yolo26n) IMG="${INPUT:-$BUS}" ;;
-            deepgate) IMG="$INPUT" ;;
-            *) echo "::error::e2e: model must be yolo26n, mobilenetv2, deepgate or mnist (got '$M')"; exit 1 ;;
-          esac
-          echo "EXPECT=reports/chip_chain_report.json,deploy/$M/report.json,reports/pipeline/$M/report.json" >> "$GITHUB_ENV"
+          M="${MODEL_FILE:-$MODEL_CHOICE}"
+          [ "$M" = all ] && M=yolo26n
+          ARGS=("$M" --layers "$LAYERS" --llm "$LLM" --out flow_out)
+          [ -n "$MAPPING" ] && ARGS+=(--mapping "$MAPPING")
+          [ -n "$INPUT" ] && ARGS+=(--image "$INPUT")
+          read -r -a OPTS <<< "$FLOW_OPTS"
+          echo "EXPECT=flow_out/report.json" >> "$GITHUB_ENV"
           set -o pipefail
-          uv run --with pillow --with opencv-python-headless --with ai-edge-litert==2.4.1 \
-            x2c pipeline --model "$M" --llm "$LLM" ${IMG:+--image "$IMG"} 2>&1 | tee "demo_logs/e2e_$M.txt"
+          uv run --with pillow --with pytest --with ai-edge-litert==2.4.1 x2c flow "${ARGS[@]}" "${OPTS[@]}" 2>&1 | tee flow.log
       - name: "Proof: fix agent on a planted bug (free)"
         if: env.RUN == 'proof'
         run: |
@@ -245,6 +248,15 @@ jobs:
       - name: Collect results (summary.md, summary.json, files by area)
         if: always()
         run: python3 tools/collect_results.py --run "$RUN" --out results --expect "${EXPECT:-}"
+      - name: Flow logs into the download and the run page
+        if: always() && env.RUN == 'e2e'
+        run: |
+          mkdir -p results
+          [ -d flow_out ] && cp -r flow_out results/flow
+          [ -f flow.log ] && cp flow.log results/flow_console.txt
+          if [ -f flow_out/logs/run_log.txt ]; then
+            { echo '## x2c flow'; echo; echo '```text'; cat flow_out/logs/run_log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4

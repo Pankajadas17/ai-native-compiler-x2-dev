@@ -334,9 +334,14 @@ def _env(wt):
     return env
 
 
-def run_deploy(wt, workload, extra=(), timeout=1800):
+def run_deploy(wt, workload, extra=(), timeout=1800, cmd=None):
+    """The check the fix must pass: x2c deploy of the workload, or `cmd` (x2c arguments, "{out}" = the output folder;
+    x2c flow uses it) whose report.json has "ok" and "a3"."""
     out = Path(wt) / "deploy" / workload
-    cmd = [sys.executable, "-m", "x2c", "deploy", "--workload", workload, "--out", str(out), *extra]
+    if cmd:
+        cmd = [sys.executable, "-m", "x2c", *[str(c).replace("{out}", str(out)) for c in cmd]]
+    else:
+        cmd = [sys.executable, "-m", "x2c", "deploy", "--workload", workload, "--out", str(out), *extra]
     r = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, env=_env(wt), timeout=timeout)
     rep = {}
     try:
@@ -357,13 +362,13 @@ def run_tests(wt, tests=TESTS, timeout=1800):
     return {"passed": r.returncode == 0, "files": files, "tail": (r.stdout + r.stderr)[-1500:]}
 
 
-def verify(wt, workload, deploy_extra=(), tests=TESTS):
+def verify(wt, workload, deploy_extra=(), tests=TESTS, check_cmd=None):
     g = guard(wt)
     if not g["ok"]:
         return {"ok": False, "guard": g, "why": f"changed files outside the allowed set: {g['outside_allowed']}"}
     if not g["changed"]:
         return {"ok": False, "guard": g, "why": "nothing was changed"}
-    d = run_deploy(wt, workload, deploy_extra)
+    d = run_deploy(wt, workload, deploy_extra, cmd=check_cmd)
     if not d["verified"]:
         return {"ok": False, "guard": g, "deploy": d, "why": "the deploy is still not exact"}
     t = run_tests(wt, tests)
@@ -373,8 +378,9 @@ def verify(wt, workload, deploy_extra=(), tests=TESTS):
 
 # ---------------------------------------------------------------- the agent's tools
 class Session:
-    def __init__(self, wt, workload, a3, deploy_extra=(), tests=TESTS, max_checks=3):
+    def __init__(self, wt, workload, a3, deploy_extra=(), tests=TESTS, max_checks=3, check_cmd=None):
         self.wt, self.workload, self.a3, self.extra, self.tests = Path(wt), workload, a3, tuple(deploy_extra), tests
+        self.check_cmd = check_cmd
         self.max_checks, self.checks, self.edits, self.last_check = max_checks, 0, [], None
 
     def _path(self, p, write=False):
@@ -419,7 +425,7 @@ class Session:
                 if self.checks >= self.max_checks:
                     return {"error": f"run_check may be used {self.max_checks} times; stop and answer"}
                 self.checks += 1
-                v = verify(self.wt, self.workload, self.extra, self.tests)
+                v = verify(self.wt, self.workload, self.extra, self.tests, self.check_cmd)
                 self.last_check = v
                 a3 = ((v.get("deploy") or {}).get("a3") or {})
                 return {"ok": v["ok"], "why": v["why"], "changed": v["guard"]["changed"],
@@ -440,7 +446,7 @@ def end_check(text, used):
 
 # ---------------------------------------------------------------- the whole task
 def fix(workload, llm, root=None, demo_bug=None, deploy_extra=(), push=True, tests=TESTS, max_checks=3, keep=False,
-        say=print):
+        say=print, check_cmd=None):
     root = Path(root or paths.ROOT)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     rec = {"workload": workload, "demo_bug": demo_bug, "started": stamp, "evidence_level": EVIDENCE_LEVEL}
@@ -458,7 +464,7 @@ def fix(workload, llm, root=None, demo_bug=None, deploy_extra=(), push=True, tes
             _git(["commit", "-qam", f"DEMO ONLY: inject the '{demo_bug}' bug (never pushed)"], wt)
             say(f"  demo: '{demo_bug}' bug put into {f} (in the workspace only)")
         say(f"  workspace: {wt} (branch {branch})")
-        d = run_deploy(wt, workload, deploy_extra)
+        d = run_deploy(wt, workload, deploy_extra, cmd=check_cmd)
         rec["deploy_before"] = {"verified": d["verified"], "a3": d["a3"]}
         if d["verified"]:
             rec["status"] = "nothing_to_fix"
@@ -467,14 +473,14 @@ def fix(workload, llm, root=None, demo_bug=None, deploy_extra=(), push=True, tes
         a3 = d["a3"] or {"final_cause": "unknown", "facts": {}}
         say(f"  A3: {a3.get('final_cause')} at {(a3.get('facts') or {}).get('first_failing_step')} "
             f"({(a3.get('facts') or {}).get('where', '?')})")
-        s = Session(wt, workload, a3, deploy_extra, tests, max_checks)
+        s = Session(wt, workload, a3, deploy_extra, tests, max_checks, check_cmd)
         run = harness.run(llm, PROMPT, f"Fix the X2-path code so the deploy of '{workload}' is exact again.",
                           tools=dict(schemas=SCHEMAS, call=s.call), end_check=end_check, max_steps=12,
                           max_model_calls=30)
         rec.update(agent={"answer": harness.parse_json_object(run["text"]), "stopped": run["stopped"],
                           "steps": run["steps"], "llm_error": run["llm_error"], "model": run.get("model"),
                           "cost_usd": run.get("cost_usd")}, edits=s.edits, checks_used=s.checks)
-        final = verify(wt, workload, deploy_extra, tests)             # code's own verdict, not the agent's
+        final = verify(wt, workload, deploy_extra, tests, check_cmd)   # code's own verdict, not the agent's
         rec["final_check"] = {"ok": final["ok"], "why": final["why"], "changed": final["guard"]["changed"]}
         say(f"  final check (by code): {'PASS' if final['ok'] else 'FAIL'}: {final['why']}")
         if not final["ok"]:

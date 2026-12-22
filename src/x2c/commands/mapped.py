@@ -90,16 +90,43 @@ def feature_grid(y, n=16):
     return grid
 
 
-def run_layer(g, op, Lm, it, hw, x2="bit"):
-    """One layer as its mapping says. Returns (report row, output int8, {crossbar name: cells})."""
+def fault_sums(fault, A, B):
+    """A planted X2 bug (verification/x2_checks: fn(A, B) -> {"output"}) on one fold's matrix product, computed exactly
+    with NumPy instead of BMsemi's per-row simulator (the same values, fast enough for a whole YOLO26n layer)."""
+    import x2c.verification.x2_checks as F
+    real = F.x2_matmul_report
+    F.x2_matmul_report = lambda a, b: {"output": np.asarray(a, dtype=np.float64) @ np.asarray(b, dtype=np.float64)}
+    want = (np.shape(A)[0], np.shape(B)[1])
+    try:
+        try:
+            o = np.rint(np.asarray(fault(A, B)["output"], dtype=np.float64)).astype(np.int64)
+        except ValueError:          # the bug breaks the product itself (shapes no longer fit): every value is wrong
+            return np.asarray(A, dtype=np.int64) @ np.asarray(B, dtype=np.int64) + 1
+        # a bug that changes the shape (e.g. a transposed result): the values land in the wrong places
+        return o if o.shape == want else np.resize(o.reshape(-1), want)
+    finally:
+        F.x2_matmul_report = real
+
+
+def run_layer(g, op, Lm, it, hw, x2="bit", x_in=None, y_ref=None, fault=None, keep=None):
+    """One layer as its mapping says. Returns (report row, output int8, {crossbar name: cells}).
+    x_in: the layer's input (H, W, C) int8 (default: TFLite's tensor, from the interpreter `it`); y_ref: the output to
+    compare with (default TFLite's; None with an x_in of your own and no `it` = no comparison). fault: a planted X2 bug
+    applied to every fold's product (x2c flow --plant-bug, A4's self-check). keep: a dict that gets "acc" (the
+    crossbar accumulators, P x K, before zero-point correction and bias) and "golden_acc" (the same, exact integers)."""
     import x2c.compiler.x2 as xp
     import x2c.verification.tflite as T
-    src = op.inputs[2] if op.type == "TRANSPOSE_CONV" else op.inputs[0]
-    x_in = it.get_tensor(src)
+    if x_in is None:
+        src = op.inputs[2] if op.type == "TRANSPOSE_CONV" else op.inputs[0]
+        x_in = it.get_tensor(src)
+        if y_ref is None:
+            y_ref = np.asarray(it.get_tensor(op.outputs[0]))
+    x_in = np.asarray(x_in)
     x_in = x_in[0] if x_in.ndim == 4 else x_in
-    y_ref = np.asarray(it.get_tensor(op.outputs[0]))
-    if y_ref.ndim == 4 and y_ref.shape[0] == 1:
-        y_ref = y_ref[0]                                        # one picture: (H, W, K)
+    if y_ref is not None:
+        y_ref = np.asarray(y_ref)
+        if y_ref.ndim == 4 and y_ref.shape[0] == 1:
+            y_ref = y_ref[0]                                    # one picture: (H, W, K)
     Lh = T.conv_layer(g, op, x_in, compute=False)           # host side: patches, bias, requantisation (as the deploy)
     attrs, W, u = Lh["attrs"], Lh["w"], Lh["u"]
     K, groups = attrs["K"], attrs["groups"]
@@ -107,7 +134,7 @@ def run_layer(g, op, Lm, it, hw, x2="bit"):
     per = Lm["filters_per_pe"]
     if groups > 1:
         per = max(Kg, per // Kg * Kg)                          # a PE holds whole groups (depthwise: 1 filter each)
-    sums, pes, cells, t0 = [], [], {}, time.time()
+    sums, gold, pes, cells, t0 = [], [], [], {}, time.time()
     nb = hw["x2"]["blocks"]
     fab = int(hw["x2"].get("fabric_bels") or 2)                 # the crossbars on the fabricated chip (G92)
     rf, cluster = Lm["row_fold"], Lm["cluster"]
@@ -131,11 +158,29 @@ def run_layer(g, op, Lm, it, hw, x2="bit"):
             a.update(K=n, C=n // Kg, groups=n // Kg)
             folds.append((0, xp.pack_layer(f"{Lm['name']}_PE{p}", a, W[lo:hi], hw), u[:, lo // Kg:hi // Kg]))
         total = np.zeros((u.shape[0], n), dtype=np.int64)
+        exact = np.zeros((u.shape[0], n), dtype=np.int64)
+        fold_w = []                                             # each fold's weights as a matrix (rows x filters)
+        if groups == 1:
+            for f in range(len(folds)):
+                a0, a1 = f * rf, min(u.shape[2], (f + 1) * rf)
+                fold_w.append(W[lo:hi].reshape(n, -1)[:, a0:a1].T)
         tiles_per_fold = max(len(pk.cells) for _, pk, _ in folds)
         width = min(cluster, len(folds)) * tiles_per_fold        # this PE's crossbars at once
         ids, weak, nz, rows_used = [], [], [], []
         for f, pk, uu in folds:
-            total += np.asarray(run_one(pk, uu), dtype=np.int64)
+            if groups == 1:
+                A, B = np.asarray(uu)[:, 0, :].astype(np.int64), fold_w[f].astype(np.int64)
+                exact += A @ B
+                total += fault_sums(fault, A, B) if fault else np.asarray(run_one(pk, uu), dtype=np.int64)
+            else:                                               # depthwise: one channel per filter
+                for c in range(n):
+                    A = np.asarray(uu)[:, c // Kg, :].astype(np.int64)
+                    B = W[lo + c].reshape(-1, 1).astype(np.int64)
+                    exact[:, c:c + 1] += A @ B
+                    if fault:
+                        total[:, c:c + 1] += fault_sums(fault, A, B)
+                if not fault:
+                    total += np.asarray(run_one(pk, uu), dtype=np.int64)
             base = slot + (f % max(1, min(cluster, len(folds)))) * tiles_per_fold
             for t, c in enumerate(pk.cells):
                 cid = (base + t) % nb
@@ -148,6 +193,7 @@ def run_layer(g, op, Lm, it, hw, x2="bit"):
             rows_used.append(int(sum(e[5] for tile in pk.placement for e in tile)))
         slot += width
         sums.append(total)
+        gold.append(exact)
         pes.append({"pe": p, "filters": [lo, hi - 1], "crossbars": ids, "folds": len(folds),
                     "folds_at_once": max(1, min(cluster, len(folds))),
                     "waves": math.ceil(len(folds) / max(1, min(cluster, len(folds)))),
@@ -156,9 +202,18 @@ def run_layer(g, op, Lm, it, hw, x2="bit"):
                     "weak_cells_14_15": sum(weak) if hw["x2"]["cell_bits"] == 4 else None,
                     "input_passes": -(-8 // folds[0][1].input_split_bits)})
     acc = np.concatenate(sums, axis=1)
+    if keep is not None:
+        keep["acc"], keep["golden_acc"] = acc, np.concatenate(gold, axis=1)
     corr = -(128 + Lh["zp_in"]) * W.reshape(K, -1).sum(axis=1) + Lh["bias"]
-    y = T.requantize(Lh, acc + corr).astype(np.int8).reshape(y_ref.shape)
-    differ = int((y != y_ref).sum())
+    y = T.requantize(Lh, acc + corr).astype(np.int8)
+    if y_ref is not None:
+        y = y.reshape(y_ref.shape)
+        differ = int((y != y_ref).sum())
+    else:                                                       # no reference given: compare with the exact integers
+        y_gold = T.requantize(Lh, np.concatenate(gold, axis=1) + corr).astype(np.int8)
+        differ = int((y != y_gold).sum())
+        shape = tuple(Lh["out_shape"])
+        y = y.reshape(shape[1:] if len(shape) == 4 and shape[0] == 1 else shape)
     used = slot                                                 # crossbars in use at once (all PEs, one wave)
     waves = max(x["waves"] for x in pes)
     row = {"layer": None, "name": Lm["name"], "model_op": op.index, "op_type": op.type,
