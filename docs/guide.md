@@ -794,3 +794,17 @@ The lint rules are in `pyproject.toml` (`[tool.ruff.lint]`); the code passes the
 fixtures imported by name. A command may need BMsemi_Model, the chip tools or an API key to run, never to show its
 help: modules that use BMsemi import it when a function is first called (`verification/x2_checks.py`,
 `frontend/bmsemi_models.py`), still with no silent fallback.
+
+
+## Replay cache for the agents (G94)
+
+A real model costs money and answers a little differently every time. With the replay cache, every answer from the
+model provider (OpenRouter or Groq) is saved on disk, keyed by the exact request (model, prompt, tools, settings). The
+same request later gets the saved answer: no cost, no network, an identical result. Off unless you set it.
+
+    export BM_LLM_REPLAY=record      # call the model and save every answer (uses the API key)
+    export BM_LLM_REPLAY=replay      # saved answers only; a new request stops with a clear error, never calls (no key needed)
+    export BM_LLM_REPLAY=auto        # saved answer if there is one, else call and save
+    export BM_LLM_REPLAY_DIR=reports/llm_replay   # where the answers are kept (the default)
+
+The API key is never saved, and an error answer (429, 5xx) is never saved, so it is retried next time.

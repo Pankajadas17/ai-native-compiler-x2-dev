@@ -2617,3 +2617,97 @@ def test_a3_is_told_which_diagnosis_each_cause_needs():
         line = next(l for l in DEBUG_PROMPT.splitlines() if l.strip().startswith(f"- {k}:"))
         assert all(c in line for c in v["categories"]), k
     assert "do not stretch the nearest entry" in DEBUG_PROMPT
+
+
+# ====================================================================================================
+# G94: replay cache for the agents' model calls (BM_LLM_REPLAY = record | replay | auto; off by default)
+# ====================================================================================================
+def _replay_req(body):
+    import httpx
+    return httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions", content=json.dumps(body).encode())
+
+
+def test_replay_records_then_answers_without_calling(tmp_path, monkeypatch):
+    import httpx
+    from x2c.agents import replay
+    monkeypatch.setenv("BM_LLM_REPLAY_DIR", str(tmp_path / "cache"))
+    calls = []
+
+    def provider(request):
+        calls.append(1)
+        return httpx.Response(200, json={"answer": len(calls)})
+    rec = replay.ReplayTransport(httpx.MockTransport(provider), "record")
+    first = rec.handle_request(_replay_req({"model": "m", "messages": [1]}))
+    assert json.loads(first.read()) == {"answer": 1} and len(calls) == 1
+    rep = replay.ReplayTransport(httpx.MockTransport(provider), "replay")
+    again = rep.handle_request(_replay_req({"messages": [1], "model": "m"}))          # same JSON, other key order
+    assert json.loads(again.read()) == {"answer": 1} and len(calls) == 1               # no provider call
+    with pytest.raises(replay.ReplayMissing, match="BM_LLM_REPLAY=record"):
+        rep.handle_request(_replay_req({"model": "m", "messages": [2]}))                # a new prompt is never sent
+    auto = replay.ReplayTransport(httpx.MockTransport(provider), "auto")
+    auto.handle_request(_replay_req({"model": "m", "messages": [3]}))
+    auto.handle_request(_replay_req({"model": "m", "messages": [3]}))
+    assert len(calls) == 2                                                             # auto: called once, then saved
+
+
+def test_replay_never_saves_an_error_or_the_key(tmp_path, monkeypatch):
+    import httpx
+    from x2c.agents import replay
+    monkeypatch.setenv("BM_LLM_REPLAY_DIR", str(tmp_path / "cache"))
+    t = replay.ReplayTransport(httpx.MockTransport(lambda r: httpx.Response(429, json={"error": "busy"})), "record")
+    req = _replay_req({"model": "m"})
+    req.headers["Authorization"] = "Bearer sk-secret"
+    assert t.handle_request(req).status_code == 429
+    assert not (tmp_path / "cache").exists()                                           # an error is retried, not replayed
+    ok = replay.ReplayTransport(httpx.MockTransport(lambda r: httpx.Response(200, json={})), "record")
+    ok.handle_request(req)
+    assert "sk-secret" not in "".join(p.read_text() for p in (tmp_path / "cache").glob("*.json"))
+
+
+def test_replay_is_off_unless_asked_and_rejects_a_typo(monkeypatch):
+    from x2c.agents import replay
+    monkeypatch.delenv("BM_LLM_REPLAY", raising=False)
+    assert replay.mode() is None and replay.sync_http_client() is None and replay.async_http_client() is None
+    monkeypatch.setenv("BM_LLM_REPLAY", "recrod")
+    with pytest.raises(ValueError, match="record, replay, auto"):
+        replay.mode()
+
+
+@_mark_agent_harness_0
+def test_a_recorded_agent_run_replays_identically_without_the_model(xx__agent_harness, tmp_path, monkeypatch):
+    """The whole agent (SDK, tools, end-of-turn check) runs twice: the second time the model server is gone and the
+    same answers come from the cache, so the result is identical and nothing is sent."""
+    r, jd = xx__agent_harness
+    monkeypatch.setenv("BM_LLM_REPLAY_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("BM_LLM_REPLAY", "record")
+    with FakeModel(chain([answer("bitstream_not_loaded")])) as fm:
+        url = fm.url
+        first = run_chain_debug_agent(h.OpenRouter(model="fake", base_url=url), "add8_sat", r, jd)
+        sent = len(fm.requests)
+    assert sent >= 2 and first["final_cause"] == "bitstream_not_loaded"
+    monkeypatch.setenv("BM_LLM_REPLAY", "replay")                                      # the server is shut down now
+    again = run_chain_debug_agent(h.OpenRouter(model="fake", base_url=url), "add8_sat", r, jd)
+    keys = ("final_cause", "final_cause_source", "steps", "validated", "model")
+    assert {k: again[k] for k in keys} == {k: first[k] for k in keys}
+
+
+@_mark_agent_harness_0
+def test_the_spending_cap_covers_the_whole_task_with_its_fallback_models(xx__agent_harness):
+    """G95: model a spends $0.60 and then fails; the fallback b would spend $0.60 more. The cap is $1 for the TASK, so
+    b is stopped after its first call (before: each model had its own $1, and the task could spend about $2-3)."""
+    r, jd = xx__agent_harness
+    seen = []
+
+    def script(messages, request):
+        seen.append(request["model"])
+        if request["model"] == "a" and seen.count("a") > 1:
+            return ("http", 500, {"error": {"message": "upstream error", "code": 500}})
+        if "chain_evidence" not in calls_so_far(messages):
+            return ("tool", "chain_evidence", {"op": "add8_sat"})
+        return ("text", answer("bitstream_not_loaded"))
+    price = (40000.0, 40000.0)                     # 10 in + 5 out tokens per call = $0.60 per call
+    with FakeModel(script, prices={"a": price, "b": price}) as fm:
+        d = run_chain_debug_agent(h.OpenRouter(model="a", fallbacks=("b",), base_url=fm.url, api_retries=0, max_usd=1.0,
+                                               groq_fallback=False), "add8_sat", r, jd)
+    assert seen.count("b") == 1 and d["stopped"] == "budget_reached"
+    assert 1.0 < d["cost_usd"] < 1.3

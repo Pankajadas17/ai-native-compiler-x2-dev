@@ -1388,3 +1388,15 @@ def test_every_planted_bug_has_a_plain_description():
               "HOLDOUT_swap_first_two_columns", "HOLDOUT_int8_wraparound", "HOLDOUT_zero_last_row",
               "LATENT_wrap16", "LATENT_long_k", "LATENT_int8_min_clamp"] + [l for l, _ in f.EXTENDED]
     assert all(f.planted(l) != "(no description)" for l in labels), [l for l in labels if f.planted(l) == "(no description)"]
+
+
+def test_full_with_every_model_does_not_deploy_yolo_or_mnist_twice():
+    """G94: in full with model = all, the Model step deploys and runs YOLO26n and MNIST on the same pictures, so the
+    demo steps for them are skipped there (they still run in demo, and in full with one chosen model)."""
+    steps = {s.get("name", ""): s for s in _workflows()["_run"]["jobs"]["run"]["steps"]}
+    for name in ("Demo: YOLO26n deployed from the team's .tflite", "Demo: YOLO26n on a photo (the team's bus.jpg)",
+                 "Demo: MNIST on the team's sample digit"):
+        cond = steps[name]["if"].replace(" ", "")
+        assert "env.RUN=='demo'" in cond and "env.MODEL_CHOICE!='all'" in cond and "failure()" in cond, name
+    tcam = steps["Demo: TCAM search on the two X2 blocks (the team's bus.jpg)"]["if"]
+    assert "MODEL_CHOICE" not in tcam                       # TCAM's demo uses --sim, unlike the Model step: it stays
