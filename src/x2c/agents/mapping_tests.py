@@ -174,7 +174,7 @@ def plan(llm, g, m, hw, log_path=None):
             return {"results": [{k: v for k, v in x.items() if k != "why"} for x in r]}
         return {"error": f"unknown tool {name}"}
 
-    log = h.jsonl_logger(log_path) if log_path else None
+    log = h.jsonl_logger(log_path, full=True) if log_path else None
     run = h.run(llm, PROMPT, "Design tests for this mapping file.", tools=dict(schemas=SCHEMAS, call=call),
                 max_steps=8, max_model_calls=20, log=log,
                 end_check=lambda text, used: (None if "run_tests" in used and h.parse_json_object(text) is not None

@@ -68,6 +68,13 @@ def test_the_flow_runs_a_model_without_a_team_file_exactly(tmp_path):
     assert names == ["inputs", "mapping", "check", "reference", "a4-tests", "chain", "output"]
     assert (logs / "run_log.txt").read_text().count("PASS") == 7 and len(list((logs / "steps").glob("*.json"))) == 7
     assert (logs / "layers" / "layer1.json").exists() and (logs / "layers" / "layer1" / "input_int8.npy").exists()
+    page = (logs / "agents" / "AGENTS.md").read_text()            # every run says what each agent did, stand-ins included
+    assert "No AI model was called" in page and "A1: step by step" in page and "A4: step by step" in page
+    assert not rep["agents"]["A2"]["used"] and not rep["agents"]["A3"]["used"] and rep["agents"]["A1"]["used"]
+    for f in ("a1_mapping.jsonl", "a4_mapping_tests.jsonl"):
+        ev = [json.loads(x) for x in (logs / "agents" / f).read_text().splitlines()]
+        assert ev[0]["kind"] == "asked" and "stand-in" in ev[0]["who"] and ev[-1]["kind"] == "answer"
+        assert any(e["kind"] == "tool_call" and e["code_answered"] for e in ev)
     assert (tmp_path / "mapping" / "mnist_cnn_x2c.m").exists() and json.loads((tmp_path / "report.json").read_text())["ok"]
 
 
@@ -121,3 +128,65 @@ def test_a_fault_changes_the_crossbar_sums_but_not_the_exact_ones():
     row2, _, _ = run_layer(g, op, m["layers"][0], None, hw, "fast", x_in=x, fault=F.sign_flip, keep=keep2)
     assert row["exact"] and (keep["acc"] == keep["golden_acc"]).all()
     assert (keep2["acc"] == -keep2["golden_acc"]).all() and (keep2["golden_acc"] == keep["golden_acc"]).all()
+
+
+def test_a4_without_an_answer_falls_back_to_the_code_s_tests(tmp_path, monkeypatch):
+    """A model that is down must not turn an exact run into a failure; the log says why the fallback was used."""
+    from x2c.agents import mapping_tests as MT
+    from x2c.agents.llm import LLMUnavailable
+    from x2c.commands.flow import flow
+
+    class Down:
+        def start(self, *a, **k):
+            raise LLMUnavailable("no host answered")
+    monkeypatch.setattr(MT, "MockMappingTestLLM", Down)
+    rep = flow(str(MNIST), llm="mock", out=tmp_path)
+    assert rep["ok"] and "no host answered" in rep["a4"]["fallback"] and rep["a4"]["tests"] > 0
+    assert "no host answered" in (tmp_path / "logs" / "agents" / "AGENTS.md").read_text()
+
+
+def test_the_team_s_model_given_as_a_file_uses_the_team_s_mapping():
+    """x2c must never write its own mapping for a model the team has mapped, however the model is named."""
+    import x2c.compiler.maestro as M
+    from x2c.frontend.bmsemi_models import TEAM_TFLITE
+    assert M.mapping_for("some/folder/" + TEAM_TFLITE["yolo26n"].split("/")[-1]) == M.mapping_for("yolo26n") != None  # noqa: E711
+
+
+@pytest.mark.parametrize("model", [MNIST, MOBILENET])
+def test_the_crossbar_program_file_alone_reproduces_every_layer(model, tmp_path):
+    """2_crossbar_program.bin read back from disk: its cells give TFLite's values in every layer (1-bit cells)."""
+    import x2c.compiler.maestro as M
+    import x2c.frontend.sources as S
+    import x2c.verification.tflite as T
+    from x2c.compiler import hardware_files as H
+    from x2c.compiler import mapping_writer as MW
+    g, hw = S.load(model), _hw()
+    m = M.parse(MW.write(g, "net", hw)["text"])
+    it = T.interpreter(str(model))
+    T.run_model(it, T.model_input(it, seed=3))
+    r = H.make(g, m, "net", it, hw, tmp_path / "hardware", tmp_path / "logs")
+    assert all(x["differ"] == 0 for x in r["layers"]) and len(r["layers"]) == len(m["layers"])
+    assert r["program"]["cell_bits"] == 1 and "2_crossbar_program.bin" in (tmp_path / "hardware" / "README.md").read_text()
+    if "error" in r["bitstream"]:                               # no chip tools here: said plainly, never a pass
+        assert not r["ok"] and not (tmp_path / "hardware" / "1_efpga_bitstream.bit").exists()
+    else:
+        assert r["ok"] and (tmp_path / "hardware" / "1_efpga_bitstream.bit").stat().st_size == r["bitstream"]["bytes"]
+        assert r["replay"]["reads_equal"] == r["replay"]["reads"] > 0
+
+
+def test_a_damaged_program_file_is_caught(tmp_path):
+    import x2c.compiler.maestro as M
+    import x2c.frontend.sources as S
+    from x2c.compiler import hardware_files as H
+    from x2c.compiler import mapping_writer as MW
+    g, hw = S.load(MNIST), _hw()
+    H.write(g, M.parse(MW.write(g, "net", hw)["text"]), {**hw, "x2": {**hw["x2"], "cell_bits": 1}}, tmp_path, 63)
+    f = tmp_path / H.PROGRAM
+    good = H.read(tmp_path, hw)[1]
+    data = bytearray(f.read_bytes())
+    data[0] ^= 3                                                # the first cell write: RESET <-> SET
+    f.write_bytes(bytes(data))
+    assert (H.read(tmp_path, hw)[1][0] != good[0]).any()
+    f.write_bytes(bytes(data[:-4]))
+    with pytest.raises(ValueError, match="cut or damaged"):
+        H.read(tmp_path, hw)

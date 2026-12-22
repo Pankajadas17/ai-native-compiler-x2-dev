@@ -1023,13 +1023,17 @@ def test_the_e2e_workflow_runs_the_flow():
     w = wfs["e2e"]
     assert w["jobs"]["run"]["with"]["run"] == "e2e" and w["concurrency"]["group"] == wfs["agents"]["concurrency"]["group"]
     ins = w[True]["workflow_dispatch"]["inputs"]
-    assert len(ins) <= 25 and {"model_file", "mapping", "layers", "llm", "repair", "plant_bug", "demo_bug"} <= set(ins)
+    assert len(ins) <= 25 and {"model_file", "mapping", "layers", "llm", "repair"} <= set(ins)
+    assert not {"plant_bug", "demo_bug", "suggest"} & set(ins) and ins["repair"]["default"] == "2"
     steps = wfs["_run"]["jobs"]["run"]["steps"]
     step = next(s for s in steps if s.get("name", "").startswith("Flow:"))
     assert step["if"] == "env.RUN == 'e2e'" and "x2c flow" in step["run"] and '"${OPTS[@]}"' in step["run"]
     names = [s.get("name", "") for s in steps]
     assert names.index("Flow logs into the download and the run page") < names.index("Upload results")
-    assert "--plant-bug" in w["jobs"]["run"]["with"]["flow_opts"] and "--repair" in w["jobs"]["run"]["with"]["flow_opts"]
+    assert "--plant-bug" not in w["jobs"]["run"]["with"]["flow_opts"] and "--demo-bug" not in w["jobs"]["run"]["with"]["flow_opts"]
+    assert "--hardware" in w["jobs"]["run"]["with"]["flow_opts"] and ins["hardware"]["default"] is True
+    assert "e2e" in next(s for s in steps if s.get("name", "").startswith("FABulous"))["if"]
+    assert "--repair" in w["jobs"]["run"]["with"]["flow_opts"]
 
 
 def test_bmsemi_pin_writes_only_a_full_commit_id(tmp_path, monkeypatch):

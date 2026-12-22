@@ -101,7 +101,7 @@ jobs:
       - name: Python environment (uv)
         run: uv sync --locked --all-extras
       - name: FABulous (tile Verilog for the configured-fabric stage)
-        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
+        if: env.RUN == 'e2e' || env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
         run: |
           PKG=$(uv run python -c "from x2c.verification.fabric_sim import FABULOUS_PIP; print(FABULOUS_PIP)")
           python3 -m venv /tmp/fabenv
@@ -254,9 +254,27 @@ jobs:
           mkdir -p results
           [ -d flow_out ] && cp -r flow_out results/flow
           [ -f flow.log ] && cp flow.log results/flow_console.txt
-          if [ -f flow_out/logs/run_log.txt ]; then
-            { echo '## x2c flow'; echo; echo '```text'; cat flow_out/logs/run_log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          # the chip tools' own logs (synthesis, place and route, bitstream) beside the flow's
+          for f in chip_build/x2_engine2/*.log chip_build/x2_engine2/flow_report.json chip_build/x2_engine2/bitstream_audit.json; do
+            if [ -f "$f" ] && [ -d results/flow/logs ]; then mkdir -p results/flow/logs/hardware/chip_tools; cp "$f" results/flow/logs/hardware/chip_tools/; fi
+          done
+          # one page to start from, in the download and on the run page
+          {
+            echo '# What is in this download'; echo
+            for row in "hardware/1_efpga_bitstream.bit|chip file 1: configures the eFPGA" \
+                       "hardware/2_crossbar_program.bin|chip file 2: the model on the crossbars" \
+                       "output/result.png|the picture with the detections" "output/detections.json|the detections as data" \
+                       "output/output.npy|the model's final output" "mapping|the mapping file that ran" \
+                       "logs/run_log.txt|every step, in order" "logs/steps|every step in detail" \
+                       "logs/layers|every crossbar layer" "logs/ops.json|every operation compared with TFLite" \
+                       "logs/agents/AGENTS.md|what each agent did, and the full agent logs beside it" \
+                       "logs/hardware|how the two chip files were built and checked"; do
+              if [ -e "results/flow/${row%%|*}" ]; then echo "- \`flow/${row%%|*}\`: ${row#*|}"; else echo "- (not made in this run) \`flow/${row%%|*}\`: ${row#*|}"; fi
+            done
+            if [ -f results/flow/logs/run_log.txt ]; then echo; echo '## Every step'; echo; echo '```text'; cat results/flow/logs/run_log.txt; echo '```'; fi
+            if [ -f results/flow/logs/agents/AGENTS.md ]; then echo; cat results/flow/logs/agents/AGENTS.md; fi
+          } > results/START_HERE.md
+          cat results/START_HERE.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4

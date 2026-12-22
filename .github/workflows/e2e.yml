@@ -1,17 +1,21 @@
 # Actions -> e2e -> Run workflow. ONE run, in order (x2c flow; every step logged):
 #   1. inputs      the model (.tflite), its mapping file, the input picture
 #   2. mapping     the team's file (config/mappings); a model without one: x2c writes one (baseline, or A1 with an LLM,
-#                  every choice checked by code), clearly marked; suggest = A1 compares its choices with the team's file
+#                  every choice checked by code), clearly marked. The team's file is followed as given, never changed
 #   3. check       the file is legal on the crossbars and matches the model layer by layer (else: stop, which layer, why)
 #   4. reference   TFLite's interpreter on the input: every tensor
 #   5. a4-tests    A4 tests the file's risky spots on the crossbar model (and against 29 planted bugs)
 #   6. chain       input -> every layer on the X2 crossbars as the file places it -> host ops -> ... -> final output,
 #                  every op compared with TFLite
 #   7. output      the final output (YOLO: detections + the picture with boxes) vs TFLite
+#      hardware    the two files for the chip, in flow/hardware: 1_efpga_bitstream.bit and 2_crossbar_program.bin (1-bit
+#                  cells), only of an exact run; computed back from disk, and the first jobs run on the real bitstream in
+#                  the chip's fabric simulation
 #   8. debug       ONLY on a failure: A3 names the cause; repair > 0: the fix agent changes the X2-path code in a copy,
 #                  the flow runs again there; a fix that passes is saved as a patch in the download (never merged)
 # llm none = code only (free); mock = free stand-ins; openrouter = each agent's own model, USES the OPENROUTER_API_KEY
 # secret, and only when an agent runs (a few cents). Evidence: x2c's X2 crossbar model + TFLite; NOT silicon.
+# No planted bugs here: a normal run debugs only a real failure. The proof on planted bugs is the agents workflow.
 # Download: results-e2e-<n> -> flow/ (report.json, logs/run_log.txt, logs/steps, logs/layers, logs/agents, output/).
 name: e2e
 
@@ -52,25 +56,15 @@ on:
         description: "on a failure, let the fix agent try (number of checks; 0 = diagnose only)"
         type: choice
         options: ["0", "1", "2"]
-        default: "0"
+        default: "2"
       a4:
         description: "A4's tests of the mapping file's risky spots"
         type: boolean
         default: true
-      suggest:
-        description: "A1 compares its own choices with the team's mapping file (suggestions only)"
+      hardware:
+        description: "make the two files for the chip: the eFPGA bitstream and the crossbar program (about 5 minutes more)"
         type: boolean
-        default: false
-      plant_bug:
-        description: "demo: a planted X2 bug in every crossbar layer, to watch A3 name it (none = a normal run)"
-        type: choice
-        options: [none, sign_flip, off_by_one, doubled, transposed_output, EXT_rows_beyond_16_lost, EXT_negative_bank_lost, EXT_input_lsb_lost]
-        default: none
-      demo_bug:
-        description: "demo: a known code bug in a throw-away copy, for A3 + the fix agent (none = a normal run; use with layers = 1)"
-        type: choice
-        options: [none, sign, offset]
-        default: none
+        default: true
       x2:
         description: "crossbar model: auto (bit-level for up to 5 layers, else the equivalent fast one), bit, fast"
         type: choice
@@ -109,9 +103,7 @@ jobs:
       bmsemi: ${{ inputs.bmsemi }}
       flow_opts: >-
         --x2 ${{ inputs.x2 }}
+        ${{ inputs.hardware && '--hardware' || '' }}
         ${{ inputs.repair != '0' && format('--repair {0}', inputs.repair) || '' }}
         ${{ inputs.a4 && '--a4' || '--no-a4' }}
-        ${{ inputs.suggest && '--suggest' || '' }}
-        ${{ inputs.plant_bug != 'none' && format('--plant-bug {0}', inputs.plant_bug) || '' }}
-        ${{ inputs.demo_bug != 'none' && format('--demo-bug {0}', inputs.demo_bug) || '' }}
         ${{ inputs.save_all && '--save-all' || '' }}

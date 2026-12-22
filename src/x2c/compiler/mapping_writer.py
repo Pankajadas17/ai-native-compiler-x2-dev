@@ -187,7 +187,7 @@ def write(g, name, hw, llm=None, log_path=None):
     if llm is not None:
         from x2c.agents import llm as h
         s = _Session(layers, base, hw)
-        log = h.jsonl_logger(log_path) if log_path else None
+        log = h.jsonl_logger(log_path, full=True) if log_path else None
         run = h.run(llm, PROMPT, f"Propose cheaper legal mappings for the {len(layers)} layers of {name}.",
                     tools=dict(schemas=SCHEMAS, call=s.call), max_steps=12, max_model_calls=30, log=log,
                     end_check=lambda text, used: (None if "layers" in used and h.parse_json_object(text) is not None
