@@ -704,7 +704,7 @@ steps themselves live once, in `.github/workflows/_run.yml`, which the others ca
 |:--|:--|:--|
 | **1 · Quick check (tests)** | After any change: the whole test suite, free, about 10 minutes | none |
 | **2 · Full check (before merging)** | Before merging into main: the pipeline (13 stages), the demos, every team model end to end, then the tests. Free | agents (also prove the agents on planted bugs: no / mock / openrouter, paid), bmsemi (pinned / latest) |
-| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
+| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run), `coverage` (where every op runs, and which new eFPGA blocks A2 could add). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
 | **4 · Agents proof (planted bugs)** | Measure A1-A4 on planted bugs, separate from every normal run | llm (mock free / openrouter paid), repeat |
 | **5 · Compare LLMs (benchmark)** | The same A1-A4 tasks for several hosted models, to choose a model per agent (see `benchmarks/README.md`) | mode, from_run (logs), confirm (paid), model, agents, repeat, max_usd |
 
@@ -826,3 +826,26 @@ answer stays `unknown`. A model's proof is always checked again by code.
 Experiments: clipped(lo, hi), wrapped(bits), swapped_columns(i, j), swapped_rows(i, j), zeroed_row(row),
 zeroed_column(col), running_sum(axis), rows_late(by) (`src/x2c/verification/experiments.py`).
 Evidence level: the report's numbers from the Python X2 model; NOT RTL, NOT silicon.
+
+
+## Where a model runs on the chip: x2c coverage (G98)
+
+For any fully INT8 `.tflite` model, every operation gets one place:
+
+| Runs on | What goes there |
+|---|---|
+| X2 crossbars | the matrix ops: CONV_2D, DEPTHWISE_CONV_2D, FULLY_CONNECTED, TRANSPOSE_CONV |
+| eFPGA epilogue | after an X2 op: its requantization and the element-wise op right after it (SiLU, RELU, ...), as the layer's 256-byte table. The per-layer numbers are data loaded at run time (`hardware/rtl/x2_epilogue.v`), so one bitstream serves every model |
+| eFPGA existing block | `max8` (MAX_POOL_2D, MAXIMUM, REDUCE_MAX), `add8_sat` (an ADD whose inputs and output share one scale) |
+| data movement | reshape, concat, pad, slice ...: no arithmetic |
+| host computer | the rest |
+
+For the host ops it lists the new eFPGA blocks that would take them over (for example `add8_rescale` for ADDs with
+different scales) and how many ops each covers. That is A2's work list: A2 writes a block only for such a gap, and the
+Yosys checks and the equivalence proof decide.
+
+    x2c coverage yolo26n                 # 440 ops: X2 102, epilogue 174, blocks 8, data 108, host 48
+    x2c coverage path/to/model.tflite
+
+On GitHub: **3 · Run a model**, task = `coverage`. Report: `reports/coverage/<model>/COVERAGE.md` and `coverage.json`.
+Evidence: the model file's graph and numbers; where an op can run, not a measurement of the chip.

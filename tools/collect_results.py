@@ -22,6 +22,7 @@ MAX_BYTES = 25_000_000          # a file larger than this is listed, not copied 
 # area -> (what it is, source globs relative to the project folder)
 AREAS = {
     "pipeline": ("x2c pipeline: stage table, logs, chip status", ["reports/pipeline/**/*"]),
+    "coverage": ("x2c coverage: where every op of a model runs, and A2's work list (G98)", ["reports/coverage/**/*"]),
     "tests": ("pytest: JUnit XML and the console log", ["reports/tests/*"]),
     "models": ("deployment bundles: plan, host program, cells, expected outputs, chip program, runs, simulations",
                ["deploy/**/*"]),

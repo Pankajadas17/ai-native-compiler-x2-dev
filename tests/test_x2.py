@@ -1713,3 +1713,59 @@ def test_any_model_runs_on_the_crossbars_from_its_own_mapping_file(tmp_path):
     (tmp_path / "kmv2.m").write_text(bad)
     with pytest.raises(SystemExit, match="cannot run"):
         Mp.run(str(tfl), "53", str(img), out=tmp_path / "o2")
+
+
+# ====================================================================================================
+# G98: x2c coverage: where every op of an INT8 model runs on the chip, and A2's work list
+# ====================================================================================================
+def _cov_graph(spec, scales=None):
+    """spec: (type, inputs, outputs, options) per op; tensors are made as needed (int8, one scale unless given)."""
+    from types import SimpleNamespace as N
+    scales = scales or {}
+    tensors = {}
+
+    def t(i):
+        if i not in tensors:
+            sc, zp = scales.get(i, (0.1, 0))
+            tensors[i] = N(index=i, shape=(8, 3, 3, 4), dtype="int8", scale=[sc], zero_point=[zp])
+        return i
+    ops = [N(index=k, type=ty, inputs=[t(i) for i in ins], outputs=[t(o) for o in outs], options=opt or {})
+           for k, (ty, ins, outs, opt) in enumerate(spec)]
+    return N(ops=ops, tensors=tensors)
+
+
+def test_coverage_places_silu_and_a_single_relu_in_the_epilogue():
+    from x2c.commands.coverage import analyse
+    g = _cov_graph([("CONV_2D", [0, 100], [1], {"activation": "RELU6"}),
+                    ("LOGISTIC", [1], [2], None), ("MUL", [1, 2], [3], None),          # SiLU after conv 0
+                    ("CONV_2D", [3, 101], [4], None), ("RELU", [4], [5], None),          # one RELU after conv 3
+                    ("CONV_2D", [5, 102], [6], None), ("LOGISTIC", [6], [7], None), ("ADD", [6, 7], [8], None)])
+    r = {x["op"]: x for x in analyse(g)["rows"]}
+    assert [r[i]["runs_on"] for i in (0, 1, 2, 3, 4, 5)] == ["x2", "epilogue", "epilogue", "x2", "epilogue", "x2"]
+    assert "RELU6 goes in the epilogue" in r[0]["why"] and "36 rows" in r[0]["why"] and "> 32" in r[0]["why"]
+    assert r[6]["runs_on"] == "host" and "table8" in r[6]["why"]      # the conv's output has 2 uses: not fused
+
+
+def test_coverage_uses_existing_blocks_only_when_they_are_exact():
+    from x2c.commands.coverage import analyse
+    same = {10: (0.1, 0), 11: (0.1, 0), 12: (0.1, 0)}
+    diff = {20: (0.1, 0), 21: (0.2, 3), 22: (0.1, 0)}
+    g = _cov_graph([("ADD", [10, 11], [12], None), ("ADD", [20, 21], [22], None), ("MAX_POOL_2D", [12], [13], None),
+                    ("RESHAPE", [13], [14], None), ("SOFTMAX", [14], [15], None), ("MUL", [20, 21], [23], None)],
+                   scales={**same, **diff})
+    rep = analyse(g)
+    on = [x["runs_on"] for x in rep["rows"]]
+    assert on == ["block", "host", "block", "data", "host", "host"]
+    assert {j["block"]: j["ops_it_would_take_over"] for j in rep["a2_jobs"]} == {"add8_rescale": 1, "mul8_rescale": 1}
+    assert "float32" in rep["rows"][4]["why"]                          # SOFTMAX stays on the host, no A2 job
+
+
+def test_coverage_on_a_real_model_writes_its_report(tmp_path):
+    pytest.importorskip("tflite")
+    from tests.helpers import FIXTURES
+    from x2c.commands import coverage as C
+    assert C.main([str(FIXTURES / "tflite/keras_mobilenet_v2.tflite"), "--out", str(tmp_path)]) == 0
+    rep = json.loads((tmp_path / "coverage.json").read_text())
+    assert rep["ops"] == 65 and rep["runs_on"]["x2"] == 53
+    assert {j["block"] for j in rep["a2_jobs"]} == {"add8_rescale", "avgpool8"}           # its residual adds + the pool
+    assert "A2's work list" in (tmp_path / "COVERAGE.md").read_text()
