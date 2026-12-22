@@ -67,3 +67,10 @@ def test_the_choice_per_agent_follows_the_written_rule():
     assert d["A3"]["chosen"] == "ok" and next(c for c in d["A3"]["candidates"] if c["model"] == "best")["out"]
     assert d["A4"]["chosen"] is None and not d["A4"]["candidates"]
     assert all(v.get("preliminary") is False for k, v in d.items() if v.get("chosen"))
+
+
+def test_a_rate_limit_is_retried_not_counted():
+    import agent_benchmark as ab
+    assert ab._rate_limited({"status": "llm_error", "llm_errors": ["no model available: qwen/qwen3-coder: rate limit (429)"]})
+    assert not ab._rate_limited({"status": "llm_error", "llm_errors": ["500 busy"]})
+    assert not ab._rate_limited({"status": "ok", "llm_errors": ["429"]})

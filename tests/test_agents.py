@@ -899,11 +899,11 @@ def test_each_agent_gets_its_own_model(monkeypatch):
     import x2c.agents.llm as h
     for k in ("BM_LLM_MODEL", "BM_LLM_FALLBACKS", "BM_LLM_MODEL_A2", "BM_LLM_MAX_TOKENS"):
         monkeypatch.delenv(k, raising=False)
-    assert h.OpenRouter(agent="A2").models() == [h.AGENT_MODELS["A2"], "qwen/qwen3-coder"]
+    assert h.OpenRouter(agent="A2").models() == ["openai/gpt-oss-120b", "nvidia/nemotron-3-ultra-550b-a55b"]   # run 15
     assert h.OpenRouter(agent="A4").models() == ["qwen/qwen3-coder", "openai/gpt-oss-120b"]   # proof runs: 29/29 vs 28/29
     assert h.OpenRouter(agent="A3").models()[0] == h.AGENT_MODELS["A3"]
     assert h.OpenRouter().models()[0] == h.DEFAULT_MODEL                       # no agent: as before
-    assert h.OpenRouter(agent="A2").output_limit(h.AGENT_MODELS["A2"]) == 16000   # nemotron reasons first
+    assert h.OpenRouter(agent="A2").output_limit("nvidia/nemotron-3-ultra-550b-a55b") == 16000   # nemotron reasons first
     assert h.OpenRouter(agent="A3").output_limit(h.AGENT_MODELS["A3"]) == h.DEFAULT_MAX_TOKENS
     assert h.TEMPERATURE == 0                      # the pipeline and the model benchmark use the same setting
     monkeypatch.setenv("BM_LLM_MODEL_A2", "x/a2-only")

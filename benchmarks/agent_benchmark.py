@@ -378,6 +378,14 @@ def run_task(agent, task, model, out):
     return res
 
 
+RATE_LIMIT_WAITS = (30, 60, 120)    # run 15: qwen3-coder hit OpenRouter's 429 in its 3rd repeat and lost 62 tasks
+
+
+def _rate_limited(r):
+    return r.get("status") == "llm_error" and any("429" in str(e) or "rate limit" in str(e).lower()
+                                                  for e in r.get("llm_errors") or [])
+
+
 def _llm_settings():
     import x2c.agents.llm as llm_mod
     return {"temperature": llm_mod.TEMPERATURE,
@@ -775,7 +783,7 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--max-usd", type=float, default=3.0)
     ap.add_argument("--max-usd-per-model", type=float, default=None,
-                    help="default: max-usd when one model runs, else max-usd split evenly over the models")
+                    help="default: max-usd (the models share the run's cap)")
     ap.add_argument("--max-usd-per-task", type=float, default=0.15)
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--jobs", type=int, default=3)
@@ -792,8 +800,8 @@ def main():
                                       or [k for k, v in cfg.items() if v["group"] == "hosted"])
     if not a.mock and set(models) - set(cfg):
         sys.exit(f"unknown model(s) {sorted(set(models) - set(cfg))}; known: {sorted(cfg)}")
-    if a.max_usd_per_model is None:                  # one model: the whole cap; several: an even share each
-        a.max_usd_per_model = a.max_usd / max(1, len(models))
+    if a.max_usd_per_model is None:                  # the models share the run's cap: each may use what it needs
+        a.max_usd_per_model = a.max_usd             # (run 15: an even $1 share cut nemotron's 3rd repeat)
     override = dict(x.split("=", 1) for x in a.provider.split(",") if x)
     specs = {} if a.mock else {m: resolve(m, cfg, override) for m in models}
     task_list = [t for t in tasks(a.mock) if t[0] in a.agents.split(",")]
@@ -840,8 +848,13 @@ def main():
             return {**empty, "status": "skipped_budget"}
         if errors[m] >= 4:                                    # four provider errors in a row: stop paying for them
             return {**empty, "status": "blocked"}
-        r = one(*job, out, a.timeout, specs.get(m), a.resume)
-        errors[m] = errors[m] + 1 if r["status"] == "llm_error" else 0
+        for wait in RATE_LIMIT_WAITS + (None,):         # a rate limit (429) clears: wait and run the task again
+            r = one(*job, out, a.timeout, specs.get(m), a.resume)
+            if wait is None or not _rate_limited(r):
+                break
+            print(f"{m} {job[2]}: rate limited (429), retrying in {wait}s", flush=True)
+            time.sleep(wait)
+        errors[m] = errors[m] + 1 if r["status"] == "llm_error" and not _rate_limited(r) else 0
         # a killed task reports no cost: count its cap, so the total budget still holds
         paid = bool(specs) and sum(specs[m]["price"]) > 0
         spent[m] += a.max_usd_per_task if r["status"] == "timeout" and paid else r["cost_usd"]
