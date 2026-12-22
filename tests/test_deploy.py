@@ -315,6 +315,8 @@ FAST = ("tests/test_x2.py::recombine",)
 def clone(tmp_path):
     if shutil.which("git") is None or not (ROOT / ".git").exists():
         pytest.skip("needs git and a git checkout")
+    if not (ROOT / "BMsemi_Model" / "catalog.json").exists():
+        pytest.skip("needs the BMsemi_Model clone (the fix agent deploys a BMsemi model)")
     dst = tmp_path / "repo"
     # --no-hardlinks: the project may sit on another drive than /tmp (WSL: /mnt/e), where git cannot hard-link
     subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(dst)], check=True)
