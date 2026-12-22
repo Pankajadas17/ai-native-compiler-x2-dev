@@ -42,6 +42,8 @@ def mapping_for(model, mapping=None):
     if mapping:
         return Path(mapping)
     name = Path(str(model)).stem
+    from x2c.frontend.bmsemi_models import TEAM_TFLITE
+    name = next((n for n, f in TEAM_TFLITE.items() if Path(f).stem == name), name)     # the team's model given as a file
     if name in TEAM_MAPPING and TEAM_MAPPING[name].is_file():
         return TEAM_MAPPING[name]
     for cand in [MAPPINGS / f"{name}.m", *sorted(MAPPINGS.glob(f"{name}_*.m"))]:

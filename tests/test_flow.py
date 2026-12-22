@@ -143,3 +143,10 @@ def test_a4_without_an_answer_falls_back_to_the_code_s_tests(tmp_path, monkeypat
     rep = flow(str(MNIST), llm="mock", out=tmp_path)
     assert rep["ok"] and "no host answered" in rep["a4"]["fallback"] and rep["a4"]["tests"] > 0
     assert "no host answered" in (tmp_path / "logs" / "agents" / "AGENTS.md").read_text()
+
+
+def test_the_team_s_model_given_as_a_file_uses_the_team_s_mapping():
+    """x2c must never write its own mapping for a model the team has mapped, however the model is named."""
+    import x2c.compiler.maestro as M
+    from x2c.frontend.bmsemi_models import TEAM_TFLITE
+    assert M.mapping_for("some/folder/" + TEAM_TFLITE["yolo26n"].split("/")[-1]) == M.mapping_for("yolo26n") != None  # noqa: E711
