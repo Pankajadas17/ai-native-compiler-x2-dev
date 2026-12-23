@@ -78,7 +78,7 @@ def trace(block, verilog, g, op, get, folder, refused=None):
                     f"| zo | {p['zo']} | the stored number that means 0 in y |", f"| lo, hi | {p['lo']}, {p['hi']} | y is limited to this range |"]
         how = "no clock: a and b go in together, and y follows from them directly"
         picture = f"a ---> [ a - za ] --\\\n                      [ x ] --> [ * m, / 2^{31 + p['rs']}, round ] --> [ + zo, limit ] ---> y\nb ---> [ b - zb ] --/"
-        head, start = "| a (in) | b (in) |", 0
+        head = "| a (in) | b (in) |"
         inside = lambda i: f"({ins[0][i] - p['za']}) x ({ins[1][i] - p['zb']}) = {(ins[0][i] - p['za']) * (ins[1][i] - p['zb'])}"   # noqa: E731
         cells = lambda i: f"| {ins[0][i]} | {ins[1][i]} |"                                          # noqa: E731
         shown = "expected inside: (a - za) x (b - zb)"
