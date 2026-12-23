@@ -190,3 +190,44 @@ def test_a_damaged_program_file_is_caught(tmp_path):
     f.write_bytes(bytes(data[:-4]))
     with pytest.raises(ValueError, match="cut or damaged"):
         H.read(tmp_path, hw)
+
+
+def _box_graph(coarse):
+    """The end of a YOLO export: CONCATENATION(anchor - lt, rb + anchor, scores), one scale for its output."""
+    from types import SimpleNamespace as NS
+    fine = 0.004
+    tens = [NS(scale=[s], zero_point=[z], shape=sh, constant=c) for s, z, sh, c in (
+        (fine, -128, (1, 2, 2), True), (fine, -128, (1, 2, 2), False), (fine, -128, (1, 2, 2), False), (fine, -128, (1, 3, 2), False),
+        (coarse, -128, (1, 2, 2), False), (coarse, -128, (1, 2, 2), False), (coarse, -128, (1, 3, 2), False), (coarse, -128, (1, 7, 2), False))]
+    ops = [NS(type="SUB", inputs=[0, 1], outputs=[4]), NS(type="ADD", inputs=[2, 0], outputs=[5]),
+           NS(type="QUANTIZE", inputs=[3], outputs=[6]), NS(type="CONCATENATION", inputs=[4, 5, 6], outputs=[7])]
+    vals = {0: [[125, 50], [125, 50]], 1: [[25, 10], [50, 10]], 2: [[50, 10], [25, 10]], 3: [[5, 0], [0, 200], [225, 0]]}
+    vals = {k: (np.array([v]) - 128).astype(np.int8) for k, v in vals.items()}
+    return NS(tensors=tens, ops=ops, data=lambda i: vals[i]), vals.__getitem__
+
+
+def test_boxes_are_read_before_a_coarse_last_rounding():
+    from x2c import media
+    g, get = _box_graph(coarse=0.306)
+    at = media.yolo_box_tensors(g)
+    assert (at["anchor"], at["lt"], at["rb"], at["scores"]) == (0, 1, 2, 3)
+    d = media.yolo_fine_detections(g, get, at, (1.0, 0, 0), frame=100)
+    assert [(k["class"], k["score"], k["box"]) for k in d] == [(2, 0.9, [40.0, 30.0, 70.0, 60.0]), (1, 0.8, [16.0, 16.0, 24.0, 24.0])]
+    assert media.yolo_fine_detections(g, get, at, (0.5, 10, 0), frame=100)[0]["box"] == [60.0, 60.0, 120.0, 120.0]   # letterbox undone
+    assert media.yolo_box_tensors(_box_graph(coarse=0.004)[0]) is None            # a finely scaled output is used as it is
+
+
+def test_yolo26n_boxes_in_the_flow_are_fine_and_equal_tflite_s(tmp_path):
+    from x2c import paths
+    from x2c.commands.flow import flow
+    from x2c.frontend.bmsemi_models import TEAM_TFLITE
+    pytest.importorskip("PIL")
+    if not (paths.BMSEMI / TEAM_TFLITE["yolo26n"]).is_file():
+        pytest.skip("BMsemi_Model is not cloned here")
+    rep = flow("yolo26n", layers="1", x2="fast", out=tmp_path)
+    o = tmp_path / "output"
+    dets, ref, raw = (json.loads((o / f).read_text()) for f in ("detections.json", "tflite_detections.json", "detections_model_output.json"))
+    assert rep["ok"] and rep["output"]["equal_to_tflite"] and dets == ref and dets != raw
+    assert sorted(d["name"] for d in dets) == ["bus"] + ["person"] * 4
+    bus = next(d for d in dets if d["name"] == "bus")["box"]
+    assert np.abs(np.array(bus) - [6, 137, 634, 447]).max() < 4                  # the bus of bus.jpg, 640 x 640

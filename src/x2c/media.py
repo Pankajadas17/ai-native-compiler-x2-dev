@@ -6,6 +6,7 @@ Inputs
   yolo_input(img)         letterboxed RGB -> the INT8 input of a fully INT8 YOLO (scale 1/255, zero point -128)
   mnist_input(img)        any image -> 28 x 28, binary (the BMsemi edge filter's input)
 Outputs
+  yolo_fine_detections(...)  the same list from the tensors before an export's coarse last rounding (yolo_box_tensors)
   yolo_detections(...)    the (1, N, 6) INT8 output (x1, y1, x2, y2 in 0..1 of the 640 frame, score, class) ->
                           boxes in the ORIGINAL image's pixels, COCO names
   draw_detections(...)    the boxes and labels drawn on the original image -> result.png
@@ -81,6 +82,50 @@ def yolo_detections(out_int8, scale, zero_point, letter, frame=640, conf=0.25):
         dets.append({"class": cls, "name": COCO[cls] if 0 <= cls < len(COCO) else str(cls), "score": round(float(s), 3),
                      "box": [round(float(v), 1) for v in box]})
     return sorted(dets, key=lambda d: -d["score"])
+
+
+def yolo_box_tensors(g):
+    """Where a YOLO graph still has fine boxes, or None. An export that keeps boxes (0..1), scores (0..1) and class numbers
+    (0..79) in ONE INT8 tensor gives them one scale; the class numbers make it coarse (YOLO26n: 0.306, so a box corner can
+    only move in steps of 196 of 640 pixels). The corners are made just before, from fine tensors:
+    CONCATENATION(anchor - left_top, right_bottom + anchor, scores). Returns the tensor indices {anchor, lt, rb, scores}."""
+    prod = {o: op for op in g.ops for o in op.outputs}
+    scale = lambda i: float(np.ravel(g.tensors[i].scale)[0]) if np.size(g.tensors[i].scale) else 0.0   # noqa: E731
+    for op in g.ops:
+        if op.type != "CONCATENATION" or len(op.inputs) != 3:
+            continue
+        lo, hi = prod.get(op.inputs[0]), prod.get(op.inputs[1])
+        if lo is None or hi is None or lo.type != "SUB" or hi.type != "ADD" or lo.inputs[0] not in hi.inputs:
+            continue
+        anchor, lt = lo.inputs[0], lo.inputs[1]
+        rb = next(i for i in hi.inputs if i != anchor)
+        scores = op.inputs[2]
+        if scores in prod and prod[scores].type == "QUANTIZE":       # rounded to the coarse scale: take the tensor before
+            scores = prod[scores].inputs[0]
+        if min(map(scale, (anchor, lt, rb, scores))) > 0 and scale(op.outputs[0]) > 4 * max(map(scale, (anchor, lt, rb, scores))):
+            return {"anchor": anchor, "lt": lt, "rb": rb, "scores": scores, "coarse_step": scale(op.outputs[0]), "fine_step": scale(lt)}
+    return None
+
+
+def yolo_fine_detections(g, get, at, letter, frame=640, conf=0.25, top=300):
+    """Detections from the fine tensors yolo_box_tensors found: the model's own numbers, before its last rounding. get(i)
+    gives tensor i of the run. The same list format as yolo_detections."""
+    def real(i):
+        t = g.tensors[i]
+        v = g.data(i).reshape(t.shape) if t.constant else get(i)
+        return (np.asarray(v)[0].astype(np.float64) - int(np.ravel(t.zero_point)[0])) * float(np.ravel(t.scale)[0])
+    anchor, lt, rb, s = (real(at[k]) for k in ("anchor", "lt", "rb", "scores"))
+    x1y1, x2y2 = np.clip(anchor - lt, 0, 1) * frame, np.clip(rb + anchor, 0, 1) * frame
+    r, px, py = letter
+    dets = []
+    for k in np.argsort(-s, axis=None, kind="stable")[:top]:
+        c, n = np.unravel_index(k, s.shape)
+        if s[c, n] < conf:
+            break
+        box = [(x1y1[0, n] - px) / r, (x1y1[1, n] - py) / r, (x2y2[0, n] - px) / r, (x2y2[1, n] - py) / r]
+        dets.append({"class": int(c), "name": COCO[c] if c < len(COCO) else str(c), "score": round(float(s[c, n]), 3),
+                     "box": [round(float(v), 1) for v in box]})
+    return dets
 
 
 def draw_detections(img, dets, path):

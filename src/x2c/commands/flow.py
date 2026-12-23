@@ -336,7 +336,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         return [y]
 
     used = []
-    outs, op_rows, _ = T.run(g, x, it, anchor=T.FLOAT_OPS, conv=conv, fallback=it, used=used)
+    outs, op_rows, own = T.run(g, x, it, anchor=T.FLOAT_OPS, conv=conv, fallback=it, used=used)
     bad_ops = [r for r in op_rows if r["mismatches"]]
     xb = [r for r in layer_rows if r.get("on_crossbars")]
     chain_ok = not bad_ops
@@ -367,11 +367,22 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         q = it.get_output_details()[0]["quantization_parameters"]
         dets = media.yolo_detections(y, q["scales"][0], q["zero_points"][0], letter, 640)
         ref_dets = media.yolo_detections(ref_out[g.outputs[0]], q["scales"][0], q["zero_points"][0], letter, 640)
+        fine = media.yolo_box_tensors(g)            # the export rounds the boxes coarsely at the end: use the tensors before
+        if fine:
+            media.save_json(dets, od / "detections_model_output.json")
+            dets = media.yolo_fine_detections(g, own.__getitem__, fine, letter)
+            ref_dets = media.yolo_fine_detections(g, it.get_tensor, fine, letter)
+            data["boxes_from"] = {**fine, "why": f"the model's final output has one scale for boxes, scores and class numbers (a "
+                                  f"step of {fine['coarse_step'] * 640:.0f} of 640 pixels); these are its own values before that "
+                                  f"rounding (a step of {fine['fine_step'] * 640:.0f}). detections_model_output.json: the final output as it is"}
         media.save_json(dets, od / "detections.json")
         media.save_json(ref_dets, od / "tflite_detections.json")
         media.draw_detections(shown, dets, od / "result.png")
         data.update(detections=len(dets), tflite_detections=len(ref_dets), same_detections=dets == ref_dets)
         summary += f"; {len(dets)} detections: " + ", ".join(f"{d['name']} {d['score']}" for d in dets[:6])
+        if fine:
+            summary += (f" (boxes read before the model's last rounding, whose step is {fine['coarse_step'] * 640:.0f} pixels; "
+                        f"now {fine['fine_step'] * 640:.0f})")
     log.step("output", same, summary, data, time.time() - t)
     rep["output"] = data
 
