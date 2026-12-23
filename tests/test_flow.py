@@ -178,6 +178,12 @@ def test_the_crossbar_program_file_alone_reproduces_every_layer(model, tmp_path)
     else:
         assert r["ok"] and (tmp_path / "hardware" / "1_efpga_bitstream.bit").stat().st_size == r["bitstream"]["bytes"]
         assert r["replay"]["reads_equal"] == r["replay"]["reads"] > 0
+        moved = r["replay"]["dataflow"]                          # how data moved on the simulated chip, every value
+        assert moved["sums_equal_columns"] == moved["sums"] == r["replay"]["reads"] and moved["events"] > 1000
+        d = tmp_path / "logs" / "dataflow"
+        page = (d / "CHIP_DATA_FLOW.md").read_text()
+        assert "**NO**" not in page and "The host reads the sums" in page and "$var" in (d / "first_position.vcd").read_text()
+        assert (d / "events.csv").read_text().count("\n") == moved["events"] + 1
 
 
 def test_a_damaged_program_file_is_caught(tmp_path):
@@ -293,6 +299,17 @@ def test_a_wrong_a2_circuit_is_refused_and_logged(tmp_path):
     rows, use = G.provide(_yolo_or_skip(), tmp_path / "circuits", [Bad], tmp_path / "logs")
     assert not use and all(not r["ok"] and "refused by the checker" in r["why"] for r in rows)
     assert not list((tmp_path / "circuits").glob("*.v")) and len(list((tmp_path / "logs" / "a2_failed").glob("*.v"))) == 2
+    if shutil.which("iverilog"):                                 # the data of a refused circuit is shown too: where it goes wrong
+        from x2c.verification import dataflow as DF
+        g = _yolo_or_skip()
+        r = np.random.default_rng(0)
+        vals = {i: r.integers(-128, 128, g.tensors[i].shape).astype(np.int8) for x in rows for o in g.ops if o.index in x["ops"] for i in (*o.inputs, *o.outputs)}
+        done = DF.write(rows, g, vals.__getitem__, tmp_path / "circuits")
+        assert len(done) == 2 and all(d["refused"] and d["right"] < d["values"] for d in done)
+        d = tmp_path / "circuits" / "dataflow"
+        page = (d / done[0]["file"]).read_text()
+        assert "REFUSED" in page and "**NO**" in page and "a (in)" in page and "$var" in (d / done[0]["wave"]).read_text()
+        assert "REFUSED, not used" in (d / "DATA_FLOW.md").read_text()
     for r in rows:
         log = (tmp_path / "logs" / f"a2_{r['circuit']}.jsonl").read_text()
         assert '"kind": "tool_call"' in log and "module" in log and r["tries"][0]["last_mismatches"]
