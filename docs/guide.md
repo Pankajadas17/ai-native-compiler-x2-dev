@@ -864,3 +864,24 @@ The check tries every possible input, so a pass is complete for that layer's num
 for the block the same way, so a version written by A2 is held to the identical test. Not measured here: the block's
 size and timing on the chip (the chip chain measures them); the multiplies are wide, so it may need the chip's
 multiplier blocks or a step-by-step version, as the epilogue does.
+
+
+## One shared add8_rescale block for every layer (G100)
+
+Per-layer blocks (G99) are correct but do not fit next to the engine: the engine uses all 36 pins, and some layers'
+blocks need up to 1,617 LUTs. `hardware/rtl/add8_rescale_shared.v` is ONE block for every layer, built like the
+epilogue: the layer's numbers are loaded as 21 bytes before the layer (3 multipliers, 3 right shifts, 3 zero points,
+the output range, ADD or SUB), and one 32 x 9 multiply (the chip's multiplier blocks) is used in steps.
+
+    x2c block yolo26n --shared          # all 21 layers: PASS on all 65,536 pairs each, at most 85 clocks per value
+
+Checked in Icarus Verilog against TFLite's arithmetic on every input pair, for all 21 YOLO26n layers, made-up edge
+layers, and rounding-stress layers that make each of TFLite's roundings matter (real layers almost never do, so a
+rounding mistake would pass them). Only right shifts are supported; a layer needing a left shift is reported, never
+computed wrongly.
+
+Not done yet: its size on the chip and its connection to the engine's pins. Yosys's generic estimate is about 1,250
+LUTs and 520 flip-flops besides the multiplier, which may not fit beside the engine (about 780 cells free). Measure
+it on the chip (Ubuntu terminal, chip tools on PATH):
+
+    x2c build --name add8_rescale_shared --top add8_rescale_shared hardware/rtl/add8_rescale_shared.v

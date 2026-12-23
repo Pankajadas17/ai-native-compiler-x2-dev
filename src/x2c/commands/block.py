@@ -4,6 +4,8 @@
     x2c block yolo26n --verify             # also check each one on all 65,536 input pairs with Yosys (about 1 min each)
     x2c block yolo26n --op 18 --verify     # one op
     x2c block path/to/model.tflite
+    x2c block yolo26n --shared             # G100: ONE shared block (hardware/rtl/add8_rescale_shared.v), each layer's
+                                           #   numbers loaded as data, simulated on all 65,536 pairs (Icarus, ~7 s each)
 
 Why: an INT8 ADD's inputs usually have different scales, so a plain saturating add is wrong; x2c coverage lists these
 ADDs as host ops. The block is TFLite's own integer arithmetic with that layer's numbers baked in
@@ -34,6 +36,8 @@ def main(argv=None):
     ap.add_argument("model", help="a team model name (yolo26n) or a fully INT8 .tflite path")
     ap.add_argument("--op", type=int, default=None, help="only this op number (as in x2c coverage)")
     ap.add_argument("--verify", action="store_true", help="check every block on all 65,536 input pairs (Yosys)")
+    ap.add_argument("--shared", action="store_true", help="simulate the ONE shared block with each layer's numbers "
+                    "loaded (all 65,536 pairs, needs Icarus Verilog); writes each layer's 21 load bytes")
     ap.add_argument("--out", default=None, help="folder (default reports/blocks/<model>)")
     a = ap.parse_args(argv)
     from x2c.commands.coverage import _resolve
@@ -54,17 +58,29 @@ def main(argv=None):
         f = out / f"add8_rescale_op{op.index}.v"
         f.write_text(R.verilog(p))
         row = {"op": op.index, "type": op.type, "file": f.name, "params": p}
+        if a.shared:
+            why = R.shared_unsupported(p)
+            if why:
+                row.update(shared="unsupported", shared_why=why)
+            else:
+                s = R.simulate_shared(p)
+                row.update(shared=s["status"], shared_load_bytes=R.shared_load_bytes(p), shared_max_clocks=s["max_clocks"],
+                           shared_mismatches=s["mismatches"])
         if a.verify:
             t = time.time()
             r = R.verify(p)
             row.update(status=r["status"], vectors=r.get("vectors"), errors=r.get("errors"), seconds=round(time.time() - t))
         rows.append(row)
-        print(f"op {op.index:4} {op.type}: {f}" + (f"  {row['status'].upper()} on {row['vectors']} input pairs" if a.verify else ""),
-              flush=True)
+        print(f"op {op.index:4} {op.type}: {f}" + (f"  {row['status'].upper()} on {row['vectors']} input pairs" if a.verify else "")
+              + (f"  shared block: {row['shared'].upper()}" + (f" ({row['shared_max_clocks']} clocks max)" if row.get('shared_max_clocks') else
+                 f" ({row.get('shared_why')})" if row.get('shared_why') else "") if a.shared else ""), flush=True)
     summary = {"model": name, "blocks": len(rows), "verified": a.verify,
-               "all_pass": all(r.get("status") == "pass" for r in rows) if a.verify else None, "ops": rows,
+               "all_pass": all(r.get("status") == "pass" for r in rows) if a.verify else None,
+               "shared_all_pass": all(r.get("shared") == "pass" for r in rows) if a.shared else None, "ops": rows,
                "evidence": "Yosys evaluation of every input pair vs TFLite's integer ADD (with --verify); NOT size, "
                            "timing, the configured fabric or silicon"}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
-    print(f"{len(rows)} block(s) in {out}" + (f": {'ALL PASS' if summary['all_pass'] else 'SOME FAILED'}" if a.verify else ""))
-    return 0 if not a.verify or summary["all_pass"] else 1
+    print(f"{len(rows)} block(s) in {out}" + (f": {'ALL PASS' if summary['all_pass'] else 'SOME FAILED'}" if a.verify else "")
+          + (f"; shared block: {'ALL PASS' if summary['shared_all_pass'] else 'NOT ALL'}" if a.shared else ""))
+    ok = (not a.verify or summary["all_pass"]) and (not a.shared or summary["shared_all_pass"])
+    return 0 if ok else 1

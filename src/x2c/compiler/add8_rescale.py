@@ -98,3 +98,76 @@ def verify(p, verilog_text=None, top="add8_rescale"):
         return rtl.check_rtl(key, verilog_text or verilog(p, top), vectors=vec)
     finally:
         rtl.OPS.pop(key, None)
+
+
+# ---------------------------------------------------------------- the shared block (G100): one for every layer
+SHARED_RTL = "hardware/rtl/add8_rescale_shared.v"
+SHARED_TB = "hardware/verify/add8_rescale_shared_tb.v"
+
+
+def shared_unsupported(p):
+    """Why the shared block cannot compute this layer exactly, or None. It does right shifts only (0..31)."""
+    for k in ("s1", "s2", "so"):
+        if not -31 <= p[k] <= 0:
+            return f"{k} = {p[k]}: the shared block does right shifts of 0..31 only"
+    for k in ("m1", "m2", "mo"):
+        if not 0 <= p[k] < (1 << 31):
+            return f"{k} = {p[k]} does not fit 31 bits"
+    return None
+
+
+def shared_load_bytes(p):
+    """The 21 bytes the host writes to the block before the layer (addr 0..20), as in the RTL's header."""
+    why = shared_unsupported(p)
+    if why:
+        raise ValueError(f"op {p.get('op', '?')}: {why}")
+    out = []
+    for m in (p["m1"], p["m2"], p["mo"]):
+        out += [(m >> (8 * i)) & 0xFF for i in range(4)]
+    out += [-p["s1"], -p["s2"], -p["so"]]
+    out += [v & 0xFF for v in (p["za"], p["zb"], p["zo"], p["lo"], p["hi"])]
+    out += [1 if p["sign"] < 0 else 0]
+    return out
+
+
+def simulate_shared(p, a=None, b=None, root=None, workdir=None, rtl=None):
+    """Run the shared block's Verilog in Icarus Verilog on (a, b) pairs (default: all 65,536) with this layer's numbers
+    loaded, against golden(). rtl: another Verilog file for the block (tests plant bugs in a copy).
+    Returns {status, vectors, mismatches, max_clocks, first_mismatches}."""
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    root = Path(root or Path(__file__).resolve().parents[3])
+    if not (shutil.which("iverilog") and shutil.which("vvp")):
+        raise RuntimeError("needs Icarus Verilog (iverilog, vvp): the OSS CAD Suite has it")
+    if a is None:
+        a, b = (v.ravel() for v in np.meshgrid(np.arange(-128, 128), np.arange(-128, 128)))
+    a, b = np.asarray(a, np.int64), np.asarray(b, np.int64)
+    want = golden(a, b, p)
+    with tempfile.TemporaryDirectory(dir=workdir) as d:
+        d = Path(d)
+        (d / "params.hex").write_text("\n".join(f"{v:02x}" for v in shared_load_bytes(p)) + "\n")
+        (d / "vectors.hex").write_text("\n".join(f"{x & 0xFF:02x}{y & 0xFF:02x}{w & 0xFF:02x}"
+                                                 for x, y, w in zip(a, b, want)) + "\n")
+        subprocess.run(["iverilog", "-g2012", "-o", str(d / "tb.vvp"), str(rtl or root / SHARED_RTL), str(root / SHARED_TB)],
+                       check=True, capture_output=True, text=True)
+        out = subprocess.run(["vvp", "-n", str(d / "tb.vvp")], cwd=d, capture_output=True, text=True, check=True).stdout
+    summary = next(l for l in out.splitlines() if l.startswith("SUMMARY")).split()
+    n, bad, most = (int(v) for v in summary[1:])
+    return {"status": "pass" if n == len(a) and bad == 0 else "fail", "vectors": n, "mismatches": bad,
+            "max_clocks": most, "first_mismatches": [l for l in out.splitlines() if l.startswith("MISMATCH")]}
+
+
+def rounding_stress_params(seed=0, n=4):
+    """Made-up layers where both of TFLite's roundings decide many results (exact halves, both signs): the inputs are
+    first divided down (e1, e2 large) so the output stage works on small numbers with small shifts. Real layers almost
+    never hit these cases, so a rounding mistake would pass them; these make it fail."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        out.append({"za": int(rng.integers(-128, 128)), "zb": int(rng.integers(-128, 128)), "zo": int(rng.integers(-20, 21)),
+                    "m1": 1 << 30, "s1": -int(rng.integers(19, 22)), "m2": 1 << 30, "s2": -int(rng.integers(19, 22)),
+                    "mo": int(rng.integers(1 << 30, 1 << 31)), "so": -int(i % 4),
+                    "lo": -128, "hi": 127, "sign": -1 if i % 2 else 1, "op": f"stress{i}"})
+    return out

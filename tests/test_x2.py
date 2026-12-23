@@ -1826,3 +1826,40 @@ def test_block_command_writes_one_verilog_file_per_rescaling_add(tmp_path):
     s = json.loads((tmp_path / "summary.json").read_text())
     assert s["blocks"] == 10 and s["verified"] is False and len(list(tmp_path.glob("add8_rescale_op*.v"))) == 10
     assert "module add8_rescale" in (tmp_path / s["ops"][0]["file"]).read_text()
+
+
+# ---- G100: ONE shared add8_rescale block, each layer's numbers loaded as data ----
+def test_shared_block_load_bytes_and_unsupported_layers():
+    from x2c.compiler import add8_rescale as R
+    p = R.params_from_op(_add_graph(*_ADD_CASES[0]), _add_graph(*_ADD_CASES[0]).ops[0])
+    b = R.shared_load_bytes(p)
+    assert len(b) == 21 and all(0 <= v < 256 for v in b)
+    assert sum(b[i] << (8 * i) for i in range(4)) == p["m1"] and b[12:15] == [-p["s1"], -p["s2"], -p["so"]]
+    left = dict(p, so=2)                                    # a left shift: not computed, reported
+    assert "right shifts" in R.shared_unsupported(left)
+    with pytest.raises(ValueError, match="right shifts"):
+        R.shared_load_bytes(left)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not shutil.which("iverilog"), reason="needs Icarus Verilog")
+def test_shared_block_equals_tflite_on_every_pair_for_real_and_rounding_stress_layers():
+    from x2c.compiler import add8_rescale as R
+    layers = [R.params_from_op(_add_graph(*c), _add_graph(*c).ops[0]) for c in _ADD_CASES] + R.rounding_stress_params(n=2)
+    for p in layers:
+        r = R.simulate_shared(p)
+        assert r["status"] == "pass" and r["vectors"] == 65536 and r["max_clocks"] <= 100, (p, r["first_mismatches"])
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not shutil.which("iverilog"), reason="needs Icarus Verilog")
+def test_shared_block_rounding_mistakes_are_caught_by_the_stress_layers(tmp_path):
+    from x2c.compiler import add8_rescale as R
+    from pathlib import Path
+    good = (Path(__file__).resolve().parents[1] / R.SHARED_RTL).read_text()
+    bad = tmp_path / "bad.v"
+    for a, b in [("wire signed [33:0] r = {P[32:0], d7} + d6;", "wire signed [33:0] r = {P[32:0], d7};"),
+                 ("t <= (r_r < 0 && e != 5'd0) ? r_r - 34'sd1 : r_r;", "t <= r_r;")]:
+        assert good.count(a) == 1
+        bad.write_text(good.replace(a, b))
+        assert any(R.simulate_shared(p, rtl=bad)["mismatches"] for p in R.rounding_stress_params(n=4)), a
