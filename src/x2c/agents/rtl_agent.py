@@ -61,6 +61,9 @@ def suite_of(op):
         return "fabric"
     if op in BENCH_OPS:
         return "bench"
+    from x2c.verification.gap_circuits import GAPS               # circuits with no reference anywhere: only A2 writes them
+    if op in GAPS:
+        return GAPS[op]["kind"]
     raise ValueError(f"unknown op '{op}'; known: {sorted(OPS) + sorted(BENCH_OPS)}")
 
 
@@ -244,14 +247,14 @@ def _number_style(args):
     return {"long_decimals": dec[:5], "n_long_decimals": len(dec), "n_long_hex": len(hexes)}
 
 
-def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, failed_dir=None):
+def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, failed_dir=None, full_log=False):
     """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockRTLLLM the pipeline uses, GroqLLM, test doubles). Only a checker pass is saved."""
     suite = suite_of(op)                                   # raises on an unknown op
     log_path = log_path or f"reports/rtl_agent_logs/{op}.jsonl"   # one log per operator: no run overwrites another's
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     session = _Session(op)
-    log = harness.jsonl_logger(log_path)
+    log = harness.jsonl_logger(log_path, full=full_log)
     run = harness.run(llm, BENCH_PROMPT if suite == "bench" else RTL_PROMPT, f"Write Verilog for operator '{op}'.", max_steps=max_steps,
                       max_model_calls=max_steps + 4, max_continues=MAX_SUBMISSIONS - 1, log=log,
                       end_check=lambda reply, used: end_check(session, used),
@@ -266,7 +269,7 @@ def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, 
         Path(out_dir).mkdir(parents=True, exist_ok=True)
         path = str(Path(out_dir) / f"{op}.v")
         Path(path).write_text(session.best_pass["verilog"], encoding="utf-8")
-        if suite == "fabric":
+        if op in REFERENCE_VERILOG:
             # beyond the test vectors: is A2's design the same as the hand-written block for EVERY input? (Yosys SAT)
             from x2c.verification.rtl import prove_same
             same = prove_same(op, session.best_pass["verilog"], REFERENCE_VERILOG[op])

@@ -193,7 +193,7 @@ from the model is rejected and never reaches the chip or the results.
 | Agent | Role in the flow | Input | Output | Accepted by | Without a model |
 |:-----:|---|---|---|---|---|
 | A1 | Mapping and schedule | the model's IR, `config/hardware_config.json` | `plan.json`: which operators run on the X2, which tiles stay resident, which block runs each tile | `validate_partition` and `validate_schedule` (legality, fabric budget, 36 pins); kept only if at least as fast as code's best schedule | baseline plan + code's best schedule |
-| A2 | Hardware operators | an operator spec (`add8_sat`, `relu8`, `requant_i32_i8`, ...) | Verilog for the eFPGA | Yosys netlist vs NumPy on every input, then the chip build and a formal proof | operator marked NOT VERIFIED |
+| A2 | Hardware operators, and in `flow` the circuits a model still needs (`x2c coverage`) | an operator spec (`add8_sat`, `relu8`, `requant_i32_i8`, ...) | Verilog for the eFPGA | Yosys netlist vs NumPy on every input, then the chip build and a formal proof | operator marked NOT VERIFIED |
 | A3 | Failure diagnosis | logs and reports of a failed run (`--build`: `reports/pipeline/build.json`) | one cause from a fixed menu, with its evidence | the cause must be supported by the log evidence (rule base) | rule base alone |
 | A4 | Verification | the chip reports and the X2 simulator | generated tests and the chip status | the Python reference model (oracle) and a replay against planted bugs | facts from the reports |
 

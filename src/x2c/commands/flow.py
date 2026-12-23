@@ -22,6 +22,9 @@ Steps, in this order (each written to <out>/logs/run_log.txt and <out>/logs/step
   8. debug        ONLY if a check failed: A3 names the cause from the first failing layer's accumulators; with
                   --repair N (and a real code bug) the fix agent changes the X2-path code in a throw-away copy, the
                   flow runs again there, and a fix that passes is kept on a branch for you to review (never merged)
+     circuits     the eFPGA circuits the model still needs (verification/gap_circuits): reused from hardware/a2, else A2
+                  writes them (a real model only); code judges each on every input of the model's own operations, and the
+                  chain then takes those operations' values from the simulated circuit
      hardware     with --hardware, after an exact run: <out>/hardware/1_efpga_bitstream.bit + 2_crossbar_program.bin, the
                   two files for the chip (1-bit cells), computed back from disk and simulated (compiler/hardware_files)
   9. report       <out>/report.json; per layer <out>/logs/layers/layerN.json; tensors of the first 5 layers and of
@@ -286,6 +289,32 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
                  f"{sum(x_['passed'] for x_ in healthy)} pass on the healthy model; they catch {sc['caught_count']} planted bugs",
                  {"tests": r["tests"], "results": r["results"], "self_check": sc, "agent": r["agent"]}, time.time() - t)
 
+    # the eFPGA circuits the model still needs (A2 writes them; the library's are reused) ------------------------
+    t = time.time()
+    from x2c.verification import gap_circuits as GC
+    real = llm in ("openrouter", "groq")
+    gaps, circuits = GC.provide(g, out / "circuits", (lambda: make_llm(llm, "A2", llm_model)) if real else None, ad)
+    rep["circuits"] = {"needed": gaps, "ops_on_a2_circuits": sorted(circuits)}
+    if not gaps:
+        who["A2"] = AP.unused("every operation that a circuit could take already has one")
+        log.step("circuits", None, "no circuit is missing", rep["circuits"], time.time() - t)
+    else:
+        wrote = [r for r in gaps if "a2" in r]
+        said = "; ".join(f"{r['circuit']} ({len(r['ops'])} ops): " + (f"{r['source']}, right for every input" if r["ok"] else f"{r['why']}") for r in gaps)
+        if wrote:
+            runs = [AP.used(ad, f"a2_{r['circuit']}.jsonl", "", "") for r in wrote]
+            who["A2"] = {**runs[0], "why": "the model needs circuits nobody has written: " + ", ".join(r["circuit"] for r in wrote),
+                         "calls": [c for u in runs for c in u["calls"]], "sent_back": [c for u in runs for c in u["sent_back"]],
+                         "answer": " / ".join(str(u["answer"]) for u in runs), "decided": said,
+                         "cost_usd": sum(u["cost_usd"] or 0 for u in runs), "file": ", ".join(u["file"] for u in runs)}
+        else:
+            who["A2"] = AP.unused("its circuits from an earlier run are reused" if all(r["source"] == "library" for r in gaps)
+                                  else "it was called and stopped: " + said if any(r["source"] and r["source"] != "library" for r in gaps)
+                                  else "it has work (" + ", ".join(r["circuit"] for r in gaps if not r["source"]) + "), but only a real model writes "
+                                       "Verilog: agents = openrouter")
+        log.step("circuits", True if all(r["ok"] for r in gaps) else False if any(r["source"] for r in gaps if not r["ok"]) else None,
+                 said + f". {len(circuits)} operations run on the simulated circuits", rep["circuits"], time.time() - t)
+
     # 6. chain -------------------------------------------------------------------------------------------------
     t = time.time()
     ops = [op for op in g.ops if op.type in T.CONV_OPS]
@@ -336,13 +365,13 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         return [y]
 
     used = []
-    outs, op_rows, own = T.run(g, x, it, anchor=T.FLOAT_OPS, conv=conv, fallback=it, used=used)
+    outs, op_rows, own = T.run(g, x, it, anchor=T.FLOAT_OPS, conv=conv, fallback=it, used=used, circuits=circuits)
     bad_ops = [r for r in op_rows if r["mismatches"]]
     xb = [r for r in layer_rows if r.get("on_crossbars")]
     chain_ok = not bad_ops
     rep["chain"] = {"ops": len(op_rows), "ops_differ": len(bad_ops), "layers_on_crossbars": len(xb),
                     "layers_exact": sum(r["exact"] for r in xb), "failing_layers": failing, "x2_model": x2m,
-                    "anchored_float_ops": list(T.FLOAT_OPS), "host_ran_tflite_kernel_for": sorted(set(used)),
+                    "anchored_float_ops": list(T.FLOAT_OPS), "host_ran_tflite_kernel_for": sorted(set(used)), "ops_on_a2_circuits": len(circuits),
                     "first_failing_op": bad_ops[0] if bad_ops else None}
     (log.dir / "ops.json").write_text(json.dumps(op_rows, indent=0) + "\n", encoding="utf-8")
     log.step("chain", chain_ok, f"{len(xb)} layers on the crossbars ({x2m} model), {rep['chain']['layers_exact']} exact; "

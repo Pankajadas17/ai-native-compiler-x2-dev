@@ -995,18 +995,21 @@ def matrix_weights(g, op):
     return W.transpose(0, 3, 1, 2) if op.type == "CONV_2D" else W[0].transpose(2, 0, 1)[:, None]
 
 
-def run(g, x, it=None, on_op=None, x2_ops=(), x2=None, anchor=(), conv=None, fallback=None, used=None):
+def run(g, x, it=None, on_op=None, x2_ops=(), x2=None, anchor=(), conv=None, fallback=None, used=None, circuits=None):
     """The whole model from input x with our own tensors only. With the interpreter `it`, every tensor is compared.
     x2_ops: conv op indices whose accumulators come from the X2 path over the whole layer (x2 = (cell_bits, hw)).
     anchor: op types whose outputs are TFLite's (e.g. FLOAT_OPS), so the rest of the chain is checked exactly.
     conv: an executor for every conv (e.g. the X2 model over programmed cells, commands/deploy_tflite.x2_conv).
     fallback: an interpreter already run on the same input: an op with no kernel here takes its outputs (the host
-    running TFLite's own kernel for that op; its type is appended to `used`); without it such an op raises."""
+    running TFLite's own kernel for that op; its type is appended to `used`); without it such an op raises.
+    circuits: {op index: function(inputs) -> outputs}, ops computed by a simulated eFPGA circuit (gap_circuits)."""
     t = {g.inputs[0]: np.asarray(x)}
     rows = []
     for op in g.ops:
         if op.type in anchor and it is not None:
             outs = [it.get_tensor(o) for o in op.outputs]
+        elif circuits and op.index in circuits:
+            outs = circuits[op.index](_inputs(g, op, t.__getitem__))
         else:
             try:
                 outs = execute(g, op, _inputs(g, op, t.__getitem__), x2 if op.index in set(x2_ops) else None, conv)

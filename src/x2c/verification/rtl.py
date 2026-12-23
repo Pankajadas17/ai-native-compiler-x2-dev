@@ -69,8 +69,17 @@ OPS = {
 BANNED = re.compile(r"`include|\$readmem|\$system|\$fopen|\$fwrite|\$fscanf|\$dumpfile|\$value\$plusargs|`define\s+\w+\s*\(", re.I)
 
 
+def _spec(op, kind="fabric"):
+    """The spec of an operator x2c has a reference for (OPS / BENCH_OPS), or of a gap only A2 writes (gap_circuits)."""
+    own = OPS if kind == "fabric" else BENCH_OPS
+    if op in own:
+        return own[op]
+    from x2c.verification.gap_circuits import GAPS
+    return GAPS[op] if op in GAPS and GAPS[op]["kind"] == kind else None
+
+
 def describe_op(op):
-    s = OPS[op]
+    s = _spec(op)
     return {"op": op, "top_module": s["top"], "behaviour": s["text"], "combinational_only": True,
             "ports": [{"name": n, "dir": "input", "width": w, "signed": n not in s.get("unsigned", ())} for n, w in s["inputs"].items()]
                      + [{"name": s["output"][0], "dir": "output", "width": s["output"][1], "signed": True}],
@@ -79,7 +88,9 @@ def describe_op(op):
 
 def vectors_for(op, seed=0):
     """Corner cases + seeded random. Exhaustive for 8-bit single-input ops; dense for the rest."""
-    s = OPS[op]
+    s = _spec(op)
+    if "vectors" in s:
+        return s["vectors"](seed)
     rng = np.random.default_rng(seed)
     names = list(s["inputs"])
     if op == "relu8":
@@ -240,7 +251,7 @@ def _int_value(x):
 def try_vectors(op, inputs=None, n=16, seed=1):
     """Inputs for A2's test tool: the agent's own list of {port: value}, or a small default set: corner values plus
     random ones from a DIFFERENT seed than the final checker, so passing the test is not passing the grading set."""
-    s = OPS[op]
+    s = _spec(op)
     names = list(s["inputs"])
     if inputs:
         if not isinstance(inputs, list) or len(inputs) > 64:
@@ -267,13 +278,13 @@ def try_vectors(op, inputs=None, n=16, seed=1):
 def check_rtl(op, verilog, vectors=None, show=0):
     """Returns {status: pass|fail, stage: screen|structure|function, errors: [...], ...}. Never raises on bad Verilog.
     vectors: other test inputs (A2's test tool); show: also return the first `show` results (inputs, expected, got)."""
-    if op not in OPS:
+    if _spec(op) is None:
         return {"status": "fail", "stage": "screen", "errors": [f"unknown op '{op}'; known: {sorted(OPS)}"]}
     if not isinstance(verilog, str) or not verilog.strip():
         return {"status": "fail", "stage": "screen", "errors": ["verilog must be a non-empty string"]}
     if len(verilog) > MAX_VERILOG_CHARS or BANNED.search(verilog):
         return {"status": "fail", "stage": "screen", "errors": ["verilog rejected: too long or uses include/file/system constructs"]}
-    s = OPS[op]
+    s = _spec(op)
     with tempfile.TemporaryDirectory() as d:
         Path(d, "dut.v").write_text(verilog, encoding="utf-8")
         try:
@@ -586,11 +597,11 @@ BENCH_OPS = {
 
 
 def describe_bench(op):
-    s = BENCH_OPS[op]
+    s = _spec(op, "bench")
     ports = [{"name": n, "dir": "input", "width": w, "signed": sg} for n, (w, sg) in s["inputs"].items()]
     ports += [{"name": n, "dir": "output", "width": w, "signed": sg} for n, (w, sg) in s["outputs"].items()]
     return {"op": op, "top_module": s["top"], "behaviour": s["text"], "clocked": s["clocked"], "ports": ports,
-            "timing": (TIMING if s["clocked"] else "combinational only: no clock, registers or latches")}
+            "timing": (s.get("timing") or TIMING if s["clocked"] else "combinational only: no clock, registers or latches")}
 
 
 TIMING = ("Registers change only on the rising edge of clk; rst is synchronous and active high; registers start at random "
@@ -605,13 +616,13 @@ def _yosys_run(args, cwd):
 
 def check_bench(op, verilog, seed=0):
     """Returns {status: pass|fail, stage: screen|structure|function, errors: [...], ...}. Never raises on bad Verilog."""
-    if op not in BENCH_OPS:
+    if _spec(op, "bench") is None:
         return {"status": "fail", "stage": "screen", "errors": [f"unknown design '{op}'; known: {sorted(BENCH_OPS)}"]}
     if not isinstance(verilog, str) or not verilog.strip():
         return {"status": "fail", "stage": "screen", "errors": ["verilog must be a non-empty string"]}
     if len(verilog) > MAX_VERILOG_CHARS or BANNED.search(verilog):
         return {"status": "fail", "stage": "screen", "errors": ["verilog rejected: too long or uses include/file/system constructs"]}
-    s = BENCH_OPS[op]
+    s = _spec(op, "bench")
     with tempfile.TemporaryDirectory() as d:
         Path(d, "dut.v").write_text(verilog, encoding="utf-8")
         try:

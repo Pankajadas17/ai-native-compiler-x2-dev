@@ -40,7 +40,7 @@ on:
         type: string
         default: config/embeddings/yolo26n_layer0.npy
       agents:
-        description: "flow only, used if something fails: mock (free) / none (code only) / openrouter (real models, PAID, cents)"
+        description: "flow only: mock (free) / none (code only) / openrouter (real models, PAID, cents: A4 tests, A2 writes missing circuits)"
         type: choice
         options: [mock, none, openrouter]
         default: mock
