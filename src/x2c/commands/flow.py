@@ -325,8 +325,10 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         if llm == "openrouter" and not llm_model:
             a2_models.append(lambda: make_llm(llm, "A2", AGENT_FALLBACKS["A2"][0]))
     gaps, circuits = GC.provide(g, out / "circuits", a2_models, ad)
+    from x2c.verification import dataflow as DF
+    shown = DF.write(gaps, g, it.get_tensor, out / "circuits")     # how data moves in and out of them, value by value
     others = GC.not_described(g)
-    rep["circuits"] = {"needed": gaps, "ops_on_a2_circuits": sorted(circuits), "in_software_no_job_description": others}
+    rep["circuits"] = {"needed": gaps, "ops_on_a2_circuits": sorted(circuits), "in_software_no_job_description": others, "dataflow": shown}
     if not gaps:
         who["A2"] = AP.unused("every operation that a circuit could take already has one")
         log.step("circuits", None, "no circuit is missing", rep["circuits"], time.time() - t)
