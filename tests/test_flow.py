@@ -322,3 +322,13 @@ def test_a_stand_in_s_work_is_never_stored(tmp_path):
     from x2c.agents import store
     from x2c.commands.flow import flow
     assert flow(str(MNIST), llm="mock", out=tmp_path)["ok"] and not store.root().joinpath("a4").exists()
+
+
+def test_an_operation_code_cannot_judge_is_no_work_for_a2():
+    """op_mix has an ELU that x2c has no exact kernel for: A2 must not be asked (and paid) for it again and again."""
+    import x2c.frontend.sources as S
+    from x2c.verification import gap_circuits as G
+    g = S.load(FIXTURES / "tflite" / "op_mix.tflite")
+    elu = next(o for o in g.ops if o.type == "ELU")
+    assert "no kernel" in G.cannot_judge("table8", g, elu)
+    assert elu.index not in [o.index for o in G.work_list(g)["table8"]] and len(G.work_list(g)["table8"]) == 2

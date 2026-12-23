@@ -204,8 +204,19 @@ def work_list(g):
     for r in analyse(g)["rows"]:
         need = re.search(r"needs (\w+)", r["why"]) if r["runs_on"] == "host" else None
         if need and need[1] in GAPS:
-            jobs.setdefault(need[1], []).append(by_index[r["op"]])
+            if not cannot_judge(need[1], g, by_index[r["op"]]):
+                jobs.setdefault(need[1], []).append(by_index[r["op"]])
     return jobs
+
+
+def cannot_judge(block, g, op):
+    """Why code cannot say what the right answers of this operation are (then it is no work for A2: it stays in software
+    and no model is paid for it), or None."""
+    try:
+        n = mul_numbers(g, op) if block == MUL else table_numbers(g, op)
+    except (NotImplementedError, KeyError, ValueError, IndexError) as e:
+        return str(e) or type(e).__name__
+    return n if isinstance(n, str) else None
 
 
 def _judge(block, text, g, ops):
