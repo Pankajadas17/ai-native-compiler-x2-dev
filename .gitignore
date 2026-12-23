@@ -45,3 +45,4 @@ inventory_report.txt
 # one-off update scripts
 /migrate_*.py
 /sync_*.py
+/*.zip
