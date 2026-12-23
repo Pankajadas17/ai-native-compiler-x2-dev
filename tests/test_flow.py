@@ -9,6 +9,12 @@ import pytest
 from tests.helpers import FIXTURES
 
 pytest.importorskip("ai_edge_litert")
+@pytest.fixture(autouse=True)
+def _own_agent_store(tmp_path_factory, monkeypatch):
+    """No test reads or fills the project's agent_store."""
+    monkeypatch.setenv("X2C_AGENT_STORE", str(tmp_path_factory.mktemp("store")))
+
+
 MNIST = FIXTURES / "tflite" / "mnist_cnn.tflite"
 MOBILENET = FIXTURES / "tflite" / "keras_mobilenet_v2.tflite"
 
@@ -262,7 +268,7 @@ def test_yolo26n_s_missing_circuits_are_a2_s_work_and_the_judge_equals_the_kerne
 
 def test_without_a_real_model_a_missing_circuit_is_not_written(tmp_path):
     from x2c.verification import gap_circuits as G
-    rows, use = G.provide(_yolo_or_skip(), tmp_path, library=tmp_path / "empty")
+    rows, use = G.provide(_yolo_or_skip(), tmp_path)
     assert not use and all(r["source"] is None and "only A2" in r["why"] for r in rows) and not list(tmp_path.glob("*.v"))
 
 
@@ -284,9 +290,35 @@ def test_a_wrong_a2_circuit_is_refused_and_logged(tmp_path):
 
         def send_tool_results(self, results, force_final=False):
             return Action("final", text="verified!") if force_final else Action("tool_calls", calls=[("submit_verilog", {"verilog": self.v})])
-    rows, use = G.provide(_yolo_or_skip(), tmp_path / "circuits", Bad, tmp_path / "logs", library=tmp_path / "empty")
+    rows, use = G.provide(_yolo_or_skip(), tmp_path / "circuits", [Bad], tmp_path / "logs")
     assert not use and all(not r["ok"] and "refused by the checker" in r["why"] for r in rows)
     assert not list((tmp_path / "circuits").glob("*.v")) and len(list((tmp_path / "logs" / "a2_failed").glob("*.v"))) == 2
     for r in rows:
         log = (tmp_path / "logs" / f"a2_{r['circuit']}.jsonl").read_text()
-        assert '"kind": "tool_call"' in log and "module" in log and r["a2"]["last_mismatches"]
+        assert '"kind": "tool_call"' in log and "module" in log and r["tries"][0]["last_mismatches"]
+
+
+def test_a_real_agent_is_called_once_per_model_and_mapping_then_its_work_is_reused(tmp_path, monkeypatch):
+    """A new model without a mapping file: A1 and A4 work in the first run; the second run calls no model."""
+    import x2c.commands.flow as F
+    from x2c.agents import mapping_tests as MT
+    from x2c.compiler import mapping_writer as MW
+    asked = []
+
+    def fake(name, agent, model=None):                           # "real" models, without a network
+        asked.append(agent)
+        return {"A1": MW.MockMappingWriterLLM, "A4": MT.MockMappingTestLLM}[agent]() if agent != "A2" else None
+    monkeypatch.setattr(F, "make_llm", fake)
+    one = F.flow(str(MNIST), llm="openrouter", out=tmp_path / "1")
+    assert one["ok"] and asked == ["A1", "A4"] and one["agents"]["A1"]["used"] and one["agents"]["A4"]["used"]
+    assert (tmp_path / "1" / "agent_store" / "a4").is_dir() and (tmp_path / "1" / "agent_store" / "a1").is_dir()
+    asked.clear()
+    two = F.flow(str(MNIST), llm="openrouter", out=tmp_path / "2")
+    assert two["ok"] and asked == [] and not any(a["used"] for a in two["agents"].values())
+    assert "earlier run" in two["agents"]["A1"]["why"] and two["a4"]["planted_bugs_caught"] == one["a4"]["planted_bugs_caught"]
+
+
+def test_a_stand_in_s_work_is_never_stored(tmp_path):
+    from x2c.agents import store
+    from x2c.commands.flow import flow
+    assert flow(str(MNIST), llm="mock", out=tmp_path)["ok"] and not store.root().joinpath("a4").exists()

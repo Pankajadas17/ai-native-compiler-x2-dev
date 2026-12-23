@@ -197,9 +197,6 @@ def run_op(block, verilog, g, op):
     return row, (fn if bad == 0 else None)
 
 
-LIBRARY = "hardware/a2"                       # circuits A2 wrote and the checks accepted, committed after a review: reused, not paid again
-
-
 def work_list(g):
     """{circuit: [ops of the model that need it]}, from x2c coverage, for the circuits described in GAPS."""
     from x2c.commands.coverage import analyse
@@ -211,49 +208,81 @@ def work_list(g):
     return jobs
 
 
-def provide(g, out, llm_for=None, log_path=None, library=None):
-    """Every circuit the model still needs: from the library, else written by A2 now (llm_for(): a REAL model, or None: not
-    written). Each is judged on the model's real operations, every possible input. Returns (rows, {op index: function})."""
-    from x2c import paths
-    out, library = Path(out), Path(library or paths.ROOT / LIBRARY)
+def _judge(block, text, g, ops):
+    """The circuit on each of the model's real operations: (rows, {op index: function})."""
     rows, use = [], {}
+    for op in ops:
+        try:
+            r, fn = run_op(block, text, g, op)
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            r, fn = {"op": int(op.index), "ok": False, "why": str(e)[:400]}, None
+        rows.append(r)
+        if fn:
+            use[op.index] = fn
+    return rows, use
+
+
+def not_described(g):
+    """{circuit: ops} the model could use but that have no job description here (they run in software)."""
+    from x2c.commands.coverage import analyse
+    return {j["block"]: j["ops_it_would_take_over"] for j in analyse(g)["a2_jobs"] if j["block"] not in GAPS}
+
+
+def provide(g, out, models=(), log_path=None):
+    """Every circuit the model still needs: the stored one (agents/store) when it is right for this model, else A2 writes
+    it now. models: functions that make a REAL model, tried in turn (none: not written). A circuit counts only when it is
+    right for every possible input of the model's own operations. Returns (rows, {op index: function})."""
+    from x2c.agents import store
+    out, rows, use = Path(out), [], {}
     for block, ops in work_list(g).items():
-        row = {"circuit": block, "ops": [int(o.index) for o in ops], "source": None, "ok": False}
+        row = {"circuit": block, "ops": [int(o.index) for o in ops], "source": None, "ok": False, "tries": []}
         rows.append(row)
-        text = None
-        if (library / f"{block}.v").is_file():
-            row["source"], text = "library", (library / f"{block}.v").read_text(encoding="utf-8")
-        elif llm_for is None:
+        best = {}
+
+        def accept(text, source):
+            res, fns = _judge(block, text, g, ops)
+            good = sum(r["ok"] for r in res)
+            if good and good > len(best.get("fns", {})):
+                best.update(text=text, fns=fns)
+                row.update(source=source, on_real_operations=res)
+            row["ok"] = row["ok"] or good == len(ops)
+            return None if good == len(ops) else f"right on {good} of {len(ops)} operations: " + next(r["why"] for r in res if not r["ok"])
+
+        stored = store.load("a2", f"{block}.v")
+        if stored:
+            why = accept(stored, "A2's circuit from an earlier run")
+            if why:
+                row["why"] = f"the stored circuit is {why}"
+        elif not models:
             row["why"] = "not written yet: only A2 with a real model writes it (agents = openrouter)"
-            continue
-        else:
+        for k, make in enumerate(models):
+            if row["ok"]:
+                break
             from x2c.agents.rtl_agent import run_rtl_agent
-            row["source"] = "written by A2 in this run"
+            tag = f"a2_{block}" + (f"_try{k + 1}" if k else "")
+            row["tries"].append({"log": f"{tag}.jsonl"})
             try:
-                a2 = run_rtl_agent(llm_for(), block, out_dir=out, max_steps=24, log_path=str(Path(log_path) / f"a2_{block}.jsonl"),
+                a2 = run_rtl_agent(make(), block, out_dir=Path(log_path) / "a2_passed", max_steps=24, log_path=str(Path(log_path) / f"{tag}.jsonl"),
                                    failed_dir=str(Path(log_path) / "a2_failed"), full_log=True)
             except Exception as e:                                # a model that is down must not stop the flow
                 row["why"] = f"A2 stopped: {type(e).__name__}: {str(e)[:300]}"
+                row["tries"][-1]["why"] = row["why"]
                 continue
-            row["a2"] = {k: a2.get(k) for k in ("verified", "model", "cost_usd", "attempts", "draft_tests", "vectors", "last_stage", "last_errors",
-                                               "last_mismatches", "failed_attempt_path", "llm_error")}
-            if not a2["verified"]:
-                row["why"] = f"A2's circuit was refused by the checker: {'; '.join(map(str, a2['last_errors'])) or a2['llm_error'] or 'nothing submitted'}"
-                continue
-            text = Path(a2["verilog_path"]).read_text(encoding="utf-8")
-        out.mkdir(parents=True, exist_ok=True)
-        (out / f"{block}.v").write_text(text, encoding="utf-8")
-        row["on_real_operations"] = []
-        for op in ops:
-            try:
-                r, fn = run_op(block, text, g, op)
-            except (RuntimeError, subprocess.TimeoutExpired) as e:
-                r, fn = {"op": int(op.index), "ok": False, "why": str(e)[:400]}, None
-            row["on_real_operations"].append(r)
-            if fn:
-                use[op.index] = fn
-        good = sum(r["ok"] for r in row["on_real_operations"])
-        row["ok"] = good == len(ops)
-        if not row["ok"]:
-            row["why"] = f"right on {good} of {len(ops)} operations: " + next(r["why"] for r in row["on_real_operations"] if not r["ok"])
+            row["tries"][-1].update({n: a2.get(n) for n in ("verified", "model", "cost_usd", "attempts", "draft_tests", "vectors", "last_stage",
+                                                            "last_errors", "last_mismatches", "failed_attempt_path", "llm_error")})
+            if a2["verified"]:
+                text = Path(a2["verilog_path"]).read_text(encoding="utf-8")
+                why = accept(text, f"written by A2 in this run ({a2['model'] or 'model unknown'})")
+                if row["ok"]:
+                    store.save("a2", f"{block}.v", text)
+            else:
+                why = "refused by the checker: " + ("; ".join(map(str, a2["last_errors"])) or a2["llm_error"] or "nothing submitted")
+            if why:
+                row["why"] = row["tries"][-1]["why"] = f"A2's circuit is {why}"
+        if row["ok"]:
+            row.pop("why", None)
+        if best:
+            out.mkdir(parents=True, exist_ok=True)
+            (out / f"{block}.v").write_text(best["text"], encoding="utf-8")
+            use.update(best["fns"])
     return rows, use

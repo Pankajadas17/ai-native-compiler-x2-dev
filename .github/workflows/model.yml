@@ -1,6 +1,7 @@
 # 3 · Run a model: one model, one task. Free unless agents = openrouter.
 #   flow     the model + its mapping file -> every layer on the X2 crossbars -> the final output, every op compared
-#            with TFLite; the two chip files (eFPGA bitstream + crossbar program); agents only if something fails
+#            with TFLite; the two chip files (eFPGA bitstream + crossbar program). The agents work here, each
+#            only when needed: A1 no mapping file, A2 a circuit is missing, A3 + fix a check failed, A4 a new mapping file
 #   mapped   every layer on the X2 crossbars exactly as the mapping file says, value by value against TFLite
 #   compare  one layer on the X2 crossbars against the team's float embedding values (needs: embedding)
 #   deploy   deploy and run the model on its sample picture (any team model, or your file)
@@ -40,7 +41,7 @@ on:
         type: string
         default: config/embeddings/yolo26n_layer0.npy
       agents:
-        description: "flow only: mock (free) / none (code only) / openrouter (real models, PAID, cents: A4 tests, A2 writes missing circuits)"
+        description: "flow only: openrouter = the real agents (PAID, cents; each called only when its work is missing) / mock (free stand-ins) / none"
         type: choice
         options: [mock, none, openrouter]
         default: mock

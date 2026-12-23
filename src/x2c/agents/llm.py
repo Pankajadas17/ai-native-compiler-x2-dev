@@ -579,11 +579,14 @@ DEFAULT_FALLBACKS = ()
 # all three completed; rule in benchmarks/README.md): A1 qwen3-coder 92% / gpt-oss-120b 83% / nemotron 83% (a tie
 # within qwen's spread) -> gpt-oss-120b, cheapest; A2 gpt-oss-120b and nemotron 100%, qwen 94% -> gpt-oss-120b, 3x
 # cheaper; A3 all 96% -> gpt-oss-120b, cheapest; A4 qwen3-coder and nemotron 100%, gpt-oss-120b 98% -> qwen3-coder,
-# cheaper. gpt-oss-120b also completed all 3 repeats with no error. Override one agent with BM_LLM_MODEL_A1 .. _A4.
-AGENT_MODELS = {"A1": "openai/gpt-oss-120b", "A2": "openai/gpt-oss-120b",
-                "A3": "openai/gpt-oss-120b", "A4": "qwen/qwen3-coder"}
-AGENT_FALLBACKS = {"A1": ("qwen/qwen3-coder",), "A2": ("nvidia/nemotron-3-ultra-550b-a55b",), "A3": ("qwen/qwen3-coder",),
-                   "A4": ("openai/gpt-oss-120b",)}
+# cheaper. gpt-oss-120b also completed all 3 repeats with no error.
+# Since 2026-12-23 the project owner's choice: nemotron writes the Verilog (A2; as good as gpt-oss-120b in run 15, about
+# 3x the price), gpt-oss-120b does the rest (A4: 98 % in run 15, qwen3-coder 100 %). The other model is each one's
+# fallback. Override one agent with BM_LLM_MODEL_A1 .. _A4.
+AGENT_MODELS = {"A1": "openai/gpt-oss-120b", "A2": "nvidia/nemotron-3-ultra-550b-a55b",
+                "A3": "openai/gpt-oss-120b", "A4": "openai/gpt-oss-120b"}
+AGENT_FALLBACKS = {"A1": ("qwen/qwen3-coder",), "A2": ("openai/gpt-oss-120b",), "A3": ("qwen/qwen3-coder",),
+                   "A4": ("qwen/qwen3-coder",)}
 MODEL_MAX_TOKENS = {"nvidia/nemotron-3-ultra-550b-a55b": 16000}   # it reasons first: 8000 ran out before any answer
 TEMPERATURE = 0          # the most repeatable answers; the model benchmark measures the agents with the same setting
 DEFAULT_MAX_USD = 1.00
