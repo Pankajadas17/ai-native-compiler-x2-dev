@@ -111,7 +111,7 @@ def generate_tiles(repo_root, work=WORK, say=print):
     src = work / "src"
     stamp = src / "stamp.json"
     csv = Path(repo_root) / "fabrics" / FABRIC / f"{FABRIC}.csv"
-    key = {"fabulous": FABULOUS_REV, "fabric_csv": _sha([csv])}
+    key = {"fabulous": FABULOUS_REV, "fabric_csv": _sha([csv]), "folder": str(src)}      # the file list has full paths
     if stamp.is_file() and json.loads(stamp.read_text()) == key and (src / "fabrics" / FABRIC / "tile_sources.txt").is_file():
         return [Path(l) for l in (src / "fabrics" / FABRIC / "tile_sources.txt").read_text().split()]
     say("  generating the fabric's tile Verilog with FABulous (once)")
@@ -147,6 +147,16 @@ def emulation_header(design_dir):
     if not vh:
         raise SystemExit(f"{design_dir}: no emulation header (*.vh): build the design first (x2c build --example ...)")
     return vh[0]
+
+
+def wrong_bitstreams(design):
+    """[(what it is, its emulation header)]: configurations of the fabric that must NOT work as this design."""
+    vh = emulation_header(ROOT / "chip_build" / design).read_text()
+    wrong = [("empty configuration (all bits 0)", re.sub(r"'b[01]+", lambda m: "'b" + "0" * (len(m.group(0)) - 2), vh))]
+    other = ROOT / "chip_build" / "chain_relu8"
+    if other.is_dir() and list(other.glob("*.vh")):
+        wrong.append(("another design's bitstream (the relu8 operator)", emulation_header(other).read_text()))
+    return wrong
 
 
 def bake(design, repo_root, say=print, vh=None, out=None):

@@ -10,8 +10,9 @@
 //
 // One 32 x 9 multiply (the chip's multiplier blocks, as in the epilogue), used 4 times per MBQM, 3 MBQMs per value.
 // Area (G101): every setting lives in the block's RAM (32 bytes, 21 used) and is read when needed; one 34-bit register
-// holds the rounding result, the shifted value and zo + t in turn, another the partial sum. Measured before slimming:
-// 856 logic cells (chip build), with ~782 free beside the 1-bit engine + epilogue.
+// holds the rounding result, the shifted value and zo + t in turn, another the partial sum. Chip build:
+// 768 logic cells (856 before), 16.81 MHz. NOT connected to the engine: the host does these ADDs about 100 times faster
+// (docs/guide.md); kept as a verified reference.
 // The rounding is the epilogue's: product >>> 32 accumulated a byte at a time, bits 31 and 30 kept for SRDHM's rounding,
 // then one bit of shift per clock.
 //

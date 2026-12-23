@@ -6,6 +6,7 @@
 //   op 3 READ   wait idle[bank] for 8 clocks; acc_sel = {bank, acc}; 4 bytes with byte_sel 0..3 (READ_REG: one clock first)
 //   op 15 END
 // Log (+LOG=): "R <index> <signed int32>" per READ, "DONE <commands> <reads> <cycles>", or "BADOP <index> <hex>".
+// +MAXCYC=<n> (optional): stop after n clocks with "NOANSWER <reads> <cycles>" (a design that never gets ready).
 module x2_engine2_replay_tb;
   parameter integer CELL_BITS = 1;
   parameter integer READ_REG = 0;
@@ -14,7 +15,7 @@ module x2_engine2_replay_tb;
   parameter [6:0]  TDC_TIME_OUT = 7'd63;
   parameter [1:0]  TDC_DEAD_TIME = 2'd2;
   reg clk = 0; always #50 clk = ~clk;
-  integer cycles = 0; always @(posedge clk) cycles = cycles + 1;
+  integer cycles = 0, max_cycles = 0; always @(posedge clk) cycles = cycles + 1;
   reg rst = 1;
   reg [11:0] cmd_data = 0; reg cmd_hi = 0, cmd_strobe = 0, acc_clear = 0;
   reg [3:0] acc_sel = 0; reg [1:0] byte_sel = 0;
@@ -35,6 +36,7 @@ module x2_engine2_replay_tb;
     end
     fin = $fopen(ops_name, "r");
     fout = $fopen(log_name, "w");
+    if (!$value$plusargs("MAXCYC=%d", max_cycles)) max_cycles = 0;
     repeat (4) @(negedge clk); rst = 0; repeat (4) @(negedge clk);
     while (!stop && fin != 0 && !$feof(fin)) begin
       code = $fscanf(fin, "%h\n", op);
@@ -73,5 +75,8 @@ module x2_engine2_replay_tb;
     if (fin != 0) $fclose(fin);
     $fdisplay(fout, "DONE %0d %0d %0d", cmds, reads, cycles);
     $fclose(fout); $finish;
+  end
+  always @(negedge clk) if (max_cycles != 0 && cycles >= max_cycles) begin
+    $fdisplay(fout, "NOANSWER %0d %0d", reads, cycles); $fclose(fout); $finish;
   end
 endmodule

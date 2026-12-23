@@ -22,7 +22,7 @@ MAX_BYTES = 25_000_000          # a file larger than this is listed, not copied 
 # area -> (what it is, source globs relative to the project folder)
 AREAS = {
     "pipeline": ("x2c pipeline: stage table, logs, chip status", ["reports/pipeline/**/*"]),
-    "coverage": ("x2c coverage: where every op of a model runs, and A2's work list (G98)", ["reports/coverage/**/*"]),
+    "coverage": ("x2c coverage: where every op of a model runs, and what could move to the eFPGA", ["reports/coverage/**/*"]),
     "tests": ("pytest: JUnit XML and the console log", ["reports/tests/*"]),
     "models": ("deployment bundles: plan, host program, cells, expected outputs, chip program, runs, simulations",
                ["deploy/**/*"]),
@@ -58,7 +58,7 @@ MANDATORY["demo"] = MANDATORY["pipeline"] + ["deploy/yolo26n/report.json", "depl
                                              "deploy/mnist/run/edge_map.png",
                                              "deploy/tcam/report.json", "deploy/tcam/results.json",
                                              "deploy/keras_mobilenet_v2/report.json", "deploy/keras_mobilenet_v2/run/top5.json"]
-MANDATORY["full"] = MANDATORY["demo"] + MANDATORY["tests"]     # every normal part; the planted-bug proof is its own run
+MANDATORY["full"] = MANDATORY["demo"]           # the tests are their own job of a full check, and so is the planted-bug proof
 NOT_IN_PROJECT = {"fp4llm": "FP4LLM (Qwen), the team's language-model research track"}
 
 
