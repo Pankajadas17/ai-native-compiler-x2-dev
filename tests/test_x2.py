@@ -1713,3 +1713,153 @@ def test_any_model_runs_on_the_crossbars_from_its_own_mapping_file(tmp_path):
     (tmp_path / "kmv2.m").write_text(bad)
     with pytest.raises(SystemExit, match="cannot run"):
         Mp.run(str(tfl), "53", str(img), out=tmp_path / "o2")
+
+
+# ====================================================================================================
+# G98: x2c coverage: where every op of an INT8 model runs on the chip, and A2's work list
+# ====================================================================================================
+def _cov_graph(spec, scales=None):
+    """spec: (type, inputs, outputs, options) per op; tensors are made as needed (int8, one scale unless given)."""
+    from types import SimpleNamespace as N
+    scales = scales or {}
+    tensors = {}
+
+    def t(i):
+        if i not in tensors:
+            sc, zp = scales.get(i, (0.1, 0))
+            tensors[i] = N(index=i, shape=(8, 3, 3, 4), dtype="int8", scale=[sc], zero_point=[zp])
+        return i
+    ops = [N(index=k, type=ty, inputs=[t(i) for i in ins], outputs=[t(o) for o in outs], options=opt or {})
+           for k, (ty, ins, outs, opt) in enumerate(spec)]
+    return N(ops=ops, tensors=tensors)
+
+
+def test_coverage_places_silu_and_a_single_relu_in_the_epilogue():
+    from x2c.commands.coverage import analyse
+    g = _cov_graph([("CONV_2D", [0, 100], [1], {"activation": "RELU6"}),
+                    ("LOGISTIC", [1], [2], None), ("MUL", [1, 2], [3], None),          # SiLU after conv 0
+                    ("CONV_2D", [3, 101], [4], None), ("RELU", [4], [5], None),          # one RELU after conv 3
+                    ("CONV_2D", [5, 102], [6], None), ("LOGISTIC", [6], [7], None), ("ADD", [6, 7], [8], None)])
+    r = {x["op"]: x for x in analyse(g)["rows"]}
+    assert [r[i]["runs_on"] for i in (0, 1, 2, 3, 4, 5)] == ["x2", "epilogue", "epilogue", "x2", "epilogue", "x2"]
+    assert "RELU6 goes in the epilogue" in r[0]["why"] and "36 rows" in r[0]["why"] and "> 32" in r[0]["why"]
+    assert r[6]["runs_on"] == "host" and "table8" in r[6]["why"]      # the conv's output has 2 uses: not fused
+
+
+def test_coverage_uses_existing_blocks_only_when_they_are_exact():
+    from x2c.commands.coverage import analyse
+    same = {10: (0.1, 0), 11: (0.1, 0), 12: (0.1, 0)}
+    diff = {20: (0.1, 0), 21: (0.2, 3), 22: (0.1, 0)}
+    g = _cov_graph([("ADD", [10, 11], [12], None), ("ADD", [20, 21], [22], None), ("MAX_POOL_2D", [12], [13], None),
+                    ("RESHAPE", [13], [14], None), ("SOFTMAX", [14], [15], None), ("MUL", [20, 21], [23], None)],
+                   scales={**same, **diff})
+    rep = analyse(g)
+    on = [x["runs_on"] for x in rep["rows"]]
+    assert on == ["block", "host", "block", "data", "host", "host"]
+    assert {j["block"]: j["ops_it_would_take_over"] for j in rep["a2_jobs"]} == {"add8_rescale": 1, "mul8_rescale": 1}
+    assert "float32" in rep["rows"][4]["why"]                          # SOFTMAX stays on the host, no A2 job
+
+
+def test_coverage_on_a_real_model_writes_its_report(tmp_path):
+    pytest.importorskip("tflite")
+    from tests.helpers import FIXTURES
+    from x2c.commands import coverage as C
+    assert C.main([str(FIXTURES / "tflite/keras_mobilenet_v2.tflite"), "--out", str(tmp_path)]) == 0
+    rep = json.loads((tmp_path / "coverage.json").read_text())
+    assert rep["ops"] == 65 and rep["runs_on"]["x2"] == 53
+    assert {j["block"] for j in rep["a2_jobs"]} == {"add8_rescale", "avgpool8"}           # its residual adds + the pool
+    assert "A2's work list" in (tmp_path / "COVERAGE.md").read_text()
+
+
+def test_coverage_keeps_integer_index_arithmetic_on_the_host():
+    from types import SimpleNamespace as N
+    from x2c.commands.coverage import analyse
+    g = _cov_graph([("ADD", [30, 31], [32], None), ("MUL", [30, 31], [33], None)])
+    for i in (30, 31, 32, 33):
+        g.tensors[i].dtype, g.tensors[i].scale, g.tensors[i].zero_point = "int64", [], []
+    rep = analyse(g)
+    assert [r["runs_on"] for r in rep["rows"]] == ["host", "host"] and rep["a2_jobs"] == []
+    assert "index arithmetic" in rep["rows"][0]["why"]
+
+
+# ---- add8_rescale: TFLite's INT8 ADD with different scales, as an eFPGA block (A2's first job) ----
+def _add_graph(sa, za, sb, zb, so, zo, kind="ADD", act=None):
+    from types import SimpleNamespace as N
+    t = {i: N(index=i, shape=(1, 4, 4, 8), dtype="int8", scale=[s], zero_point=[z])
+         for i, (s, z) in enumerate([(sa, za), (sb, zb), (so, zo)])}
+    return N(ops=[N(index=7, type=kind, inputs=[0, 1], outputs=[2], options={"activation": act})], tensors=t)
+
+
+_ADD_CASES = [(0.0236, -3, 0.0412, 5, 0.0519, -1, "ADD", None), (0.1, 10, 0.05, -20, 0.08, 0, "SUB", None),
+              (0.02, 0, 0.03, -128, 0.04, -128, "ADD", "RELU")]
+
+
+@pytest.mark.parametrize("case", _ADD_CASES)
+def test_add8_rescale_golden_is_tflites_own_kernel_on_every_input_pair(case):
+    from x2c.compiler import add8_rescale as R
+    from x2c.verification import tflite as T
+    g = _add_graph(*case)
+    op = g.ops[0]
+    a, b = np.meshgrid(np.arange(-128, 128), np.arange(-128, 128))
+    A, B = a.ravel().astype(np.int8), b.ravel().astype(np.int8)
+    assert np.array_equal(R.golden(A, B, R.params_from_op(g, op)), T.OPS[op.type](g, op, A, B)[0].astype(np.int64))
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not (shutil.which("yowasp-yosys") or shutil.which("yosys")), reason="needs Yosys")
+def test_add8_rescale_verilog_passes_every_input_pair_and_a_plain_add_does_not():
+    from x2c.compiler import add8_rescale as R
+    p = R.params_from_op(_add_graph(*_ADD_CASES[1]), _add_graph(*_ADD_CASES[1]).ops[0])
+    r = R.verify(p)
+    assert r["status"] == "pass" and r["vectors"] == 65536
+    plain = ("module add8_rescale(input wire signed [7:0] a, input wire signed [7:0] b, output wire signed [7:0] y);\n"
+             " wire signed [8:0] s = a - b; assign y = (s > 127) ? 8'sd127 : (s < -128) ? -8'sd128 : s[7:0];\nendmodule\n")
+    bad = R.verify(p, plain)
+    assert bad["status"] == "fail" and bad["stage"] == "function"
+
+
+def test_block_command_writes_one_verilog_file_per_rescaling_add(tmp_path):
+    pytest.importorskip("tflite")
+    from tests.helpers import FIXTURES
+    from x2c.commands import block as Bk
+    assert Bk.main([str(FIXTURES / "tflite/keras_mobilenet_v2.tflite"), "--out", str(tmp_path)]) == 0
+    s = json.loads((tmp_path / "summary.json").read_text())
+    assert s["blocks"] == 10 and s["verified"] is False and len(list(tmp_path.glob("add8_rescale_op*.v"))) == 10
+    assert "module add8_rescale" in (tmp_path / s["ops"][0]["file"]).read_text()
+
+
+# ---- G100: ONE shared add8_rescale block, each layer's numbers loaded as data ----
+def test_shared_block_load_bytes_and_unsupported_layers():
+    from x2c.compiler import add8_rescale as R
+    p = R.params_from_op(_add_graph(*_ADD_CASES[0]), _add_graph(*_ADD_CASES[0]).ops[0])
+    b = R.shared_load_bytes(p)
+    assert len(b) == 21 and all(0 <= v < 256 for v in b)
+    assert sum(b[i] << (8 * i) for i in range(4)) == p["m1"] and b[12:15] == [-p["s1"], -p["s2"], -p["so"]]
+    left = dict(p, so=2)                                    # a left shift: not computed, reported
+    assert "right shifts" in R.shared_unsupported(left)
+    with pytest.raises(ValueError, match="right shifts"):
+        R.shared_load_bytes(left)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not shutil.which("iverilog"), reason="needs Icarus Verilog")
+def test_shared_block_equals_tflite_on_every_pair_for_real_and_rounding_stress_layers():
+    from x2c.compiler import add8_rescale as R
+    layers = [R.params_from_op(_add_graph(*c), _add_graph(*c).ops[0]) for c in _ADD_CASES] + R.rounding_stress_params(n=2)
+    for p in layers:
+        r = R.simulate_shared(p)
+        assert r["status"] == "pass" and r["vectors"] == 65536 and r["max_clocks"] <= 100, (p, r["first_mismatches"])
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not shutil.which("iverilog"), reason="needs Icarus Verilog")
+def test_shared_block_rounding_mistakes_are_caught_by_the_stress_layers(tmp_path):
+    from x2c.compiler import add8_rescale as R
+    from pathlib import Path
+    good = (Path(__file__).resolve().parents[1] / R.SHARED_RTL).read_text()
+    bad = tmp_path / "bad.v"
+    for a, b in [("wire signed [33:0] r = {P[32:0], d7} + d6;", "wire signed [33:0] r = {P[32:0], d7};"),
+                 ("t <= (r_r < 0 && e != 5'd0) ? r_r - 34'sd1 : r_r;", "t <= r_r;")]:
+        assert good.count(a) == 1
+        bad.write_text(good.replace(a, b))
+        assert any(R.simulate_shared(p, rtl=bad)["mismatches"] for p in R.rounding_stress_params(n=4)), a

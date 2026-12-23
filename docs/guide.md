@@ -704,7 +704,7 @@ steps themselves live once, in `.github/workflows/_run.yml`, which the others ca
 |:--|:--|:--|
 | **1 · Quick check (tests)** | After any change: the whole test suite, free, about 10 minutes | none |
 | **2 · Full check (before merging)** | Before merging into main: the pipeline (13 stages), the demos, every team model end to end, then the tests. Free | agents (also prove the agents on planted bugs: no / mock / openrouter, paid), bmsemi (pinned / latest) |
-| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
+| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run), `coverage` (where every op runs, and which new eFPGA blocks A2 could add). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
 | **4 · Agents proof (planted bugs)** | Measure A1-A4 on planted bugs, separate from every normal run | llm (mock free / openrouter paid), repeat |
 | **5 · Compare LLMs (benchmark)** | The same A1-A4 tasks for several hosted models, to choose a model per agent (see `benchmarks/README.md`) | mode, from_run (logs), confirm (paid), model, agents, repeat, max_usd |
 
@@ -810,3 +810,78 @@ same request later gets the saved answer: no cost, no network, an identical resu
     export BM_LLM_REPLAY_DIR=reports/llm_replay   # where the answers are kept (the default)
 
 The API key is never saved, and an error answer (429, 5xx) is never saved, so it is retried next time.
+
+
+## A3 proves causes the rule menu lacks (G97)
+
+When no rule explains a failure, A3 (or, without a model, code's own search) tries **experiments**: precise claims
+such as "the outputs are clipped to [-20, 20]", "columns 0 and 1 are swapped", "the outputs wrap in an 8-bit register",
+"the last row is always 0", "each row also carries the previous rows". Code checks the claim on **every test of the
+report**. The cause is accepted as `proven:<experiment>` (with its settings in `proof`) only if it explains every
+failing test, contradicts no passing test, changes at least one result, and no other experiment fits too. Otherwise the
+answer stays `unknown`. A model's proof is always checked again by code.
+
+    x2c eval a3 --llm mock --unseen --holdout     # free: 12/12, the 5 unseen bugs proven by code's search
+
+Experiments: clipped(lo, hi), wrapped(bits), swapped_columns(i, j), swapped_rows(i, j), zeroed_row(row),
+zeroed_column(col), running_sum(axis), rows_late(by) (`src/x2c/verification/experiments.py`).
+Evidence level: the report's numbers from the Python X2 model; NOT RTL, NOT silicon.
+
+
+## Where a model runs on the chip: x2c coverage (G98)
+
+For any fully INT8 `.tflite` model, every operation gets one place:
+
+| Runs on | What goes there |
+|---|---|
+| X2 crossbars | the matrix ops: CONV_2D, DEPTHWISE_CONV_2D, FULLY_CONNECTED, TRANSPOSE_CONV |
+| eFPGA epilogue | after an X2 op: its requantization and the element-wise op right after it (SiLU, RELU, ...), as the layer's 256-byte table. The per-layer numbers are data loaded at run time (`hardware/rtl/x2_epilogue.v`), so one bitstream serves every model |
+| eFPGA existing block | `max8` (MAX_POOL_2D, MAXIMUM, REDUCE_MAX), `add8_sat` (an ADD whose inputs and output share one scale). Only int8 data counts: int32/int64 index arithmetic stays on the host |
+| data movement | reshape, concat, pad, slice ...: no arithmetic |
+| host computer | the rest |
+
+For the host ops it lists the new eFPGA blocks that would take them over (for example `add8_rescale` for ADDs with
+different scales) and how many ops each covers. That is A2's work list: A2 writes a block only for such a gap, and the
+Yosys checks and the equivalence proof decide.
+
+    x2c coverage yolo26n                 # 440 ops: X2 102, epilogue 174, blocks 5, data 108, host 51
+    x2c coverage path/to/model.tflite
+
+On GitHub: **3 · Run a model**, task = `coverage`. Report: `reports/coverage/<model>/COVERAGE.md` and `coverage.json`.
+Evidence: the model file's graph and numbers; where an op can run, not a measurement of the chip.
+
+
+## The first new block: add8_rescale (A2's work list, item 1)
+
+An INT8 ADD's two inputs usually have different scales, so `add8_sat` would be wrong for them. `add8_rescale` is
+TFLite's own integer ADD (both inputs to a common scale, add, rescale to the output) with one layer's numbers baked in,
+generated as Verilog by a template (`src/x2c/compiler/add8_rescale.py`).
+
+    x2c block yolo26n                  # the Verilog of its 21 rescaling ADD/SUB ops: reports/blocks/yolo26n/
+    x2c block yolo26n --verify         # each checked by Yosys on all 65,536 input pairs vs TFLite (about 1 min each)
+
+The check tries every possible input, so a pass is complete for that layer's numbers. `verify()` judges any Verilog
+for the block the same way, so a version written by A2 is held to the identical test. Not measured here: the block's
+size and timing on the chip (the chip chain measures them); the multiplies are wide, so it may need the chip's
+multiplier blocks or a step-by-step version, as the epilogue does.
+
+
+## One shared add8_rescale block for every layer (G100)
+
+Per-layer blocks (G99) are correct but do not fit next to the engine: the engine uses all 36 pins, and some layers'
+blocks need up to 1,617 LUTs. `hardware/rtl/add8_rescale_shared.v` is ONE block for every layer, built like the
+epilogue: the layer's numbers are loaded as 21 bytes before the layer (3 multipliers, 3 right shifts, 3 zero points,
+the output range, ADD or SUB), and one 32 x 9 multiply (the chip's multiplier blocks) is used in steps.
+
+    x2c block yolo26n --shared          # all 21 layers: PASS on all 65,536 pairs each, at most 85 clocks per value
+
+Checked in Icarus Verilog against TFLite's arithmetic on every input pair, for all 21 YOLO26n layers, made-up edge
+layers, and rounding-stress layers that make each of TFLite's roundings matter (real layers almost never do, so a
+rounding mistake would pass them). Only right shifts are supported; a layer needing a left shift is reported, never
+computed wrongly.
+
+Not done yet: its size on the chip and its connection to the engine's pins. Yosys's generic estimate is about 1,250
+LUTs and 520 flip-flops besides the multiplier, which may not fit beside the engine (about 780 cells free). Measure
+it on the chip (Ubuntu terminal, chip tools on PATH):
+
+    x2c build --name add8_rescale_shared --top add8_rescale_shared hardware/rtl/add8_rescale_shared.v

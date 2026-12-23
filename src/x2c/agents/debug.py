@@ -9,6 +9,7 @@ import x2c.verification.debug as debug_tools
 from x2c.verification.debug import CAUSE_IDS
 from x2c.verification.debug import CAUSES
 from x2c.verification.debug import rule_based_candidates
+from x2c.verification import experiments
 
 
 # ====================================================================================================
@@ -37,7 +38,11 @@ Rules:
 5. Evidence level is Python behavioral simulation; never claim RTL or silicon findings.
 6. The explanation always gives the reason, quoting the tool results, also for "unknown": say what the evidence shows
    (which outputs are wrong and how: values, rows/columns, sign, size, pattern) and, for "unknown", why each close menu
-   entry does NOT fit. proposed_fix and next_check name a concrete place to look or a concrete test."""
+   entry does NOT fit. proposed_fix and next_check name a concrete place to look or a concrete test.
+7. When NO menu cause fits, you may PROVE a new cause with run_experiment (e.g. outputs clipped, wrapped, two columns
+   swapped, a row always zero). Only if it returns holds=true, answer cause_id "proven:<experiment>" and add the key
+   "params" with the exact params you checked. Code checks the claim again on every test; if it does not hold, or
+   another explanation fits too, your answer is rejected. If no experiment holds, answer "unknown"."""
 
 
 def _parse_json(text):
@@ -68,7 +73,8 @@ def run_debug_agent(llm, report_path, max_steps=6, log_path="reports/debug_agent
     goal = f"Diagnose the failures in the verification report. report_path={report_path}"
     log = harness.jsonl_logger(log_path, full=full_log)
     run = harness.run(llm, DEBUG_PROMPT, goal, max_steps=max_steps, max_model_calls=max_steps + 6,
-                      end_check=lambda text, used: check_answer(text, used, "diagnose_report", CAUSE_IDS), log=log,
+                      end_check=lambda text, used: check_answer(text, used, "diagnose_report",
+                                                                CAUSE_IDS + list(experiments.PROVEN_IDS)), log=log,
                       tools=dict(schemas=debug_tools.DEBUG_TOOL_SCHEMAS, call=debug_tools.call_debug_tool,
                                   on_tool=lambda step, name, args, res: log("tool", step=step, tool=name, args=args,
                                                                             ok="error" not in res)))
@@ -84,24 +90,42 @@ def _finish(final_text, stopped, steps, llm, report_path, log_path, llm_error):
     baseline = rule_based_candidates(fails)
     parsed = _parse_json(final_text)
     checks = {"json_ok": parsed is not None, "cause_known": False, "supported_by_evidence": False}
+    proof = None                                      # G97: a new cause, proven by an experiment that code re-checked
+    search = experiments.search(rep) if not baseline else None
     if parsed:
         cid = parsed.get("cause_id")
-        checks["cause_known"] = cid in CAUSE_IDS
+        checks["cause_known"] = cid in CAUSE_IDS or cid in experiments.PROVEN_IDS
         # strict: a specific cause counts only if the deterministic evidence rules also support it
         checks["supported_by_evidence"] = (cid == "unknown") or (cid in baseline)
+        if cid in experiments.PROVEN_IDS:
+            name = cid[len(experiments.CAUSE_PREFIX):]
+            claim = experiments.check(rep, name, parsed.get("params") or {})
+            unique = search is not None and search["families"] == [name]      # no rule fits and no other experiment
+            checks["supported_by_evidence"] = bool(claim.get("holds")) and unique
+            proof = {**claim, "source": "model, re-checked by code", "unique": unique}
+        elif cid == "unknown" and search and search["proven"]:
+            checks["supported_by_evidence"] = False     # 'unknown' is wrong once an experiment proves the cause
     # ---- the SYSTEM's answer is decided by code: validated LLM answer > rule fallback > unknown ----
     validated = all(checks.values())
     said = (parsed or {}).get("cause_id")
-    if validated and said != "unknown":
+    if validated and said in experiments.PROVEN_IDS:
+        final_cause, source = said, "llm_experiment_confirmed"
+    elif validated and said != "unknown":
         final_cause, source = said, "llm_validated"
     elif validated and said == "unknown" and not baseline:
         final_cause, source = "unknown", "llm_unknown_confirmed_by_rules"
     elif baseline:
         final_cause = baseline[0]
         source = "rules_fallback (" + ("llm said unknown" if said == "unknown" else "llm claim rejected" if parsed else "llm unavailable" if llm_error else "no usable llm answer") + ")"
+    elif search and search["proven"]:                 # G97: no rule fits; exactly one experiment explains everything
+        final_cause = experiments.CAUSE_PREFIX + search["proven"]["experiment"]
+        proof = {**search["proven"], "source": "experiment search by code", "unique": True}
+        source = "experiment_search (" + ("llm claim rejected" if parsed and said != "unknown" else "llm said unknown" if said == "unknown" else "llm unavailable" if llm_error else "no usable llm answer") + ")"
     else:
         final_cause, source = "unknown", "unknown_fallback (" + ("llm claim rejected" if parsed else "llm unavailable" if llm_error else "no usable llm answer") + ")"
-    return {"final_cause": final_cause, "final_cause_source": source,
+    if final_cause not in experiments.PROVEN_IDS:
+        proof = None
+    return {"final_cause": final_cause, "final_cause_source": source, "proof": proof,
             "stopped": stopped, "steps": steps, "diagnosis": parsed, "raw_answer": None if parsed else final_text[:300],
             "validation": checks, "validated": validated,
             "observed_failure_categories": observed, "rule_based_baseline": baseline[:3],

@@ -628,8 +628,14 @@ def check_hypothesis(report_path: str, test_name: str, hypothesis: str):
     return {"test": test_name, "hypothesis": hypothesis, "explains_failure": ok, "evidence": ev}
 
 
+def run_experiment(report_path: str, experiment: str, params: dict = None):
+    """G97: check a precise claim 'every output == f(expected)' on EVERY test of the report (code decides)."""
+    from x2c.verification import experiments
+    return experiments.check(_load(report_path), experiment, params or {})   # same path rules as the other tools
+
+
 DEBUG_TOOLS = {"diagnose_report": diagnose_report, "reproduce_failure": reproduce_failure,
-               "check_hypothesis": check_hypothesis}
+               "check_hypothesis": check_hypothesis, "run_experiment": run_experiment}
 _RP = {"report_path": {"type": "string"}}
 DEBUG_TOOL_SCHEMAS = [
     {"name": "diagnose_report", "description": "Group the failures in a report by category, show examples and candidate root causes from the knowledge base.",
@@ -638,6 +644,10 @@ DEBUG_TOOL_SCHEMAS = [
      "input_schema": {"type": "object", "properties": dict(_RP, test_name={"type": "string"})}},
     {"name": "check_hypothesis", "description": "Numerically test a hypothesis (negated, transposed, constant_offset, scaled, localized_rows) on one failing test.",
      "input_schema": {"type": "object", "properties": dict(_RP, test_name={"type": "string"}, hypothesis={"type": "string"})}},
+    {"name": "run_experiment", "description": "Prove a cause the menu lacks: check 'every output == f(expected)' on every test. experiment: "
+     "clipped(lo,hi), wrapped(bits), swapped_columns(i,j), swapped_rows(i,j), zeroed_row(row), zeroed_column(col), running_sum(axis), "
+     "rows_late(by); params: a JSON object with exactly those keys. holds=true only if it explains every failure and contradicts no test.",
+     "input_schema": {"type": "object", "properties": dict(_RP, experiment={"type": "string"}, params={"type": "object"})}},
 ]
 
 

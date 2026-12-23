@@ -4,6 +4,7 @@
 #   mapped   every layer on the X2 crossbars exactly as the mapping file says, value by value against TFLite
 #   compare  one layer on the X2 crossbars against the team's float embedding values (needs: embedding)
 #   deploy   deploy and run the model on its sample picture (any team model, or your file)
+#   coverage where every op of the model runs (X2 crossbars, eFPGA, host) and which new eFPGA blocks A2 could add
 # Fields a task does not use are ignored. mapped, compare and flow need a mapping file: yolo26n has the team's;
 # for "my file", put <name>.m next to the .tflite.
 # Download: results-<task>-<n>  (flow: START_HERE.md first)
@@ -13,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: "What to do: flow (end to end) / mapped (layers vs TFLite) / compare (a layer vs float values) / deploy (deploy and run)"
+        description: "What to do: flow (end to end) / mapped (layers vs TFLite) / compare (a layer vs float values) / deploy (deploy and run) / coverage (where each op runs)"
         type: choice
-        options: [flow, mapped, compare, deploy]
+        options: [flow, mapped, compare, deploy, coverage]
         default: flow
       model:
         description: "Which model (my file = give model_file below)"

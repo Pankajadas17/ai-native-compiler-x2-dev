@@ -1,6 +1,6 @@
 # The steps behind every workflow of this project. It has no button of its own: quick.yml, full.yml, model.yml and
 # agents.yml call it with the choices they offer (a choice they do not offer stays empty = its default).
-#   run      full | tests | pipeline | demo | model | mapped | compare | proof | e2e
+#   run      full | tests | pipeline | demo | model | mapped | compare | coverage | proof | e2e
 #   map_op   full only: mapped | compare | (empty = neither), run after the demo steps
 # The collector (tools/collect_results.py) writes summary.md and the files by area; the download is results-<run>-<number>.
 name: run (steps shared by the workflows)
@@ -170,6 +170,20 @@ jobs:
           set -o pipefail
           uv run --with ai-edge-litert==2.4.1 --with pillow --with opencv-python-headless x2c compare "$M" "${ARGS[@]}" 2>&1 | tee demo_logs/compare.txt
           echo "EXPECT=${EXPECT:+$EXPECT,}deploy/$(basename "$M" .tflite)/compare/report.json" >> "$GITHUB_ENV"
+      - name: "Coverage (where every op of the model runs, and the new eFPGA blocks A2 could add)"
+        if: env.RUN == 'coverage'
+        run: |
+          mkdir -p demo_logs
+          case "$MODEL_CHOICE" in
+            file) M="$MODEL_FILE";;
+            all|yolo26n) M=yolo26n;;
+            *) echo "::error::coverage needs a .tflite: model = yolo26n, or my file with a .tflite (got $MODEL_CHOICE)"; exit 1;;
+          esac
+          set -o pipefail
+          uv run x2c coverage "$M" 2>&1 | tee demo_logs/coverage.txt
+          NAME=$(basename "$M" .tflite)
+          echo "EXPECT=reports/coverage/$NAME/coverage.json" >> "$GITHUB_ENV"
+          cat "reports/coverage/$NAME/COVERAGE.md" | head -30 >> "$GITHUB_STEP_SUMMARY"
       - name: Model (one model, or all of them)
         if: env.RUN == 'model' || (env.RUN == 'full' && (success() || failure()))
         run: |

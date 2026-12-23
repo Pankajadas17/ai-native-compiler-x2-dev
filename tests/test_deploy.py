@@ -1028,7 +1028,7 @@ def test_the_model_workflow_runs_the_flow():
     assert "inputs.task == 'flow' && 'e2e'" in run and "inputs.task == 'deploy' && 'model'" in run
     assert "'llm-paid'" in w["concurrency"]["group"] and wfs["agents"]["concurrency"]["group"] == "llm-paid"
     ins = w[True]["workflow_dispatch"]["inputs"]
-    assert ins["task"]["options"] == ["flow", "mapped", "compare", "deploy"]
+    assert ins["task"]["options"] == ["flow", "mapped", "compare", "deploy", "coverage"]
     assert not {"plant_bug", "demo_bug", "suggest", "repair", "calib", "resize"} & set(ins)
     opts = w["jobs"]["run"]["with"]["flow_opts"]
     assert "--repair 2" in opts and "--a4" in opts and "--hardware" in opts and ins["chip_files"]["default"] is True
@@ -1229,7 +1229,7 @@ def test_planted_bugs_run_only_in_the_proof_run():
     assert wfs["agents"]["jobs"]["run"]["with"]["run"] == "proof"
     assert wfs["full"]["jobs"]["proof"]["with"]["run"] == "proof" and wfs["full"]["jobs"]["proof"]["needs"] == "full"
     assert wfs["full"]["jobs"]["proof"]["concurrency"]["group"] == wfs["agents"]["concurrency"]["group"]   # paid runs never overlap
-    assert wfs["model"][True]["workflow_dispatch"]["inputs"]["task"]["options"] == ["flow", "mapped", "compare", "deploy"]
+    assert wfs["model"][True]["workflow_dispatch"]["inputs"]["task"]["options"] == ["flow", "mapped", "compare", "deploy", "coverage"]
     planted = ("--demo-bug", "eval agents", "eval a3", "eval a4")
     for st in wfs["_run"]["jobs"]["run"]["steps"]:
         body = str(st.get("run", ""))

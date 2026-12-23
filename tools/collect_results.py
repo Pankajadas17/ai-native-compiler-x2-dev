@@ -22,6 +22,7 @@ MAX_BYTES = 25_000_000          # a file larger than this is listed, not copied 
 # area -> (what it is, source globs relative to the project folder)
 AREAS = {
     "pipeline": ("x2c pipeline: stage table, logs, chip status", ["reports/pipeline/**/*"]),
+    "coverage": ("x2c coverage: where every op of a model runs, and A2's work list (G98)", ["reports/coverage/**/*"]),
     "tests": ("pytest: JUnit XML and the console log", ["reports/tests/*"]),
     "models": ("deployment bundles: plan, host program, cells, expected outputs, chip program, runs, simulations",
                ["deploy/**/*"]),
@@ -550,7 +551,8 @@ def proof_log():
     if not isinstance(ans, list):
         L += ["Not run (no reports/eval_a3_answers.json).", ""]
     else:
-        L += ["\"unknown\" is the right answer for a bug A3's knowledge does not cover; a specific wrong cause is a failure.", "",
+        L += ["A bug outside the rule menu is answered \"proven:<experiment>\" when one experiment, checked by code on every "
+              "test, explains it (G97); \"unknown\" when nothing does. A specific wrong cause is a failure.", "",
               "| Bug | What was planted | Right answer | Rules alone | Model said | Final answer | |", "|---|---|---|---|---|---|:-:|"]
         for r in ans:
             ok = r.get("system_cause") == r.get("truth")

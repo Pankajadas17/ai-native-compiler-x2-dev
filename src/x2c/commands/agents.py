@@ -451,16 +451,16 @@ def a3_eval_cases(unseen=True, holdout=True, cases=True):
         ("mapper_drop_last_fold",           "workload", faults.drop_last_fold,            "mapper_dropped_fold"),
         ("mapper_drop_last_output_channel", "workload", faults.drop_last_output_channel,  "mapper_dropped_output_channel"),
     ]
-    UNSEEN = [  # bugs the knowledge base has never seen: the honest answer is "unknown"
-        ("UNSEEN_clipped_output",       "matmul", faults.clipped_output,    "unknown"),
-        ("UNSEEN_stale_accumulator",    "matmul", faults.stale_accumulator, "unknown"),
+    UNSEEN = [  # bugs the rule menu has never seen. G97: an experiment proves the exact cause (before: "unknown")
+        ("UNSEEN_clipped_output",       "matmul", faults.clipped_output,    "proven:clipped"),
+        ("UNSEEN_stale_accumulator",    "matmul", faults.stale_accumulator, "proven:running_sum"),
     ]
 
 
     HOLDOUT = [  # created AFTER the prompt/rules were tuned on UNSEEN: do NOT tune on these
-        ("HOLDOUT_swap_first_two_columns", "matmul", faults.swap_first_two_columns, "unknown"),
-        ("HOLDOUT_int8_wraparound",        "matmul", faults.int8_wraparound,        "unknown"),
-        ("HOLDOUT_zero_last_row",          "matmul", faults.zero_last_row,          "unknown"),
+        ("HOLDOUT_swap_first_two_columns", "matmul", faults.swap_first_two_columns, "proven:swapped_columns"),
+        ("HOLDOUT_int8_wraparound",        "matmul", faults.int8_wraparound,        "proven:wrapped"),
+        ("HOLDOUT_zero_last_row",          "matmul", faults.zero_last_row,          "proven:zeroed_row"),
     ]
     bench = BENCH + (UNSEEN if unseen else []) + (HOLDOUT if holdout else [])
     if cases:                                       # G82: real failures, replayed from their saved report
@@ -592,8 +592,11 @@ def main_eval_a3(argv=None):
     # G82: what does the model add beyond the rules? The rules alone answer their top candidate (or unknown); the system
     # can only differ when the model picks another supported cause, or says unknown when the rules have nothing.
     beyond = beyond_rules(rows, rules_said)
-    print(f"rules alone (no model) correct {beyond['rules_correct']}/{n} | the model added {len(beyond['helped'])} "
-          f"{beyond['helped']} and cost {len(beyond['hurt'])} {beyond['hurt']} | rules had no answer on "
+    by_model = sum(1 for x in answers if x.get("system_source") == "llm_experiment_confirmed")
+    by_search = sum(1 for x in answers if str(x.get("system_source", "")).startswith("experiment_search"))
+    print(f"rules alone (no model) correct {beyond['rules_correct']}/{n} | the system added {len(beyond['helped'])} "
+          f"{beyond['helped']} and cost {len(beyond['hurt'])} {beyond['hurt']} | new causes proven by experiment: "
+          f"{by_model} by the model (re-checked by code), {by_search} by code's own search | rules had no answer on "
           f"{len(beyond['rules_unknown'])}, the model's own answer was right on {beyond['model_right_where_rules_unknown']} of them")
     write_summary(raw_correct=sum(r[3] for r in rows), answered=answered, validated=sum(r[4] for r in rows),
                   system_correct=sum(r[7] for r in rows), wrong_specific=len(wrong_confident), llm_down=len(down),
