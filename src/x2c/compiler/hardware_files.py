@@ -199,9 +199,16 @@ def replay(folder, pm, u, hw, cfg, work, jobs=12):
     fabric = bool(os.environ.get("X2C_FABULOUS_PYTHON")) and (Path(folder) / BITSTREAM).is_file()
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
-    r = Replay(work, cfg, engine="fabric" if fabric else "rtl", say=lambda s: None)
+    r = Replay(work, cfg, engine="fabric" if fabric else "rtl", say=lambda s: None, listen=True)
     got, clocks, bad = r.run("first_jobs", words)
-    return {"on": "the bitstream in the chip's fabric RTL" if fabric else "the engine's RTL (not the bitstream)",
+    on = "the bitstream in the chip's fabric RTL" if fabric else "the engine's RTL (not the bitstream)"
+    try:                                          # a record to look at must never stop the run
+        from x2c.verification.dataflow import chip_page
+        flow = chip_page(work / "first_jobs_trace.txt", work / "first_jobs.vcd", words, want, pm, on, work.parent / "dataflow")
+    except Exception as e:
+        flow = {"error": f"{type(e).__name__}: {str(e)[:300]}"}
+    (work / "replay.vvp").unlink(missing_ok=True)       # the compiled simulator: 10 MB nobody reads
+    return {"dataflow": flow, "on": "the bitstream in the chip's fabric RTL" if fabric else "the engine's RTL (not the bitstream)",
             "ok": got == want and not bad and r.settings_ok is not False, "jobs": min(jobs, pm["jobs"]), "reads": len(want),
             "reads_equal": sum(a == b for a, b in zip(got, want)), "clocks": clocks, "expected": want, "got": got}
 

@@ -178,6 +178,12 @@ def test_the_crossbar_program_file_alone_reproduces_every_layer(model, tmp_path)
     else:
         assert r["ok"] and (tmp_path / "hardware" / "1_efpga_bitstream.bit").stat().st_size == r["bitstream"]["bytes"]
         assert r["replay"]["reads_equal"] == r["replay"]["reads"] > 0
+        moved = r["replay"]["dataflow"]                          # how data moved on the simulated chip, every value
+        assert moved["sums_equal_columns"] == moved["sums"] == r["replay"]["reads"] and moved["events"] > 1000
+        d = tmp_path / "logs" / "dataflow"
+        page = (d / "CHIP_DATA_FLOW.md").read_text()
+        assert "**NO**" not in page and "The host reads the sums" in page and "$var" in (d / "first_position.vcd").read_text()
+        assert (d / "events.csv").read_text().count("\n") == moved["events"] + 1
 
 
 def test_a_damaged_program_file_is_caught(tmp_path):

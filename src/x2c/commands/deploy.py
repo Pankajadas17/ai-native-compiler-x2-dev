@@ -722,7 +722,7 @@ def layer_inputs(net, x, gold):
 class Replay:
     """The engine RTL + the chip repo's behavioral X2, compiled once, replaying one program file per run."""
 
-    def __init__(self, out, cfg, engine="rtl", say=print, fabric_sources=None):
+    def __init__(self, out, cfg, engine="rtl", say=print, fabric_sources=None, listen=False):
         from x2c.chip.flow import INPUT_FILES, ChipRepo
         for tool in ("iverilog", "vvp"):
             if not shutil.which(tool):
@@ -737,6 +737,11 @@ class Replay:
             sources = [*design, SOURCES[-1]]
         else:
             sources = SOURCES
+        self.listen = listen
+        if listen:                     # also record every value that moves: host <-> engine <-> crossbars (verification/dataflow)
+            from x2c.verification.dataflow import listener
+            (out / "listener.v").write_text(listener(engine), encoding="utf-8")
+            sources = [*sources, out / "listener.v"]
         r = subprocess.run(["iverilog", "-g2012", "-o", str(self.vvp), *params,
                             str(ChipRepo().path(INPUT_FILES["x2_behavioral"])), *map(str, sources)],
                            capture_output=True, text=True)
@@ -748,7 +753,8 @@ class Replay:
         hexf, log = self.out / f"{tag}.hex", self.out / f"{tag}.log"
         hexf.write_text(cp.to_hex(ops))
         log.unlink(missing_ok=True)
-        r = subprocess.run(["vvp", "-n", str(self.vvp), f"+OPS={hexf}", f"+LOG={log}"], capture_output=True, text=True,
+        more = [f"+TRACE={self.out / f'{tag}_trace.txt'}", f"+WAVE={self.out / f'{tag}.vcd'}"] if self.listen else []
+        r = subprocess.run(["vvp", "-n", str(self.vvp), f"+OPS={hexf}", f"+LOG={log}", *more], capture_output=True, text=True,
                            timeout=timeout)
         if "FABRIC_X2_SETTINGS_OK" in r.stdout:
             self.settings_ok = True

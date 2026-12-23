@@ -311,6 +311,7 @@ jobs:
                        "circuits|the Verilog A2 wrote for the eFPGA (only circuits that passed)" \
                        "circuits/dataflow/DATA_FLOW.md|how data moves in and out of A2's circuits in simulation, value by value" \
                        "agent_store|the agents' finished work, reused by the next runs" \
+                       "logs/hardware/dataflow/CHIP_DATA_FLOW.md|how data moves on the simulated chip: host, engine (eFPGA Verilog), crossbars" \
                        "logs/hardware|how the two chip files were built and checked"; do
               if [ -e "results/flow/${row%%|*}" ]; then echo "- \`flow/${row%%|*}\`: ${row#*|}"; else echo "- (not made in this run) \`flow/${row%%|*}\`: ${row#*|}"; fi
             done

@@ -141,3 +141,120 @@ def write(rows, g, get, out):
               "The times are the simulation's own clock (10 ns per value), not the chip's speed. RTL simulation, not the chip."]
         (folder / "DATA_FLOW.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     return done
+
+
+# ---- the chip simulation: host <-> engine (the eFPGA's Verilog) <-> crossbars ------------------------------------
+
+MODES = {0: "RESET", 1: "READ", 2: "COMPUTE", 3: "SET"}
+
+
+def listener(engine):
+    """A Verilog module that only watches the replay testbench's wires (it drives nothing). One line per event in +TRACE:
+    H host command, C clear, X command taken by a crossbar, Y result from a crossbar, R sum read by the host. +WAVE: the
+    waveform of the first input position (from its CLEAR to its last READ)."""
+    tb = "x2_engine2_replay_tb"
+    macro = [f"{tb}.dut.reram_{b}" if engine == "fabric" else f"{tb}.dut.x2_{b}.macro" for b in (0, 1)]
+    L = ["`timescale 1ns/1ps", "// written by x2c (verification/dataflow.py): watches, never drives", "module x2c_listener;",
+         "  reg [8*256-1:0] tn, wn; integer f = 0, wave = 0; reg [11:0] lo = 0;",
+         '  initial begin if ($value$plusargs("TRACE=%s", tn)) f = $fopen(tn, "w"); if ($value$plusargs("WAVE=%s", wn)) wave = 1; end',
+         f"  always @(posedge {tb}.clk) if (f != 0 && !{tb}.rst) begin",
+         f"    if ({tb}.cmd_strobe && !{tb}.cmd_hi) lo = {tb}.cmd_data;",
+         f'    if ({tb}.cmd_strobe && {tb}.cmd_hi) $fdisplay(f, "H %0d %0d %0d", {tb}.cycles, {tb}.cmd_data[11], {{{tb}.cmd_data[9:0], lo}});',
+         f'    if ({tb}.acc_clear) begin $fdisplay(f, "C %0d %0d", {tb}.cycles, {tb}.acc_sel[3]);',
+         f"      if (wave == 1) begin wave = 2; $dumpfile(wn); $dumpvars(1, {tb}); $dumpvars(1, {macro[0]}); $dumpvars(1, {macro[1]}); end end",
+         "  end",
+         f'  always @({tb}.reads) if (f != 0 && {tb}.reads > 0) begin $fdisplay(f, "R %0d %0d %0d", {tb}.cycles, {tb}.acc_sel, $signed({tb}.val));',
+         f"    if (wave == 2 && {tb}.reads == 2) begin wave = 3; #400 $dumpoff; end end"]
+    for b, m in enumerate(macro):             # the crossbar side is stable at the falling edge: what the next rising edge takes
+        L += [f"  always @(negedge {tb}.clk) if (f != 0 && !{tb}.rst) begin",
+              f"    if ({m}.i_cmd_valid === 1'b1 && {m}.o_cmd_ready === 1'b1) $fdisplay(f, \"X %0d {b} %0d %0d %0d %0d %0d\", {tb}.cycles, {m}.i_mode, "
+              f"{m}.i_row_index, {m}.i_col_index, {m}.i_pwm_data, {m}.i_compute_last);",
+              f"    if ({m}.o_result_valid === 1'b1 && {m}.i_result_ready === 1'b1) $fdisplay(f, \"Y %0d {b} %0d\", {tb}.cycles, {m}.o_result_data);",
+              "  end"]
+    return "\n".join([*L, "endmodule"]) + "\n"
+
+
+def chip_page(trace_file, wave, words, want, pm, on, folder):
+    """CHIP_DATA_FLOW.md (the first position step by step, then every job), events.csv (every event), first_position.vcd."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    ev = [(x[0], *map(int, x[1:])) for x in (l.split() for l in Path(trace_file).read_text().splitlines()) if x]
+    if not ev:
+        raise RuntimeError("the simulation recorded nothing")
+    csv, runs, writes, cur = ["clock,from,to,what,crossbar,row,column,value"], [], [], {}
+    pending = 0
+    for e in ev:
+        k, t, b = e[0], e[1], e[2]
+        if k == "H":
+            w = e[3]
+            mode, row, col, pwm = w & 3, w >> 2 & 31, w >> 7 & 31, w >> 12 & 255
+            csv.append(f"{t},host,engine,{MODES[mode]},{b},{row},{'' if mode == 2 else col},{pwm if mode == 2 else int(mode == 3)}")
+            if mode == 2 and b in cur:
+                cur[b]["host"].append((t, row, pwm))
+            elif mode != 2:
+                pending += 1
+        elif k == "C":
+            cur[b] = {"bank": b, "clear": t, "host": [], "beats": [], "cols": [], "reads": [], "writes": pending}
+            runs.append(cur[b])
+            pending = 0
+            csv.append(f"{t},host,engine,CLEAR,{b},,,")
+        elif k == "X":
+            _, _, _, mode, row, col, pwm, last = e
+            csv.append(f"{t},engine,crossbar,{MODES[mode]},{b},{row},{'' if mode == 2 else col},{pwm if mode == 2 else int(mode == 3)}")
+            if mode == 2 and b in cur:
+                cur[b]["beats"].append((t, row, pwm))
+            elif mode != 2:
+                writes.append((t, b, mode, row, col))
+        elif k == "Y":
+            mode, col, count = e[3] >> 19 & 3, e[3] >> 14 & 31, e[3] & 0x3FFF
+            csv.append(f"{t},crossbar,engine,{MODES[mode]} result,{b},,{col},{count}")
+            if mode == 2 and b in cur:
+                cur[b]["cols"].append((t, col, count))
+        elif k == "R":
+            bank, acc, val = b >> 3, b & 7, e[3]
+            csv.append(f"{t},engine,host,SUM {acc},{bank},,,{val}")
+            cur[bank]["reads"].append((t, acc, val))
+    (folder / "events.csv").write_text("\n".join(csv) + "\n", encoding="utf-8")
+    if Path(wave).is_file():
+        shutil.move(str(wave), folder / "first_position.vcd")
+    Path(trace_file).unlink()
+    part = lambda col, n: n * (1 << col % 16 % 8) * (-1 if col % 16 >= 8 else 1)                     # noqa: E731  (the engine's column rule)
+    got = [v for r in runs for _, _, v in r["reads"]]
+    sums_ok = sum(sum(part(c, n) for _, c, n in r["cols"] if c // 16 == a) == v for r in runs for _, a, v in r["reads"])
+    r0, first = runs[0], [w for w in writes if w[0] < runs[0]["clear"]]
+    b0 = r0["bank"]
+    layer = pm["layers"][0]
+    L = ["# How data moves on the simulated chip", "",
+         f"Ran on: **{on}**. The start of `2_crossbar_program.bin` ({layer['name']}) with real input values of this run.",
+         f"{len(runs)} input positions, {len(got)} sums read, {sum(a == b for a, b in zip(got, want))} equal to the expected ones; "
+         f"{sums_ok} of {len(got)} are exactly what the crossbars' column results below add up to.", "",
+         "```text", "host --(12 pins: commands)--> ENGINE, Verilog on the eFPGA --(row, input value)--> CROSSBAR",
+         "host <--(8 pins: sums)------- ENGINE, adds the columns up    <--(32 column counts)---- CROSSBAR", "```", "",
+         "## The first job, step by step", "", f"### 1. The weights go in: {len(first):,} cell writes", "",
+         "| Clock | Crossbar | Row | Column | Written |", "|---:|---:|---:|---:|---|",
+         *[f"| {t:,} | {b} | {r} | {c} | {'1 (SET)' if m == 3 else '0 (RESET)'} |" for t, b, m, r, c in first[:6]],
+         f"| ... | | | | {max(0, len(first) - 6):,} more in events.csv |", "",
+         f"### 2. The host clears the sums of crossbar {b0} (clock {r0['clear']:,}) and sends the input values, one per row", "",
+         "| Row | Input value (0..255) | Host -> engine, clock | Engine -> crossbar, clock |", "|---:|---:|---:|---:|",
+         *[f"| {r} | {v} | {h[0]:,} | {t:,} |" for h, (t, r, v) in zip(r0["host"], r0["beats"])], "",
+         "### 3. The crossbar answers: one count per column; the engine gives each its weight and adds", "",
+         "Columns 0-7 are +1, +2, +4 ... +128, columns 8-15 the same with minus; 16-31 repeat it for the second filter.", "",
+         "| Clock | Column | Count from the crossbar | Weight | Adds | Filter | Running sum |", "|---:|---:|---:|---:|---:|---:|---:|"]
+    run = [0, 0]
+    for t, c, n in r0["cols"]:
+        run[c // 16] += part(c, n)
+        L.append(f"| {t:,} | {c} | {n} | {part(c, 1):+d} | {part(c, n):+,} | {c // 16} | {run[c // 16]:,} |")
+    L += ["", "### 4. The host reads the sums", "", "| Clock | Filter | Sum (out) | Added up from step 3 | Expected | Same? |", "|---:|---:|---:|---:|---:|---|"]
+    for (t, a, v), exp in zip(r0["reads"], want):
+        L.append(f"| {t:,} | {a} | {v:,} | {run[a]:,} | {exp:,} | {'yes' if v == run[a] == exp else '**NO**'} |")
+    L += ["", "## Every input position", "", "| # | Crossbar | Cell writes before | Inputs sent | Columns back | Sums out | Expected | Same? |", "|---:|---:|---:|---:|---:|---|---|---|"]
+    k = 0
+    for i, r in enumerate(runs):
+        vals = [v for _, _, v in r["reads"]]
+        exp = want[k:k + len(vals)]
+        k += len(vals)
+        L.append(f"| {i + 1} | {r['bank']} | {r['writes']:,} | {len(r['beats'])} | {len(r['cols'])} | {', '.join(map(str, vals))} | {', '.join(map(str, exp))} | {'yes' if vals == exp else '**NO**'} |")
+    L += ["", f"Every one of the {len(csv) - 1:,} events, in order: `events.csv`. The waveform of the first position: `first_position.vcd` "
+          "(GTKWave, or https://app.surfer-project.org).", "Simulation of the configured chip with the chip team's crossbar model. Not silicon."]
+    (folder / "CHIP_DATA_FLOW.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    return {"file": "logs/hardware/dataflow/CHIP_DATA_FLOW.md", "events": len(csv) - 1, "positions": len(runs), "sums_equal_columns": sums_ok, "sums": len(got)}
