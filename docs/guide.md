@@ -885,3 +885,18 @@ LUTs and 520 flip-flops besides the multiplier, which may not fit beside the eng
 it on the chip (Ubuntu terminal, chip tools on PATH):
 
     x2c build --name add8_rescale_shared --top add8_rescale_shared hardware/rtl/add8_rescale_shared.v
+
+
+### Slimmed to fit beside the engine (G101)
+
+The first chip build of the shared block measured **856 logic cells** (27 pins, 2 RAM, 4 multipliers, audit exact),
+while about **782** are free beside the 1-bit engine + epilogue (1378 of 2160 used, all 36 pins). The block was slimmed:
+every setting now lives in its RAM (one read port, address chosen by the state) instead of flip-flops, and one 34-bit
+register holds the rounding result, the shifted value and zo + t in turn. Yosys's count of flip-flops went from 385 to
+236; the LUT count barely changed. The real cell count comes only from a new chip build:
+
+    x2c build --name add8_rescale_shared --top add8_rescale_shared hardware/rtl/add8_rescale_shared.v
+
+Same pins and the same 21-byte load layout as before; at most 90 clocks per value on real layers (was 85). Checked
+again on all 65,536 pairs for all 21 YOLO26n layers, edge layers and rounding-stress layers; 8 planted bugs are caught
+(the low clamp only on a RELU layer, where it matters).

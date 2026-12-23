@@ -1848,7 +1848,8 @@ def test_shared_block_equals_tflite_on_every_pair_for_real_and_rounding_stress_l
     layers = [R.params_from_op(_add_graph(*c), _add_graph(*c).ops[0]) for c in _ADD_CASES] + R.rounding_stress_params(n=2)
     for p in layers:
         r = R.simulate_shared(p)
-        assert r["status"] == "pass" and r["vectors"] == 65536 and r["max_clocks"] <= 100, (p, r["first_mismatches"])
+        # real layers take at most 90 clocks; the stress layers' big input shifts take a few more
+        assert r["status"] == "pass" and r["vectors"] == 65536 and r["max_clocks"] <= 110, (p, r["first_mismatches"])
 
 
 @pytest.mark.slow
@@ -1859,7 +1860,11 @@ def test_shared_block_rounding_mistakes_are_caught_by_the_stress_layers(tmp_path
     good = (Path(__file__).resolve().parents[1] / R.SHARED_RTL).read_text()
     bad = tmp_path / "bad.v"
     for a, b in [("wire signed [33:0] r = {P[32:0], d7} + d6;", "wire signed [33:0] r = {P[32:0], d7};"),
-                 ("t <= (r_r < 0 && e != 5'd0) ? r_r - 34'sd1 : r_r;", "t <= r_r;")]:
+                 ("if (t < 0 && e != 5'd0) t <= t - 34'sd1;", ";")]:
         assert good.count(a) == 1
         bad.write_text(good.replace(a, b))
         assert any(R.simulate_shared(p, rtl=bad)["mismatches"] for p in R.rounding_stress_params(n=4)), a
+    # the low clamp only matters with RELU (range starts at zo): a RELU layer catches it
+    relu = _add_graph(0.02, 0, 0.03, -128, 0.04, -50, "ADD", "RELU")
+    bad.write_text(good.replace("if (x8 < $signed(rd)) x8 <= rd;", ";"))
+    assert R.simulate_shared(R.params_from_op(relu, relu.ops[0]), rtl=bad)["mismatches"] > 0
