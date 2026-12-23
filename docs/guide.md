@@ -305,7 +305,10 @@ uv run x2c package --workload deepgate --sim --engine fabric --positions 8
 
 PASS: every READ equals the packer's expected value and the X2 settings from the configuration bits equal the
 engine's. `--controls` also runs two bitstreams that must be rejected, an empty configuration and another design's
-(the relu8 operator), so a check that passes everything would show up. `--faults K` (optional, slow) turns one
+(the relu8 operator), so a check that passes everything would show up. They get a short program (the first 2 output
+positions) that the correct bitstream must answer first; "no answer" means none in 20 times the clocks it needed. (Until
+G102 the limit was 120 seconds for the whole program, which the correct bitstream itself needs about 2 minutes for: a
+circuit that was only not finished yet would have been called rejected.) `--faults K` (optional, slow) turns one
 configured bit off in K copies; each flipped bit is named from the chip's bitstream specification. A bit in logic the
 program never uses cannot change a result, so this measures how much of the configuration a program exercises, not
 whether the check works. Report: `reports/fabric_sim.json`.
@@ -703,8 +706,8 @@ steps themselves live once, in `.github/workflows/_run.yml`, which the others ca
 | Workflow | When to use it | Choices |
 |:--|:--|:--|
 | **1 · Quick check (tests)** | After any change: the whole test suite, free, about 10 minutes | none |
-| **2 · Full check (before merging)** | Before merging into main: the pipeline (13 stages), the demos, every team model end to end, then the tests. Free | agents (also prove the agents on planted bugs: no / mock / openrouter, paid), bmsemi (pinned / latest) |
-| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run), `coverage` (where every op runs, and which new eFPGA blocks A2 could add). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
+| **2 · Full check (before merging)** | Before merging into main: the pipeline (13 stages), the demos, every team model end to end, and the whole test suite in four parts, all at the same time on separate machines. Free | agents (also prove the agents on planted bugs: no / mock / openrouter, paid), bmsemi (pinned / latest) |
+| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run), `coverage` (where every op runs: crossbars or host, and what could move to the eFPGA). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
 | **4 · Agents proof (planted bugs)** | Measure A1-A4 on planted bugs, separate from every normal run | llm (mock free / openrouter paid), repeat |
 | **5 · Compare LLMs (benchmark)** | The same A1-A4 tasks for several hosted models, to choose a model per agent (see `benchmarks/README.md`) | mode, from_run (logs), confirm (paid), model, agents, repeat, max_usd |
 
@@ -828,75 +831,87 @@ zeroed_column(col), running_sum(axis), rows_late(by) (`src/x2c/verification/expe
 Evidence level: the report's numbers from the Python X2 model; NOT RTL, NOT silicon.
 
 
-## Where a model runs on the chip: x2c coverage (G98)
+## Where a model runs: x2c coverage
 
-For any fully INT8 `.tflite` model, every operation gets one place:
+With the engine x2c deploys (`x2_engine2`), the chip does one thing: the crossbars' sums. Everything after that runs on
+the host computer.
 
 | Runs on | What goes there |
 |---|---|
 | X2 crossbars | the matrix ops: CONV_2D, DEPTHWISE_CONV_2D, FULLY_CONNECTED, TRANSPOSE_CONV |
-| eFPGA epilogue | after an X2 op: its requantization and the element-wise op right after it (SiLU, RELU, ...), as the layer's 256-byte table. The per-layer numbers are data loaded at run time (`hardware/rtl/x2_epilogue.v`), so one bitstream serves every model |
-| eFPGA existing block | `max8` (MAX_POOL_2D, MAXIMUM, REDUCE_MAX), `add8_sat` (an ADD whose inputs and output share one scale). Only int8 data counts: int32/int64 index arithmetic stays on the host |
-| data movement | reshape, concat, pad, slice ...: no arithmetic |
-| host computer | the rest |
+| host computer | adding the parts of a split sum, requantization, SiLU, ADD, pooling, softmax, ... |
+| host computer, data only | reshape, concat, pad, slice, ...: no arithmetic |
 
-For the host ops it lists the new eFPGA blocks that would take them over (for example `add8_rescale` for ADDs with
-different scales) and how many ops each covers. That is A2's work list: A2 writes a block only for such a gap, and the
-Yosys checks and the equivalence proof decide.
-
-    x2c coverage yolo26n                 # 440 ops: X2 102, epilogue 174, blocks 5, data 108, host 51
+    x2c coverage yolo26n                 # 440 ops: X2 crossbars 102, host 230, host (data only) 108
     x2c coverage path/to/model.tflite
 
-On GitHub: **3 · Run a model**, task = `coverage`. Report: `reports/coverage/<model>/COVERAGE.md` and `coverage.json`.
-Evidence: the model file's graph and numbers; where an op can run, not a measurement of the chip.
+On GitHub: **3 · Run a model**, task = `coverage`. Report: `reports/coverage/<model>/COVERAGE.md` and `coverage.json`. It
+also says what could move to the eFPGA, and what that would cost:
+
+- **The optional epilogue engine** (`x2_engine2_epi1`, not deployed) can finish a conv on the chip only where one tile
+  holds the whole sum. YOLO26n: 16 of 102 convs, and the 22 ops (11 SiLUs) after them. It would save 3.8 % of the
+  read-back ([measured](internals.md#the-conv-epilogue-on-the-chip-x2_engine2_epi)).
+- **A new block for any other op** has its inputs on the host, because the chip's RAM holds only 576 bytes. Every input
+  byte must be sent and every result returned. The report gives the time for those bytes alone.
+
+Until G101 this command put 174 of YOLO26n's ops under "eFPGA epilogue". That was wrong: it ignored that a split sum
+exists only on the host, and that the deployed engine has no epilogue.
 
 
-## The first new block: add8_rescale (A2's work list, item 1)
+## The rescaling ADD as an eFPGA block: correct, but slower than the host (G99 to G102)
 
-An INT8 ADD's two inputs usually have different scales, so `add8_sat` would be wrong for them. `add8_rescale` is
-TFLite's own integer ADD (both inputs to a common scale, add, rescale to the output) with one layer's numbers baked in,
-generated as Verilog by a template (`src/x2c/compiler/add8_rescale.py`).
+An INT8 ADD's two inputs usually have different scales, so TFLite brings both to a common scale, adds, and rescales. This
+was built as an eFPGA block, first one per layer (`src/x2c/compiler/add8_rescale.py`), then one shared block with each
+layer's numbers loaded as 21 bytes (`hardware/rtl/add8_rescale_shared.v`).
 
-    x2c block yolo26n                  # the Verilog of its 21 rescaling ADD/SUB ops: reports/blocks/yolo26n/
-    x2c block yolo26n --verify         # each checked by Yosys on all 65,536 input pairs vs TFLite (about 1 min each)
+| | measured |
+|---|---|
+| correct | all 21 rescaling ADD / SUB ops of YOLO26n, every one of the 65,536 input pairs, against TFLite's arithmetic |
+| size (chip build) | 768 of 2,160 logic cells, 27 pins, 2 RAM, 4 multipliers, 16.81 MHz, audit exact. Beside the deployed engine (710 cells) it would fit |
+| time on the chip | at most 90 clocks per value, 1,467,200 values per image: about **9 s** at 14 MHz |
+| moving its bytes | 4.4 MB per image: at least 0.31 s at one byte per clock, even for a block that computes in no time |
+| time on the host | **under 0.1 s** per image (x2c's NumPy kernel, one core) |
 
-The check tries every possible input, so a pass is complete for that layer's numbers. `verify()` judges any Verilog
-for the block the same way, so a version written by A2 is held to the identical test. Not measured here: the block's
-size and timing on the chip (the chip chain measures them); the multiplies are wide, so it may need the chip's
-multiplier blocks or a step-by-step version, as the epilogue does.
+So the ADD stays on the host and the block is not connected to the engine. The same holds for the other candidates
+(`mul8_rescale`, `table8`): their inputs are on the host too. The code stays as a verified reference:
 
+    x2c block yolo26n                  # the per-layer Verilog: reports/blocks/yolo26n/
+    x2c block yolo26n --verify         # each on all 65,536 input pairs with Yosys (about 1 min each)
+    x2c block yolo26n --shared         # the shared block with each layer's numbers, in Icarus Verilog
 
-## One shared add8_rescale block for every layer (G100)
-
-Per-layer blocks (G99) are correct but do not fit next to the engine: the engine uses all 36 pins, and some layers'
-blocks need up to 1,617 LUTs. `hardware/rtl/add8_rescale_shared.v` is ONE block for every layer, built like the
-epilogue: the layer's numbers are loaded as 21 bytes before the layer (3 multipliers, 3 right shifts, 3 zero points,
-the output range, ADD or SUB), and one 32 x 9 multiply (the chip's multiplier blocks) is used in steps.
-
-    x2c block yolo26n --shared          # all 21 layers: PASS on all 65,536 pairs each, at most 85 clocks per value
-
-Checked in Icarus Verilog against TFLite's arithmetic on every input pair, for all 21 YOLO26n layers, made-up edge
-layers, and rounding-stress layers that make each of TFLite's roundings matter (real layers almost never do, so a
-rounding mistake would pass them). Only right shifts are supported; a layer needing a left shift is reported, never
-computed wrongly.
-
-Not done yet: its size on the chip and its connection to the engine's pins. Yosys's generic estimate is about 1,250
-LUTs and 520 flip-flops besides the multiplier, which may not fit beside the engine (about 780 cells free). Measure
-it on the chip (Ubuntu terminal, chip tools on PATH):
-
-    x2c build --name add8_rescale_shared --top add8_rescale_shared hardware/rtl/add8_rescale_shared.v
+What does take the time: x2c's estimate for YOLO26n's chip program on the 2 crossbars is 1,459 s per image, 91 % multiply
+passes and 9 % writing cells (behavioural-model timings, not silicon). Only more crossbars or a faster multiply change that.
 
 
-### Slimmed to fit beside the engine (G101)
+## Example chip builds are reused while nothing in them changed (G102)
 
-The first chip build of the shared block measured **856 logic cells** (27 pins, 2 RAM, 4 multipliers, audit exact),
-while about **782** are free beside the 1-bit engine + epilogue (1378 of 2160 used, all 36 pins). The block was slimmed:
-every setting now lives in its RAM (one read port, address chosen by the state) instead of flip-flops, and one 34-bit
-register holds the rounding result, the shifted value and zo + t in turn. Yosys's count of flip-flops went from 385 to
-236; the LUT count barely changed. The real cell count comes only from a new chip build:
+`test_live_examples` builds 17 designs with the real chip flow. Two crowded ones (`x2_engine2_ops`, `x2_engine2_4bit`)
+take most of an hour to route, and the test was 52 of the 88 minutes of a full check (run #3), although no input had
+changed. The flow is repeatable: the same inputs gave the same bitstream, byte for byte, on two machines. So:
 
-    x2c build --name add8_rescale_shared --top add8_rescale_shared hardware/rtl/add8_rescale_shared.v
+    x2c build --examples --jobs 4 --reuse chip_examples
 
-Same pins and the same 21-byte load layout as before; at most 90 clocks per value on real layers (was 85). Checked
-again on all 65,536 pairs for all 21 YOLO26n layers, edge layers and rounding-stress layers; 8 planted bugs are caught
-(the low clamp only on a RELU layer, where it matters).
+builds 4 designs at once and keeps each result with a hash of **every** input: the RTL, the chip repository's content, the
+flow's code, the pin sites, the tool versions and the makefile's environment variables. A design is reused only when that
+hash is equal, and the output says `REUSED`, with the date it was built. Any change builds it again, and an unexpected
+result is never kept. The full check keeps the results in GitHub's cache (deleted after 7 days without use); to force a
+rebuild, delete the `chip-examples-...` entries under **Actions → Caches**. Every design's result and time is in the
+download: `results-tests-chip-<n>/tests/reports/tests/chip_examples.txt`.
+
+
+## A full check runs its parts at the same time (G102)
+
+Run #3 took 88 minutes, one part after another: 17 for the pipeline, the demos and the models, 70 for the tests. The parts
+do not need each other's files, so each now has its own machine, and the longest one decides how long the check takes:
+
+| Part | What runs |
+|---|---|
+| Pipeline and models | the 13 stages, the demos, the 5 team models |
+| Tests (chip) | `test_chip.py`: the chip flow, with the 17 example chips and the configured fabric |
+| Tests (flow) | `test_flow.py`: whole models on the crossbars, both chip files |
+| Tests (x2) | `test_x2.py`, `test_tflite.py`, `test_compare.py` |
+| Tests (agents) | `test_agents.py`, `test_bmsemi.py`, `test_deploy.py` |
+
+Inside a part the tests still run one after another: some of them rebuild or rewrite the same files (`chip_build/`,
+`reports/`), so running them side by side in one folder could fail by chance. A new test file must be added to one of the
+parts in `.github/workflows/full.yml`; a test fails until it is.

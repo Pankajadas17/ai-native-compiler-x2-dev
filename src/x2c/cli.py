@@ -59,7 +59,7 @@ GROUPS = {
         "mapped": ("commands.mapped:main", ANY, "a model's layers on the X2 crossbars as its mapping file says (any model, all or some layers), checked against TFLite"),
         "compare": ("commands.compare:main", ANY, "a layer on the X2 crossbars vs a reference's float embedding values (CSV or .npy)"),
         "block": ("commands.block:main", ANY, "the eFPGA block (Verilog) for each INT8 ADD / SUB of a model that needs rescaling; --verify checks every input pair"),
-        "coverage": ("commands.coverage:main", ANY, "where every op of an INT8 .tflite model runs (X2, eFPGA epilogue or block, host) and which new eFPGA blocks A2 could add"),
+        "coverage": ("commands.coverage:main", ANY, "where every op of an INT8 .tflite model runs (X2 crossbars or host), and whether moving host ops to the eFPGA would help"),
         "layer": ("commands.layer:main", ANY, "one YOLO26n layer on the X2 crossbars as the team's mapping file says, checked against TFLite"),
         "mapping": ("compiler.maestro:main", ANY, "a team mapping file (.m): checked against the crossbars and the model (YOLO26n's mapping)"),
         "backend": ("chip.backends:main_backend", ANY, "X2 software models behind one contract (ours; the team's Neuromorphic_X1 with $BM_X1_REPO), each checked exact"),

@@ -256,6 +256,7 @@ def test_yolo26n_s_missing_circuits_are_a2_s_work_and_the_judge_equals_the_kerne
     g = _yolo_or_skip()
     jobs = G.work_list(g)
     assert {k: [o.index for o in v] for k, v in jobs.items()} == {"mul8_rescale": [138, 322, 389, 417], "table8": [159, 195, 359, 360]}
+    assert G.not_described(g) == {"add8_rescale": 21}
     r = np.random.default_rng(0)
     for op in jobs["mul8_rescale"]:
         a, b = (r.integers(-128, 128, g.tensors[i].shape).astype(np.int8) for i in op.inputs[:2])

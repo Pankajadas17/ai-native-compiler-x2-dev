@@ -467,6 +467,48 @@ def yosys_version(text):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+BUILD_ENV = ("PDK", "FABRIC", "TILE_LIBRARY", "CORNER")      # what the chip repo's makefile takes from the environment
+
+
+def repo_content_digest(root):
+    """Hash of every file's path and CONTENT outside .git (tree_fingerprint uses times, which differ in every clone)."""
+    h = hashlib.sha256()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        for name in sorted(filenames):
+            full = Path(dirpath) / name
+            if name == ".git":
+                continue
+            data = os.readlink(full).encode() if full.is_symlink() else full.read_bytes()
+            h.update(full.relative_to(root).as_posix().encode() + b"\0" + hashlib.sha256(data).digest())
+    return h.hexdigest()
+
+
+def tool_versions(env=None):
+    """The versions of everything that turns RTL into a bitstream."""
+    env = tool_env(env)
+
+    def ask(*cmd):
+        r = subprocess.run([shutil.which(cmd[0], path=env["PATH"]) or cmd[0], *cmd[1:]], capture_output=True, text=True, env=env)
+        return (r.stdout + r.stderr).strip().splitlines()[0]
+    fasm = "import importlib.metadata as m, sys; print(sys.version.split()[0], m.version('fasm'))"
+    return {"yosys": ask("yosys", "-V"), "nextpnr": ask("nextpnr-generic", "--version"), "python_fasm": ask("python3", "-c", fasm)}
+
+
+def build_key(rtl_files, top, profile, repo_digest, tools, env=None):
+    """One hash over EVERY input of a build: the RTL, the top module, the chip repo's content, the pin sites, x2c's
+    multiplier map and this file (the flow itself), the tool versions and the makefile's environment variables. The flow
+    gives the same bitstream for the same inputs (checked: byte for byte on two machines), so an equal key means a
+    rebuild could only repeat the same result (G102)."""
+    env = os.environ if env is None else env
+    sha = lambda data: hashlib.sha256(data).hexdigest()                                        # noqa: E731
+    inputs = {"rtl": [[Path(f).name, sha(Path(f).read_bytes())] for f in rtl_files], "top": top,
+              "chip_repo": repo_digest, "profile": sha(json.dumps(profile, sort_keys=True).encode()),
+              "multiplier_map": sha(SIGNED_MAP.read_bytes()), "flow": sha(Path(__file__).read_bytes()),
+              "tools": tools, "env": {k: env[k] for k in BUILD_ENV if k in env}}
+    return sha(json.dumps(inputs, sort_keys=True).encode())
+
+
 def run_flow(name, rtl_files, top, profile, repo=None, out_root=DEFAULT_OUT, env=None):
     repo = repo if isinstance(repo, ChipRepo) else ChipRepo(repo)
     env = tool_env(env)

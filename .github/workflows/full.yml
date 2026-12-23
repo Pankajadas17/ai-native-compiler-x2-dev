@@ -1,10 +1,13 @@
 # 2 · Full check: everything, before merging into main. Free unless agents = openrouter.
-#   the pipeline (13 stages: operators, formal proofs, engine bitstream, X2 models, deploy, fabric, run)
-#   -> demos (TCAM on the two X2 blocks, a MobileNetV2 test model from any .tflite)
-#   -> every team model end to end (yolo26n, mobilenetv2, deepgate, mnist, tcam) on its sample picture
-#   -> the whole test suite. Each part runs even if an earlier one failed.
-# agents: also run the separate proof on PLANTED bugs afterwards (its own download, never mixed with this run's results).
-# Download: results-full-<n> (summary.md first), and results-proof-<n> when agents is not "no".
+# All of it at the same time, each part on its own machine (G102: one after another they took 88 minutes):
+#   Pipeline and models   the pipeline (13 stages: operators, formal proofs, engine bitstream, X2 models, deploy, fabric, run)
+#                         -> demos (TCAM on the two X2 blocks, a MobileNetV2 test model from any .tflite)
+#                         -> every team model end to end (yolo26n, mobilenetv2, deepgate, mnist, tcam) on its sample picture
+#   Tests (chip, flow,    the whole test suite in four parts, with the chip tools (real chip builds, the configured
+#          x2, agents)    fabric); inside a part the tests run one after another, so no two tests share a file
+# Each part runs even if another one failed. The check passes only when every part is green.
+# agents: also run the separate proof on PLANTED bugs afterwards (its own folder, never mixed with this run's results).
+# Download: full-check-<n>, one zip with a folder per part (summary.md first in each).
 name: "2 · Full check (before merging)"
 
 on:
@@ -26,14 +29,39 @@ permissions:
 
 jobs:
   full:
+    name: Pipeline and models
     uses: ./.github/workflows/_run.yml
     secrets: inherit
     with:
       run: full
       bmsemi: ${{ inputs.bmsemi }}
 
+  tests:
+    name: Tests (${{ matrix.part }})
+    strategy:
+      fail-fast: false              # one failing part never stops the others
+      matrix:
+        include:                    # every tests/test_*.py is in exactly one part (tests/test_deploy.py checks it)
+          - part: chip
+            files: tests/test_chip.py
+          - part: flow
+            files: tests/test_flow.py
+          - part: x2
+            files: tests/test_x2.py tests/test_tflite.py tests/test_compare.py
+          - part: agents
+            files: tests/test_agents.py tests/test_bmsemi.py tests/test_deploy.py
+    uses: ./.github/workflows/_run.yml
+    secrets: inherit
+    with:
+      run: tests
+      part: ${{ matrix.part }}
+      files: ${{ matrix.files }}
+      chip: true
+      bmsemi: ${{ inputs.bmsemi }}
+
   proof:
-    needs: full
+    name: Agents proof (planted bugs)
+    needs: [full, tests]
     if: ${{ always() && inputs.agents != 'no' }}
     concurrency:
       group: llm-paid               # a paid run never overlaps another paid run
@@ -44,3 +72,18 @@ jobs:
       run: proof
       bmsemi: ${{ inputs.bmsemi }}
       llm: ${{ inputs.agents }}
+
+  download:
+    name: One download
+    needs: [full, tests, proof]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Put the results of every part into one zip
+        uses: actions/upload-artifact/merge@v4
+        with:
+          name: full-check-${{ github.run_number }}
+          pattern: results-*-${{ github.run_number }}
+          separate-directories: true
+          delete-merged: true

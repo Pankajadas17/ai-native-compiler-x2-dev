@@ -1202,22 +1202,55 @@ def _workflows():
     return {f.stem: yaml.safe_load(f.read_text()) for f in d.glob("*.yml")}
 
 
-def test_full_workflow_runs_every_part_in_order():
-    """full.yml calls the shared steps (_run.yml) with run = full: the pipeline, the demo steps, the model step and the
-    tests, in that order, each even if an earlier part failed, with the other fields as chosen; the collector expects
-    every part. The agent proof is a separate job with its own results."""
+def test_full_workflow_runs_every_part():
+    """full.yml, at the same time on separate machines (G102): the pipeline, the demo steps and the model step in that
+    order, each even if an earlier one failed (_run.yml with run = full); and the whole test suite in parts. The collector
+    expects every part. The agent proof is a separate job with its own results."""
     from tools import collect_results as C
     wfs = _workflows()
     assert wfs["full"]["jobs"]["full"]["with"]["run"] == "full" and "run" not in wfs["full"][True]["workflow_dispatch"]["inputs"]
     steps = [s for s in wfs["_run"]["jobs"]["run"]["steps"] if "full" in str(s.get("if", ""))]
     names = [s["name"] for s in steps]
     # the parts, in this order (setup steps such as the chip tools may come before the pipeline)
-    parts = ["Pipeline", "Demo:", "Model (one model", "Tests"]
+    parts = ["Pipeline", "Demo:", "Model (one model"]
     first = [next(i for i, n in enumerate(names) if n.startswith(p)) for p in parts]
     assert first == sorted(first), names
     assert sum(n.startswith("Demo:") for n in names) == 5
     assert all("failure()" in s["if"] for s in steps[first[1]:])          # every part after the pipeline runs after a failure
-    assert set(C.MANDATORY["demo"] + C.MANDATORY["tests"]) <= set(C.MANDATORY["full"])
+    assert set(C.MANDATORY["demo"]) <= set(C.MANDATORY["full"]) and C.MANDATORY["tests"] == ["reports/tests/junit.xml"]
+
+
+def test_full_workflow_s_test_parts_cover_every_test_file_once():
+    """A test file that is in no part would silently never run in a full check; one in two parts would run twice."""
+    here = Path(__file__).resolve().parent
+    wfs = _workflows()
+    job = wfs["full"]["jobs"]["tests"]
+    parts = job["strategy"]["matrix"]["include"]
+    files = [f for p in parts for f in p["files"].split()]
+    assert sorted(files) == sorted(f"tests/{f.name}" for f in here.glob("test_*.py"))
+    assert len({p["part"] for p in parts}) == len(parts) and job["strategy"]["fail-fast"] is False
+    assert job["with"]["run"] == "tests" and job["with"]["chip"] is True and "matrix.files" in job["with"]["files"]
+    assert "files" not in wfs["quick"]["jobs"]["run"]["with"]                 # 1 · Quick check: all of them, in one job
+    steps = wfs["_run"]["jobs"]["run"]["steps"]
+    at = {s.get("name", "").split(" (")[0]: i for i, s in enumerate(steps)}
+    for tool in ("OSS CAD Suite", "FABulous"):                                # chip: true installs the chip tools
+        assert "|| inputs.chip" in steps[at[tool]]["if"], tool
+    old, new = at["Example chip builds of earlier runs"], at["Keep the example chip builds for the next runs"]
+    assert old < at["Tests"] < new and "always()" in steps[new]["if"]         # kept even when another test failed
+    assert all("env.EXAMPLES == 'true'" in steps[i]["if"] for i in (old, new))
+    assert "test_chip.py" in wfs["_run"]["jobs"]["run"]["env"]["EXAMPLES"]    # only one part writes the cache
+
+
+def test_full_workflow_s_results_come_as_one_download():
+    import fnmatch
+    jobs = _workflows()["full"]["jobs"]
+    d = jobs["download"]
+    assert set(d["needs"]) == set(jobs) - {"download"} and "always()" in d["if"]
+    w = d["steps"][0]["with"]
+    name, pattern = (w[k].replace("${{ github.run_number }}", "7") for k in ("name", "pattern"))
+    assert all(fnmatch.fnmatch(x, pattern) for x in ("results-full-7", "results-tests-chip-7", "results-proof-7"))
+    assert not fnmatch.fnmatch(name, pattern) and not fnmatch.fnmatch("results-full-17", "results-*-7")
+    assert w["separate-directories"] is True                                  # two parts have a summary.md each
 
 
 def test_planted_bugs_run_only_in_the_proof_run():
@@ -1227,7 +1260,7 @@ def test_planted_bugs_run_only_in_the_proof_run():
     from tools import collect_results as C
     wfs = _workflows()
     assert wfs["agents"]["jobs"]["run"]["with"]["run"] == "proof"
-    assert wfs["full"]["jobs"]["proof"]["with"]["run"] == "proof" and wfs["full"]["jobs"]["proof"]["needs"] == "full"
+    assert wfs["full"]["jobs"]["proof"]["with"]["run"] == "proof" and wfs["full"]["jobs"]["proof"]["needs"] == ["full", "tests"]
     assert wfs["full"]["jobs"]["proof"]["concurrency"]["group"] == wfs["agents"]["concurrency"]["group"]   # paid runs never overlap
     assert wfs["model"][True]["workflow_dispatch"]["inputs"]["task"]["options"] == ["flow", "mapped", "compare", "deploy", "coverage"]
     planted = ("--demo-bug", "eval agents", "eval a3", "eval a4")

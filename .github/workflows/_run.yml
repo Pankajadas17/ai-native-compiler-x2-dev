@@ -1,6 +1,8 @@
 # The steps behind every workflow of this project. It has no button of its own: quick.yml, full.yml, model.yml and
 # agents.yml call it with the choices they offer (a choice they do not offer stays empty = its default).
-#   run      full | tests | pipeline | demo | model | mapped | compare | coverage | proof | e2e
+#   run      full (pipeline, demos, models) | tests | pipeline | demo | model | mapped | compare | coverage | proof | e2e
+#   chip     tests only: also install the chip tools, so the tests that build and simulate real chip designs run too
+#   files    tests only: these test files (empty = all of them); part = a short name for them, used in the download's name
 #   map_op   full only: mapped | compare | (empty = neither), run after the demo steps
 # The collector (tools/collect_results.py) writes summary.md and the files by area; the download is results-<run>-<number>.
 name: run (steps shared by the workflows)
@@ -9,6 +11,15 @@ on:
   workflow_call:
     inputs:
       run:
+        type: string
+        default: ""
+      chip:
+        type: boolean
+        default: false
+      files:
+        type: string
+        default: ""
+      part:
         type: string
         default: ""
       model:
@@ -72,6 +83,8 @@ jobs:
       EMBEDDING: ${{ inputs.embedding }}
       RESIZE: ${{ inputs.resize || 'stretch' }}
       BMSEMI: ${{ inputs.bmsemi || 'pinned' }}
+      # the tests with the live chip builds: only this part reads and writes their cache (another part would save the old one)
+      EXAMPLES: ${{ inputs.run == 'tests' && inputs.chip && (inputs.files == '' || contains(inputs.files, 'test_chip.py')) }}
     steps:
       - name: Does this model fit the task?
         if: contains(fromJSON('["e2e", "mapped", "compare", "coverage"]'), env.RUN)
@@ -108,8 +121,8 @@ jobs:
           git init -q BMsemi_Model
           git -C BMsemi_Model fetch -q --depth 1 "$REMOTE" "$COMMIT"
           git -C BMsemi_Model checkout -q FETCH_HEAD
-      - name: OSS CAD Suite (pipeline, demo, full and e2e)
-        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full' || env.RUN == 'e2e'
+      - name: OSS CAD Suite (pipeline, demo, full, e2e, and the tests of a full check)
+        if: env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full' || env.RUN == 'e2e' || inputs.chip
         uses: YosysHQ/setup-oss-cad-suite@v3
         with:
           version: "2026-11-18"          # pinned: the engine's fmax depends on the nextpnr build (15.31 MHz with this one)
@@ -117,7 +130,7 @@ jobs:
       - name: Python environment (uv)
         run: uv sync --locked --all-extras
       - name: FABulous (tile Verilog for the configured-fabric stage)
-        if: env.RUN == 'e2e' || env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full'
+        if: env.RUN == 'e2e' || env.RUN == 'pipeline' || env.RUN == 'demo' || env.RUN == 'full' || inputs.chip
         run: |
           PKG=$(uv run python -c "from x2c.verification.fabric_sim import FABULOUS_PIP; print(FABULOUS_PIP)")
           python3 -m venv /tmp/fabenv
@@ -185,7 +198,7 @@ jobs:
           set -o pipefail
           uv run --with ai-edge-litert==2.4.1 --with pillow --with opencv-python-headless x2c compare "$M" "${ARGS[@]}" 2>&1 | tee demo_logs/compare.txt
           echo "EXPECT=${EXPECT:+$EXPECT,}deploy/$(basename "$M" .tflite)/compare/report.json" >> "$GITHUB_ENV"
-      - name: "Coverage (where every op of the model runs, and the new eFPGA blocks A2 could add)"
+      - name: "Coverage (where every op of the model runs: X2 crossbars or host, and what could move to the eFPGA)"
         if: env.RUN == 'coverage'
         run: |
           mkdir -p demo_logs
@@ -279,12 +292,34 @@ jobs:
           mkdir -p demo_logs
           set -o pipefail
           uv run --with yowasp-yosys x2c eval agents "${args[@]}" 2>&1 | tee demo_logs/agents.txt
+      - name: Example chip builds of earlier runs (a design is reused only while every input is identical)
+        if: env.EXAMPLES == 'true'
+        uses: actions/cache/restore@v4
+        with:                            # G102: two crowded designs take most of an hour to route, and nothing in them changed
+          path: chip_examples
+          key: chip-examples-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: chip-examples-   # the newest; x2c checks each design's inputs itself, so an old cache is only a miss
+      - name: The deployed engine's bitstream (the configured-fabric tests load it)
+        if: env.RUN == 'tests' && inputs.chip
+        run: uv run x2c build --example x2_engine2
       - name: Tests
-        if: env.RUN == 'tests' || (env.RUN == 'full' && (success() || failure()))
+        if: env.RUN == 'tests' && (success() || failure())
+        env:
+          X2C_EXAMPLE_BUILDS: ${{ github.workspace }}/chip_examples
+          FILES: ${{ inputs.files }}
         run: |
           mkdir -p reports/tests
+          # the live chip builds must not be skipped without anyone noticing: their table is a required output
+          if [ "$EXAMPLES" = true ]; then echo "EXPECT=reports/tests/chip_examples.txt" >> "$GITHUB_ENV"; fi
+          read -r -a T <<< "$FILES"
           set -o pipefail
-          uv run --with pillow --with yowasp-yosys --with ai-edge-litert==2.4.1 --with pyyaml pytest -q --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
+          uv run --with pillow --with yowasp-yosys --with ai-edge-litert==2.4.1 --with pyyaml pytest -q -rs "${T[@]}" --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
+      - name: Keep the example chip builds for the next runs
+        if: always() && env.EXAMPLES == 'true' && hashFiles('chip_examples/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: chip_examples
+          key: chip-examples-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Collect results (summary.md, summary.json, files by area)
         if: always()
         run: python3 tools/collect_results.py --run "$RUN" --out results --expect "${EXPECT:-}"
@@ -321,6 +356,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: results-${{ env.RUN }}-${{ github.run_number }}
+          name: results-${{ env.RUN }}${{ inputs.part && format('-{0}', inputs.part) || '' }}-${{ github.run_number }}
           path: results/
           if-no-files-found: error

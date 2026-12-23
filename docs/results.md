@@ -121,8 +121,8 @@ bitstream (`chip_build/x2_engine2`, 710/2160 logic cells, 35 pins) and wired to 
 |---|---|
 | MNIST edge filter, whole image | exact: 1568 of 1568 reads equal the packer's expected values; 515,441 cycles (estimate 492,596) |
 | X2 settings (TARGET_SET/RESET, cycles, TDC) | come out of the fabric's configuration bits equal to the engine's |
-| empty configuration | rejected (the engine never answers) |
-| another design's bitstream (relu8 operator) | rejected (the engine never answers) |
+| empty configuration | rejected: no answer in 174,100 clocks to a short program that the correct bitstream answers in 8,705 |
+| another design's bitstream (relu8 operator) | rejected: no answer in 174,100 clocks to the same program |
 | baked fabric size | 11,906 cells after the configuration constants are propagated; small enough for Icarus, where loading the bitstream into the full fabric needs more than 6 GB |
 
 Evidence: configured-fabric RTL simulation with the chip team's behavioral X2; not timing-annotated, not silicon.

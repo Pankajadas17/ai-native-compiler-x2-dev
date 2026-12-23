@@ -5,6 +5,8 @@ import os
 import shutil
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import as_completed
 from pathlib import Path
 from types import SimpleNamespace
 from x2c import paths
@@ -16,6 +18,9 @@ from x2c.chip.flow import audit_chip_bitstream
 from x2c.chip.flow import chip_fabric_profile
 from x2c.chip.flow import DEFAULT_OUT
 from x2c.chip.flow import run_flow
+from x2c.chip.flow import build_key
+from x2c.chip.flow import repo_content_digest
+from x2c.chip.flow import tool_versions
 from x2c.chip.flow import ChipRepo
 from x2c.chip.flow import x2_model_label
 from x2c.chip.fabric import build_chip_profile
@@ -225,7 +230,7 @@ def main_config(argv=None):
 # ====================================================================================================
 # x2c build
 # ====================================================================================================
-_DOC_build = "Build a design for the real chip and report utilisation, pins and failures.\n\nUbuntu terminal (needs yosys, nextpnr-generic, make, python3 with fasm on PATH):\n    x2c build --examples                         # all bundled examples\n    x2c build --example bitslice_acc_mux\n    x2c build --name my_op --top my_op path/to/my_op.v\nAny terminal (print reports already written):\n    x2c build --show\n\nOutputs: chip_build/<name>/ (Makefile, design.pcf, logs, bitstream, flow_report.json)."
+_DOC_build = "Build a design for the real chip and report utilisation, pins and failures.\n\nUbuntu terminal (needs yosys, nextpnr-generic, make, python3 with fasm on PATH):\n    x2c build --examples                         # all bundled examples\n    x2c build --examples --jobs 4 --reuse chip_examples   # 4 at once; a design whose inputs are all identical to an\n                                                 #   earlier build (RTL, chip repo, flow, tools) is not built again\n    x2c build --example bitslice_acc_mux\n    x2c build --name my_op --top my_op path/to/my_op.v\nAny terminal (print reports already written):\n    x2c build --show\n\nOutputs: chip_build/<name>/ (Makefile, design.pcf, logs, bitstream, flow_report.json)."
 
 
 
@@ -347,6 +352,25 @@ def line(r):
     return f"{r['design']:24s} {r['status']:7s} {p:12s} {why:32s} {used}{aud}"
 
 
+def _kept_build(folder, name, key):
+    """The kept result of this design, only if it was built from exactly these inputs; else None (build it)."""
+    if folder is None:
+        return None
+    try:
+        rec = json.loads((folder / f"{name}.json").read_text())
+        return rec if rec["key"] == key and rec["report"]["design"] == name else None
+    except (OSError, ValueError, KeyError, TypeError):            # none yet, or a damaged file: build
+        return None
+
+
+def _keep_build(folder, name, key, report, seconds):
+    folder.mkdir(parents=True, exist_ok=True)
+    rec = {"key": key, "built": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), "seconds": round(seconds, 1), "report": report}
+    tmp = folder / f"{name}.tmp"
+    tmp.write_text(json.dumps(rec, indent=1) + "\n")
+    tmp.replace(folder / f"{name}.json")
+
+
 def main_build(argv=None):
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
@@ -357,6 +381,9 @@ def main_build(argv=None):
     ap.add_argument("--top")
     ap.add_argument("rtl", nargs="*")
     ap.add_argument("--out", default=str(DEFAULT_OUT))
+    ap.add_argument("--jobs", type=int, default=1, help="with --examples: build this many designs at once")
+    ap.add_argument("--reuse", metavar="DIR", help="with --examples: keep each result in DIR and reuse it while EVERY input "
+                    "is identical (RTL, chip repo, flow code, tool versions); an unexpected result is never kept")
     a = ap.parse_args(argv)
     out = Path(a.out)
 
@@ -383,21 +410,35 @@ def main_build(argv=None):
                      if str(x).startswith("TEST:") else Path(x) for x in srcs]
             jobs.append((n, paths, top, st, cause))
 
-    ok = True
+    records = Path(a.reuse) if a.reuse and a.examples else None
+    digest, tools = (repo_content_digest(repo.root), tool_versions()) if records else (None, None)
+
+    def one(job):
+        name, rtl, top, want_status, want_cause = job
+        key = build_key(rtl, top, profile, digest, tools) if records else None
+        rec = _kept_build(records, name, key)
+        t0 = time.time()
+        r = rec["report"] if rec else run_flow(name, rtl, top, profile, repo, out)
+        good = want_status is None or (r["status"], (r["failure"] or {}).get("cause")) == (want_status, want_cause)
+        good = good and r["chip_repo_read_only"]
+        if records and good and not rec:
+            _keep_build(records, name, key, r, time.time() - t0)
+        return r, good, rec, time.time() - t0
+
+    ok, reused = True, 0
     print(f"{'design':24s} {'status':7s} {'pins':12s} {'failure':32s} utilisation (used/available)")
-    for name, rtl, top, want_status, want_cause in jobs:
-        r = run_flow(name, rtl, top, profile, repo, out)
-        print(line(r))
-        if want_status is not None:
-            got = (r["status"], (r["failure"] or {}).get("cause"))
-            good = got == (want_status, want_cause)
-            ok &= good
+    with ThreadPoolExecutor(max(1, a.jobs)) as pool:
+        for done in as_completed({pool.submit(one, j): j for j in jobs}):
+            r, good, rec, sec = done.result()
+            print(line(r) + (f" | REUSED: identical inputs, built {rec['built']} in {rec['seconds']:.0f} s" if rec else f" | {sec:.0f} s"),
+                  flush=True)
             if not good:
-                print(f"{'':24s} UNEXPECTED: wanted {want_status}/{want_cause}")
-        if not r["chip_repo_read_only"]:
-            ok = False
+                want = next((j[3:] for j in jobs if j[0] == r["design"]), None)
+                print(f"{'':24s} UNEXPECTED: wanted {want[0]}/{want[1]}" if want and want[0] else
+                      f"{'':24s} UNEXPECTED: the chip repository changed during the build")
+            ok, reused = ok and good, reused + bool(rec)
     if a.examples or a.example:
-        print(f"EXAMPLES AS EXPECTED: {ok}")
+        print(f"EXAMPLES AS EXPECTED: {ok}" + (f"  ({len(jobs) - reused} built, {reused} reused)" if records else ""))
     print(f"reports: {out}{'/'}<design>/flow_report.json")
     return 0 if ok else 1
 

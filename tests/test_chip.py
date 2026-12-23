@@ -788,12 +788,86 @@ def test_recorded_reports(name, status, cause):
 
 
 # ---------------------------------------------------------------- live (Ubuntu)
-def test_live_examples(tmp_path):
+def test_live_examples(tmp_path, capsys):
     if not all(shutil.which(t) for t in cf.TOOLS):
         pytest.skip("yosys/nextpnr not on PATH (expected on Windows; run x2c build --examples in Ubuntu)")
     profile_or_skip()
+    import os
     import x2c.commands.chip as run_chip_flow
-    assert run_chip_flow.main_build(["--examples", "--out", str(tmp_path)]) == 0
+    # GitHub: 4 at once, and X2C_EXAMPLE_BUILDS keeps the results between runs (reused only for identical inputs)
+    args = ["--examples", "--out", str(tmp_path), "--jobs", str(min(4, os.cpu_count() or 1)) if os.environ.get("CI") else "1"]
+    if os.environ.get("X2C_EXAMPLE_BUILDS"):
+        args += ["--reuse", os.environ["X2C_EXAMPLE_BUILDS"]]
+    rc = run_chip_flow.main_build(args)
+    table = capsys.readouterr().out
+    log = Path(__file__).resolve().parents[1] / "reports/tests"
+    if log.is_dir():                                            # the workflow's download: one line per design, with its time
+        (log / "chip_examples.txt").write_text(table, encoding="utf-8")
+    assert rc == 0, table
+
+
+# ---- G102: a design is built again only when an input changed (no chip tools needed: run_flow is a stand-in) ----
+@pytest.fixture
+def example_builds(tmp_path, monkeypatch):
+    """Two tiny designs and a stand-in for the chip repo and the flow; returns (run, built, world)."""
+    import x2c.commands.chip as C
+    rtl = {n: tmp_path / f"{n}.v" for n in ("one", "two")}
+    for n, f in rtl.items():
+        f.write_text(f"module {n}; endmodule\n")
+    chip = tmp_path / "chip"
+    chip.mkdir()
+    (chip / "map.v").write_text("cells\n")
+    built, world = [], {"tools": {"yosys": "1"}, "status": "ok"}
+
+    def flow(name, files, top, profile, repo, out):
+        built.append(name)
+        return {"design": name, "status": world["status"], "failure": None, "stages": {}, "chip_repo_read_only": True}
+    monkeypatch.setattr(C, "EXAMPLES", {n: (f, n, "ok", None) for n, f in rtl.items()})
+    monkeypatch.setattr(C, "ChipRepo", lambda: SimpleNamespace(root=chip))
+    monkeypatch.setattr(C, "tool_versions", lambda env=None: world["tools"])
+    monkeypatch.setattr(C, "run_flow", flow)
+    kept = tmp_path / "kept"
+
+    def run(*more):
+        built.clear()
+        return C.main_build(["--examples", "--out", str(tmp_path / "out"), "--reuse", str(kept), *more]), sorted(built)
+    return run, SimpleNamespace(rtl=rtl, chip=chip, kept=kept, world=world)
+
+
+def test_identical_example_builds_are_reused_and_said_so(example_builds, capsys):
+    run, w = example_builds
+    assert run() == (0, ["one", "two"]) and run("--jobs", "4") == (0, [])
+    out = capsys.readouterr().out
+    assert out.count("REUSED: identical inputs, built ") == 2 and "(0 built, 2 reused)" in out
+
+
+def test_any_changed_input_builds_again(example_builds):
+    run, w = example_builds
+    run()
+    w.rtl["two"].write_text("module two; wire x; endmodule\n")
+    assert run() == (0, ["two"])                                  # only the design whose RTL changed
+    (w.chip / "map.v").write_text("other cells\n")
+    assert run() == (0, ["one", "two"])                           # the chip repo's content
+    w.world["tools"] = {"yosys": "2"}
+    assert run() == (0, ["one", "two"])                           # a tool version
+    (w.kept / "one.json").write_text("{ damaged")
+    assert run() == (0, ["one"]) and run() == (0, [])             # a damaged record is never trusted
+
+
+def test_an_unexpected_example_result_is_never_kept(example_builds, capsys):
+    run, w = example_builds
+    w.world["status"] = "failed"
+    assert run() == (1, ["one", "two"]) and run() == (1, ["one", "two"]) and not w.kept.exists()
+    assert "UNEXPECTED: wanted ok/None" in capsys.readouterr().out
+
+
+def test_the_build_key_covers_the_makefile_s_environment(tmp_path, monkeypatch):
+    f = tmp_path / "a.v"
+    f.write_text("module a; endmodule\n")
+    key = lambda env: cf.build_key([f], "a", {"io": 1}, "digest", {"yosys": "1"}, env)          # noqa: E731
+    assert key({}) == key({"HOME": "/x"}) and key({}) != key({"CORNER": "slow"})
+    assert key({}) != cf.build_key([f], "b", {"io": 1}, "digest", {"yosys": "1"}, {})
+    assert key({}) != cf.build_key([f], "a", {"io": 2}, "digest", {"yosys": "1"}, {})
 
 
 # ====================================================================================================
@@ -1295,6 +1369,9 @@ def test_rtl_replay_of_one_layer(tmp_path, hw1):
     prog = cp.layer_program(pkg, X, blocks=cp.BUILT_ENGINE_BLOCKS)         # the replayed engine has 2 crossbars; 512 needs SELECT
     vals, cycles, bad = rp.run("t", prog.ops)
     assert bad is None and cycles and vals == cp.expected(pkg, X, prog)
+    early = rp.run("t", prog.ops, max_cycles=cycles // 2)                  # G102: a limit in chip clocks, not in seconds
+    assert early[1] is None and early[2].startswith("NOANSWER") and len(early[0]) < len(vals)
+    assert rp.run("t", prog.ops, max_cycles=2 * cycles) == (vals, cycles, None)
 
 
 # ---------------------------------------------------------------- exact bit layout and limits (mutation testing)
@@ -2438,3 +2515,73 @@ def test_live_engine_bitstream_on_configured_fabric(tmp_path):
     rep = json.loads(out.read_text())
     assert rep["ok"] and rep["correct_bitstream"]["x2_settings_from_bitstream"] is True
     assert all(l["exact"] for l in rep["correct_bitstream"]["layers"])
+
+
+@pytest.mark.skipif(not _fabric_ready(), reason="needs Yosys, Icarus, FABulous and chip_build/x2_engine2 (x2c build)")
+def test_live_a_wrong_bitstream_that_is_not_wrong_is_noticed(tmp_path, monkeypatch):
+    """The empty configuration gives no answer in 20 times the correct one's clocks. A "wrong" one that is secretly the
+    correct bitstream must be reported: a check that only waits some seconds would call a slow simulation rejected."""
+    from x2c.commands import sim
+    from x2c.verification import fabric_sim as FS
+    wrong, right = FS.wrong_bitstreams, FS.emulation_header(ROOT / "chip_build" / "x2_engine2").read_text()
+    monkeypatch.setattr(FS, "wrong_bitstreams", lambda design: [wrong(design)[0], ("planted: the correct one", right)])
+    out = tmp_path / "fabric.json"
+    assert sim.main_fabric(["--workload", "mnist", "--positions", "2", "--controls", "--out", str(out)]) == 1
+    rep = json.loads(out.read_text())
+    empty, planted = rep["controls"]
+    assert rep["correct_bitstream"]["ok"] and empty["failed_as_it_must"] and "no answer in" in empty["how"]
+    assert planted == {"bitstream": "planted: the correct one", "failed_as_it_must": False, "how": None} and not rep["ok"]
+
+
+def _fabric_with_stand_ins(monkeypatch, tmp_path, answer, short_ok=True):
+    """x2c sim fabric --controls without chip tools: the correct bitstream is exact on the whole program (and on the short
+    one if short_ok); `answer` is what the simulation of the one wrong bitstream gives back."""
+    from x2c.commands import deploy as D, sim
+    from x2c.verification import fabric_sim as FS
+
+    def package(argv):
+        out = Path(argv[argv.index("--out") + 1])
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "00.bin").write_bytes(cp.to_bytes([cp.op_end()]))
+        np.savez(out / "check.npz", L__expected_reads=np.array([5]))
+        (out / "manifest.json").write_text(json.dumps({
+            "ok": short_ok or not out.name.endswith("_short"), "fabric_x2_settings_from_bitstream": True,
+            "layers": [{"name": "L", "file": "00.bin", "rtl": {"reads": 1, "reads_match": True, "cycles": 10}}]}))
+    wrong = SimpleNamespace(settings_ok=None, run=lambda name, ops, max_cycles: answer(max_cycles))
+    for where, name, new in ((sim, "ROOT", tmp_path), (D, "main_package", package), (D, "Replay", lambda *a, **k: wrong),
+                             (FS, "prepare", lambda *a, **k: [tmp_path / "net.v"]), (FS, "wrong_bitstreams", lambda d: [("empty", "")])):
+        monkeypatch.setattr(where, name, new)
+    rc = sim.main_fabric(["--workload", "mnist", "--controls", "--out", str(tmp_path / "fabric.json")])
+    return rc, json.loads((tmp_path / "fabric.json").read_text())
+
+
+def test_what_counts_as_a_rejected_bitstream(tmp_path, monkeypatch):
+    """No answer within 20 times the clocks, or a wrong answer. The same answer is a failed check. A simulator that dies
+    without a log says nothing, and so does a short program that the correct bitstream itself does not pass (G102)."""
+    rc, rep = _fabric_with_stand_ins(monkeypatch, tmp_path, lambda limit: ([], None, f"NOANSWER 0 {limit}"))
+    assert rc == 0 and rep["ok"] and rep["controls"][0]["how"] == "no answer in 200 clocks (the correct bitstream needs 10)"
+    rc, rep = _fabric_with_stand_ins(monkeypatch, tmp_path, lambda limit: ([4], 10, None))
+    assert rc == 0 and rep["controls"][0]["how"] == "wrong reads in L"
+    rc, rep = _fabric_with_stand_ins(monkeypatch, tmp_path, lambda limit: ([5], 10, None))
+    assert rc == 1 and not rep["ok"] and rep["controls"][0]["failed_as_it_must"] is False
+    rc, rep = _fabric_with_stand_ins(monkeypatch, tmp_path, lambda limit: ([4], 10, None), short_ok=False)
+    assert rc == 1 and not rep["ok"] and rep["controls"] == []
+    with pytest.raises(SystemExit, match="nothing can be said about this bitstream"):
+        _fabric_with_stand_ins(monkeypatch, tmp_path, lambda limit: ([], None, None))
+
+
+def test_a_failed_fabric_run_never_uses_an_earlier_result(tmp_path, monkeypatch):
+    """An earlier run left a manifest that says ok; this run's bake fails: the report must say not ok (G102)."""
+    from x2c.commands import deploy as D, sim
+    monkeypatch.setattr(sim, "ROOT", tmp_path)
+    old = tmp_path / "chip_build/fabric_sim/mnist/manifest.json"
+    old.parent.mkdir(parents=True)
+    old.write_text(json.dumps({"ok": True, "fabric_x2_settings_from_bitstream": True, "layers": []}))
+
+    def fails(argv):
+        raise SystemExit("Yosys bake failed (planted)")
+    monkeypatch.setattr(D, "main_package", fails)
+    out = tmp_path / "fabric.json"
+    assert sim.main_fabric(["--workload", "mnist", "--controls", "--out", str(out)]) == 1
+    rep = json.loads(out.read_text())
+    assert not rep["ok"] and not rep["correct_bitstream"]["ok"] and "bake failed" in rep["error"]

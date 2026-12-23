@@ -1,4 +1,6 @@
-"""x2c block: generate (and check) the eFPGA block for each ADD / SUB of a model that needs rescaling (A2's first job).
+"""x2c block: generate (and check) the eFPGA block for each ADD / SUB of a model that needs rescaling.
+
+A verified reference, NOT connected to the engine: the host does these ADDs about 100 times faster (docs/guide.md).
 
     x2c block yolo26n                      # write the Verilog of every such ADD / SUB (fast, no check)
     x2c block yolo26n --verify             # also check each one on all 65,536 input pairs with Yosys (about 1 min each)
@@ -7,10 +9,10 @@
     x2c block yolo26n --shared             # G100: ONE shared block (hardware/rtl/add8_rescale_shared.v), each layer's
                                            #   numbers loaded as data, simulated on all 65,536 pairs (Icarus, ~7 s each)
 
-Why: an INT8 ADD's inputs usually have different scales, so a plain saturating add is wrong; x2c coverage lists these
-ADDs as host ops. The block is TFLite's own integer arithmetic with that layer's numbers baked in
+Why: an INT8 ADD's inputs usually have different scales, so a plain saturating add is wrong; the
+host does it as TFLite does. The block is TFLite's own integer arithmetic with that layer's numbers baked in
 (src/x2c/compiler/add8_rescale.py). --verify: Yosys evaluates the Verilog on every input pair against TFLite's
-arithmetic, a complete check for that layer's numbers. Size and timing on the chip are NOT measured here.
+arithmetic, a complete check for that layer's numbers.
 Output: reports/blocks/<model>/add8_rescale_op<N>.v, and summary.json (with --verify: each op's result).
 """
 import argparse

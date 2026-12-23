@@ -1,6 +1,6 @@
 """The circuits a model still needs: what A2 is asked to write, and how its answer is checked (x2c flow, step circuits).
 
-x2c coverage finds the INT8 operations that have no eFPGA circuit. Each entry of GAPS is the job description of ONE circuit
+x2c coverage finds the INT8 operations on the host that an eFPGA circuit could compute. Each entry of GAPS is the job description of ONE circuit
 that serves every such operation of every model: the layer's own numbers are inputs (mul8_rescale) or loaded (table8).
 There is no reference Verilog for them anywhere in x2c: A2 writes it, code only judges it.
 
@@ -9,6 +9,8 @@ There is no reference Verilog for them anywhere in x2c: A2 writes it, code only 
      The result is the circuit's full answer table; the flow computes the operation from it, so that operation's values
      come from the simulated circuit, and are compared with TFLite like all others.
 Evidence: RTL simulation; NOT a chip build (pins, timing, room beside the engine), NOT silicon.
+What they are for: they show that A2 can write a circuit nobody has written, judged on every input. They do not make a
+model faster on this chip: the inputs are on the host, and moving them costs more than computing there (docs/guide.md).
 """
 import re
 import shutil
@@ -198,14 +200,12 @@ def run_op(block, verilog, g, op):
 
 
 def work_list(g):
-    """{circuit: [ops of the model that need it]}, from x2c coverage, for the circuits described in GAPS."""
+    """{circuit: [ops of the model it could compute]}, from x2c coverage, for the circuits described in GAPS."""
     from x2c.commands.coverage import analyse
     by_index, jobs = {op.index: op for op in g.ops}, {}
     for r in analyse(g)["rows"]:
-        need = re.search(r"needs (\w+)", r["why"]) if r["runs_on"] == "host" else None
-        if need and need[1] in GAPS:
-            if not cannot_judge(need[1], g, by_index[r["op"]]):
-                jobs.setdefault(need[1], []).append(by_index[r["op"]])
+        if r["could"] in GAPS and not cannot_judge(r["could"], g, by_index[r["op"]]):
+            jobs.setdefault(r["could"], []).append(by_index[r["op"]])
     return jobs
 
 
@@ -236,7 +236,8 @@ def _judge(block, text, g, ops):
 def not_described(g):
     """{circuit: ops} the model could use but that have no job description here (they run in software)."""
     from x2c.commands.coverage import analyse
-    return {j["block"]: j["ops_it_would_take_over"] for j in analyse(g)["a2_jobs"] if j["block"] not in GAPS}
+    from x2c.verification.rtl import OPS
+    return {b["block"]: b["ops"] for b in analyse(g)["blocks"] if b["block"] not in GAPS and b["block"] not in OPS}
 
 
 def provide(g, out, models=(), log_path=None):
