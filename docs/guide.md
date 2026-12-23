@@ -165,7 +165,7 @@ configured fabric, run on a new input, chip status
 
 ### 8. The agents with a real model (paid)
 
-By default the agents run on free no-model stand-ins. With a real model (OpenRouter; by default each agent uses its own model, `AGENT_MODELS` in `src/x2c/agents/llm.py`: A1/A2/A3 gpt-oss-120b, A4 qwen3-coder; `--model` or `BM_LLM_MODEL` sets one model for all, `BM_LLM_MODEL_A2` etc. one agent)
+By default the agents run on free no-model stand-ins. With a real model (OpenRouter; by default each agent uses its own model, `AGENT_MODELS` in `src/x2c/agents/llm.py`: A2 nemotron-3-ultra, A1/A3/A4 gpt-oss-120b; `--model` or `BM_LLM_MODEL` sets one model for all, `BM_LLM_MODEL_A2` etc. one agent)
 they propose and code decides. These commands use your API key and cost money:
 
 ```console

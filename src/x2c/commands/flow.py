@@ -22,6 +22,9 @@ Steps, in this order (each written to <out>/logs/run_log.txt and <out>/logs/step
   8. debug        ONLY if a check failed: A3 names the cause from the first failing layer's accumulators; with
                   --repair N (and a real code bug) the fix agent changes the X2-path code in a throw-away copy, the
                   flow runs again there, and a fix that passes is kept on a branch for you to review (never merged)
+     circuits     the eFPGA circuits the model still needs (verification/gap_circuits): reused from agent_store, else A2
+                  writes them (a real model only); code judges each on every input of the model's own operations, and the
+                  chain then takes those operations' values from the simulated circuit
      hardware     with --hardware, after an exact run: <out>/hardware/1_efpga_bitstream.bit + 2_crossbar_program.bin, the
                   two files for the chip (1-bit cells), computed back from disk and simulated (compiler/hardware_files)
   9. report       <out>/report.json; per layer <out>/logs/layers/layerN.json; tensors of the first 5 layers and of
@@ -41,6 +44,7 @@ import numpy as np
 
 from x2c import paths
 from x2c.agents import flow_page as AP
+from x2c.agents import store as ST
 
 EVIDENCE = ("x2c's X2 crossbar model (32 x 32, 4-bit cells) per the mapping file, chained with TFLite's reference "
             "kernels as code; every tensor compared with TFLite; NOT the fabric, NOT silicon")
@@ -187,6 +191,8 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
                            "fix": AP.unused("nothing to repair")}
     log.line(f"x2c flow {name}  {time.strftime('%Y-%m-%d %H:%M:%S')}  llm={llm}" + (f"  planted bug={plant_bug}" if plant_bug else ""))
 
+    real = llm in ("openrouter", "groq")         # a real model: its accepted work is kept for the next runs (agents/store)
+
     # 1. inputs ------------------------------------------------------------------------------------------------
     t = time.time()
     g = S.load(tfl)
@@ -204,11 +210,23 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     t = time.time()
     from x2c.compiler import mapping_writer as MW
     mpath = M.mapping_for(model if str(model).endswith(".tflite") else name, mapping)
-    a1_llm = make_llm(llm, "A1", llm_model)
-    a1_llm = MW.MockMappingWriterLLM() if a1_llm == "mock" else a1_llm
-    if mpath is None:
-        w = MW.write(g, name, hw, a1_llm, log_path=log.dir / "agents" / "a1_mapping.jsonl")
+
+    def a1_llm():                                # made only when A1 has work
+        a1 = make_llm(llm, "A1", llm_model)
+        return MW.MockMappingWriterLLM() if a1 == "mock" else a1
+    mkey = f"{name}_{ST.digest(tfl)}.m"
+    stored = ST.load("a1", mkey) if mpath is None else None
+    if stored:                                   # A1's file from an earlier run for exactly this model: checked again below
+        mpath = MW.save(out / "mapping" / f"{name}_x2c.m", stored)
+        who["A1"] = AP.unused("its mapping file from an earlier run is reused (the same model)")
+        rep["mapping_source"] = "x2c (no team file: A1's from an earlier run + code check)"
+        log.step("mapping", True, f"no team mapping file: {mpath.name} from an earlier run is reused (A1 + code check); "
+                 "replace it with the team's file when it arrives", {"path": str(mpath), "store": mkey}, time.time() - t)
+    elif mpath is None:
+        w = MW.write(g, name, hw, a1_llm(), log_path=log.dir / "agents" / "a1_mapping.jsonl")
         mpath = MW.save(out / "mapping" / f"{name}_x2c.m", w["text"])
+        if real and w["a1"] and not w["a1"].get("llm_error"):
+            ST.save("a1", mkey, w["text"])
         who["A1"] = (AP.used(ad, "a1_mapping.jsonl", "the model has no team mapping file", a1_verdict(w["a1"])) if w["a1"]
                      else AP.unused("llm = none: code wrote the baseline mapping without an agent"))
         rep["mapping_source"] = "x2c (no team file: " + ("A1 + code check" if w["a1"] else "baseline") + ")"
@@ -222,7 +240,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         data = {"path": str(mpath), "sha256": hashlib.sha256(Path(mpath).read_bytes()).hexdigest()}
         who["A1"] = AP.unused("the team's mapping file is there and is used as it is (suggest = off)")
         if suggest:
-            s = MW.suggest(g, M.load(mpath), name, hw, a1_llm, log_path=log.dir / "agents" / "a1_suggest.jsonl")
+            s = MW.suggest(g, M.load(mpath), name, hw, a1_llm(), log_path=log.dir / "agents" / "a1_suggest.jsonl")
             (log.dir / "agents").mkdir(exist_ok=True)
             (log.dir / "agents" / "a1_suggestions.json").write_text(json.dumps(s, indent=1, default=_j), encoding="utf-8")
             who["A1"] = (AP.used(ad, "a1_suggest.jsonl", "suggest = on", a1_verdict(s["a1"]) + "; the team's file still runs")
@@ -265,9 +283,15 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     if (a4 if a4 is not None else llm != "none"):
         t = time.time()
         from x2c.agents import mapping_tests as MT
-        a4_llm = make_llm(llm, "A4", llm_model)
-        r = MT.plan(MT.MockMappingTestLLM() if a4_llm in (None, "mock") else a4_llm, g, m, hw,
-                    log_path=log.dir / "agents" / "a4_mapping_tests.jsonl")
+        tkey = f"{name}_{ST.digest(tfl, mpath)}.json"
+        had = ST.load("a4", tkey)
+        if had:                                  # A4's tests from an earlier run for exactly this model and mapping file
+            r = {"tests": had["tests"], "results": MT.run_tests(g, m, hw, had["tests"]), "features": MT.features(g, m, hw),
+                 "agent": {"model": had.get("model"), "reused_from": tkey}}
+        else:
+            a4_llm = make_llm(llm, "A4", llm_model)
+            r = MT.plan(MT.MockMappingTestLLM() if a4_llm in (None, "mock") else a4_llm, g, m, hw,
+                        log_path=log.dir / "agents" / "a4_mapping_tests.jsonl")
         sc = MT.self_check(g, m, hw, r["tests"])
         fallback = None
         if not any("passed" in x_ for x_ in r["results"]):      # no usable test from the model: that is not a crossbar failure
@@ -278,13 +302,51 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         ok4 = bool(healthy) and all(x_["passed"] for x_ in healthy)
         rep["a4"] = {"tests": len(r["tests"]), "all_pass_on_healthy": ok4, "planted_bugs_caught": sc["caught_count"],
                      "missed": sc["missed"], "agent": r["agent"], "fallback": fallback}
-        who["A4"] = AP.used(ad, "a4_mapping_tests.jsonl", "tests the mapping file before the full run",
+        if real and not had and not fallback:
+            ST.save("a4", tkey, {"tests": r["tests"], "model": (r["agent"] or {}).get("model"), "mapping": Path(mpath).name,
+                                 "written": time.strftime("%Y-%m-%d")})
+        who["A4"] = AP.unused(f"its {len(r['tests'])} tests from an earlier run are run again (the same model and mapping file; "
+                              f"they catch {sc['caught_count']} planted bugs)") if had else AP.used(
+                            ad, "a4_mapping_tests.jsonl", "tests the mapping file before the full run",
                             f"{sum(x_['passed'] for x_ in healthy)}/{len(healthy)} tests pass on the healthy crossbar model, "
                             f"the tests catch {sc['caught_count']} planted bugs (missed: {', '.join(sc['missed']) or 'none'})"
                             + (f"; the code's own test list was used, because: {fallback}" if fallback else ""))
-        log.step("a4-tests", ok4, f"{len(healthy)} tests on the mapping's risky spots, "
+        log.step("a4-tests", ok4, ("A4's stored " if had else "") + f"{len(healthy)} tests on the mapping's risky spots, "
                  f"{sum(x_['passed'] for x_ in healthy)} pass on the healthy model; they catch {sc['caught_count']} planted bugs",
                  {"tests": r["tests"], "results": r["results"], "self_check": sc, "agent": r["agent"]}, time.time() - t)
+
+    # the eFPGA circuits the model still needs (A2 writes them; the library's are reused) ------------------------
+    t = time.time()
+    from x2c.verification import gap_circuits as GC
+    a2_models = []
+    if real:                                     # A2's model; if its circuit is not right, the fallback model gets one turn
+        from x2c.agents.llm import AGENT_FALLBACKS
+        a2_models = [lambda: make_llm(llm, "A2", llm_model)]
+        if llm == "openrouter" and not llm_model:
+            a2_models.append(lambda: make_llm(llm, "A2", AGENT_FALLBACKS["A2"][0]))
+    gaps, circuits = GC.provide(g, out / "circuits", a2_models, ad)
+    others = GC.not_described(g)
+    rep["circuits"] = {"needed": gaps, "ops_on_a2_circuits": sorted(circuits), "in_software_no_job_description": others}
+    if not gaps:
+        who["A2"] = AP.unused("every operation that a circuit could take already has one")
+        log.step("circuits", None, "no circuit is missing", rep["circuits"], time.time() - t)
+    else:
+        wrote = [r for r in gaps if any("verified" in x_ for x_ in r["tries"])]
+        said = "; ".join(f"{r['circuit']} ({len(r['ops'])} ops): " + (f"{r['source']}, right for every input" if r["ok"] else f"{r['why']}") for r in gaps)
+        if wrote:
+            runs = [AP.used(ad, x_["log"], "", "") for r in wrote for x_ in r["tries"] if "verified" in x_]
+            who["A2"] = {**runs[0], "why": "the model needs circuits nobody has written: " + ", ".join(r["circuit"] for r in wrote),
+                         "calls": [c for u in runs for c in u["calls"]], "sent_back": [c for u in runs for c in u["sent_back"]],
+                         "answer": " / ".join(str(u["answer"]) for u in runs), "decided": said,
+                         "cost_usd": sum(u["cost_usd"] or 0 for u in runs), "file": ", ".join(u["file"] for u in runs)}
+        else:
+            who["A2"] = AP.unused("its circuits from an earlier run are reused" if all(r["ok"] for r in gaps)
+                                  else "it was called and stopped: " + said if any(r["tries"] for r in gaps)
+                                  else "it has work (" + ", ".join(r["circuit"] for r in gaps if not r["ok"]) + "), but only a real model writes "
+                                       "Verilog: agents = openrouter")
+        log.step("circuits", True if all(r["ok"] for r in gaps) else False if any(r["tries"] or r["source"] for r in gaps if not r["ok"]) else None,
+                 said + f". {len(circuits)} operations run on the simulated circuits"
+                 + (". Still in software: " + ", ".join(f"{k} ({v} ops)" for k, v in others.items()) if others else ""), rep["circuits"], time.time() - t)
 
     # 6. chain -------------------------------------------------------------------------------------------------
     t = time.time()
@@ -336,13 +398,13 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         return [y]
 
     used = []
-    outs, op_rows, own = T.run(g, x, it, anchor=T.FLOAT_OPS, conv=conv, fallback=it, used=used)
+    outs, op_rows, own = T.run(g, x, it, anchor=T.FLOAT_OPS, conv=conv, fallback=it, used=used, circuits=circuits)
     bad_ops = [r for r in op_rows if r["mismatches"]]
     xb = [r for r in layer_rows if r.get("on_crossbars")]
     chain_ok = not bad_ops
     rep["chain"] = {"ops": len(op_rows), "ops_differ": len(bad_ops), "layers_on_crossbars": len(xb),
                     "layers_exact": sum(r["exact"] for r in xb), "failing_layers": failing, "x2_model": x2m,
-                    "anchored_float_ops": list(T.FLOAT_OPS), "host_ran_tflite_kernel_for": sorted(set(used)),
+                    "anchored_float_ops": list(T.FLOAT_OPS), "host_ran_tflite_kernel_for": sorted(set(used)), "ops_on_a2_circuits": len(circuits),
                     "first_failing_op": bad_ops[0] if bad_ops else None}
     (log.dir / "ops.json").write_text(json.dumps(op_rows, indent=0) + "\n", encoding="utf-8")
     log.step("chain", chain_ok, f"{len(xb)} layers on the crossbars ({x2m} model), {rep['chain']['layers_exact']} exact; "
@@ -427,6 +489,9 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
 
 
 def _finish(rep, out, log):
+    if ST.root().is_dir() and any(ST.root().rglob("*.*")):   # what is stored now, in the download too (commit it to keep it for good)
+        import shutil
+        shutil.copytree(ST.root(), Path(out) / "agent_store", dirs_exist_ok=True)
     log.line("Agents in this run (details: logs/agents/AGENTS.md)"
              + (": NO AI model was called, llm = " + rep["llm"] if rep["llm"] in ("none", "mock") else ""))
     for n, a in rep["agents"].items():

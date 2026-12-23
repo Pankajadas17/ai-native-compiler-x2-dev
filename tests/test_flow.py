@@ -9,6 +9,12 @@ import pytest
 from tests.helpers import FIXTURES
 
 pytest.importorskip("ai_edge_litert")
+@pytest.fixture(autouse=True)
+def _own_agent_store(tmp_path_factory, monkeypatch):
+    """No test reads or fills the project's agent_store."""
+    monkeypatch.setenv("X2C_AGENT_STORE", str(tmp_path_factory.mktemp("store")))
+
+
 MNIST = FIXTURES / "tflite" / "mnist_cnn.tflite"
 MOBILENET = FIXTURES / "tflite" / "keras_mobilenet_v2.tflite"
 
@@ -65,8 +71,8 @@ def test_the_flow_runs_a_model_without_a_team_file_exactly(tmp_path):
     assert rep["a4"]["all_pass_on_healthy"] and rep["a3"] is None              # no failure: no debugging
     logs = tmp_path / "logs"
     names = [s["name"] for s in rep["steps"]]
-    assert names == ["inputs", "mapping", "check", "reference", "a4-tests", "chain", "output"]
-    assert (logs / "run_log.txt").read_text().count("PASS") == 7 and len(list((logs / "steps").glob("*.json"))) == 7
+    assert names == ["inputs", "mapping", "check", "reference", "a4-tests", "circuits", "chain", "output"]
+    assert (logs / "run_log.txt").read_text().count("PASS") == 7 and len(list((logs / "steps").glob("*.json"))) == 8
     assert (logs / "layers" / "layer1.json").exists() and (logs / "layers" / "layer1" / "input_int8.npy").exists()
     page = (logs / "agents" / "AGENTS.md").read_text()            # every run says what each agent did, stand-ins included
     assert "No AI model was called" in page and "A1: step by step" in page and "A4: step by step" in page
@@ -231,3 +237,98 @@ def test_yolo26n_boxes_in_the_flow_are_fine_and_equal_tflite_s(tmp_path):
     assert sorted(d["name"] for d in dets) == ["bus"] + ["person"] * 4
     bus = next(d for d in dets if d["name"] == "bus")["box"]
     assert np.abs(np.array(bus) - [6, 137, 634, 447]).max() < 4                  # the bus of bus.jpg, 640 x 640
+
+
+def _yolo_or_skip():
+    import x2c.frontend.sources as S
+    from x2c import paths
+    from x2c.frontend.bmsemi_models import TEAM_TFLITE
+    f = paths.BMSEMI / TEAM_TFLITE["yolo26n"]
+    if not f.is_file():
+        pytest.skip("BMsemi_Model is not cloned here")
+    return S.load(f)
+
+
+def test_yolo26n_s_missing_circuits_are_a2_s_work_and_the_judge_equals_the_kernel():
+    """No Verilog for these is in x2c: the golden function that judges A2 must itself equal x2c's exact kernel."""
+    import x2c.verification.tflite as T
+    from x2c.verification import gap_circuits as G
+    g = _yolo_or_skip()
+    jobs = G.work_list(g)
+    assert {k: [o.index for o in v] for k, v in jobs.items()} == {"mul8_rescale": [138, 322, 389, 417], "table8": [159, 195, 359, 360]}
+    r = np.random.default_rng(0)
+    for op in jobs["mul8_rescale"]:
+        a, b = (r.integers(-128, 128, g.tensors[i].shape).astype(np.int8) for i in op.inputs[:2])
+        A, B = np.broadcast_arrays(a, b)
+        assert (T.execute(g, op, [a, b])[0] == G.golden_mul({"a": A, "b": B, **G.mul_numbers(g, op)}).reshape(g.tensors[op.outputs[0]].shape)).all()
+    for op in jobs["table8"]:
+        x = r.integers(-128, 128, g.tensors[op.inputs[0]].shape).astype(np.int8)
+        assert (T.execute(g, op, [x])[0] == G.table_numbers(g, op)[x.astype(int) & 0xFF].reshape(g.tensors[op.outputs[0]].shape)).all()
+
+
+def test_without_a_real_model_a_missing_circuit_is_not_written(tmp_path):
+    from x2c.verification import gap_circuits as G
+    rows, use = G.provide(_yolo_or_skip(), tmp_path)
+    assert not use and all(r["source"] is None and "only A2" in r["why"] for r in rows) and not list(tmp_path.glob("*.v"))
+
+
+def test_a_wrong_a2_circuit_is_refused_and_logged(tmp_path):
+    from x2c.agents.llm import Action
+    from x2c.verification import gap_circuits as G
+    import shutil
+    if not (shutil.which("yosys") or shutil.which("yowasp-yosys")):
+        pytest.skip("needs Yosys")
+    ports = "".join(f"input signed [7:0] {k}, " for k in ("a", "b", "za", "zb", "zo", "lo", "hi"))
+    wrong = {"mul8_rescale": f"module mul8_rescale({ports}input [30:0] m, input [4:0] rs, output signed [7:0] y); assign y = a; endmodule",
+             "table8": "module table8(input clk, input we, input [7:0] waddr, input [7:0] wdata, input [7:0] x, output reg [7:0] y);"
+                       " always @(posedge clk) y <= x; endmodule"}
+
+    class Bad:                                                   # always submits a wrong circuit and says it is right
+        def start(self, goal, tool_schemas, system_prompt=None):
+            self.v = next(v for k, v in wrong.items() if k in goal)
+            return Action("tool_calls", calls=[("submit_verilog", {"verilog": self.v})])
+
+        def send_tool_results(self, results, force_final=False):
+            return Action("final", text="verified!") if force_final else Action("tool_calls", calls=[("submit_verilog", {"verilog": self.v})])
+    rows, use = G.provide(_yolo_or_skip(), tmp_path / "circuits", [Bad], tmp_path / "logs")
+    assert not use and all(not r["ok"] and "refused by the checker" in r["why"] for r in rows)
+    assert not list((tmp_path / "circuits").glob("*.v")) and len(list((tmp_path / "logs" / "a2_failed").glob("*.v"))) == 2
+    for r in rows:
+        log = (tmp_path / "logs" / f"a2_{r['circuit']}.jsonl").read_text()
+        assert '"kind": "tool_call"' in log and "module" in log and r["tries"][0]["last_mismatches"]
+
+
+def test_a_real_agent_is_called_once_per_model_and_mapping_then_its_work_is_reused(tmp_path, monkeypatch):
+    """A new model without a mapping file: A1 and A4 work in the first run; the second run calls no model."""
+    import x2c.commands.flow as F
+    from x2c.agents import mapping_tests as MT
+    from x2c.compiler import mapping_writer as MW
+    asked = []
+
+    def fake(name, agent, model=None):                           # "real" models, without a network
+        asked.append(agent)
+        return {"A1": MW.MockMappingWriterLLM, "A4": MT.MockMappingTestLLM}[agent]() if agent != "A2" else None
+    monkeypatch.setattr(F, "make_llm", fake)
+    one = F.flow(str(MNIST), llm="openrouter", out=tmp_path / "1")
+    assert one["ok"] and asked == ["A1", "A4"] and one["agents"]["A1"]["used"] and one["agents"]["A4"]["used"]
+    assert (tmp_path / "1" / "agent_store" / "a4").is_dir() and (tmp_path / "1" / "agent_store" / "a1").is_dir()
+    asked.clear()
+    two = F.flow(str(MNIST), llm="openrouter", out=tmp_path / "2")
+    assert two["ok"] and asked == [] and not any(a["used"] for a in two["agents"].values())
+    assert "earlier run" in two["agents"]["A1"]["why"] and two["a4"]["planted_bugs_caught"] == one["a4"]["planted_bugs_caught"]
+
+
+def test_a_stand_in_s_work_is_never_stored(tmp_path):
+    from x2c.agents import store
+    from x2c.commands.flow import flow
+    assert flow(str(MNIST), llm="mock", out=tmp_path)["ok"] and not store.root().joinpath("a4").exists()
+
+
+def test_an_operation_code_cannot_judge_is_no_work_for_a2():
+    """op_mix has an ELU that x2c has no exact kernel for: A2 must not be asked (and paid) for it again and again."""
+    import x2c.frontend.sources as S
+    from x2c.verification import gap_circuits as G
+    g = S.load(FIXTURES / "tflite" / "op_mix.tflite")
+    elu = next(o for o in g.ops if o.type == "ELU")
+    assert "no kernel" in G.cannot_judge("table8", g, elu)
+    assert elu.index not in [o.index for o in G.work_list(g)["table8"]] and len(G.work_list(g)["table8"]) == 2

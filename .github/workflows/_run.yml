@@ -73,7 +73,22 @@ jobs:
       RESIZE: ${{ inputs.resize || 'stretch' }}
       BMSEMI: ${{ inputs.bmsemi || 'pinned' }}
     steps:
+      - name: Does this model fit the task?
+        if: contains(fromJSON('["e2e", "mapped", "compare", "coverage"]'), env.RUN)
+        run: |
+          case "$MODEL_CHOICE" in
+            all|yolo26n) ;;
+            file) case "$MODEL_FILE" in *.tflite) ;; *) echo "::error::model = my file: give model_file, the path of an INT8 .tflite in this repository (got '$MODEL_FILE')"; exit 1;; esac ;;
+            *) echo "::error::$MODEL_CHOICE has no .tflite file, so it runs only with task = deploy. For this task: yolo26n, or my file with an INT8 .tflite"; exit 1 ;;
+          esac
       - uses: actions/checkout@v4
+      - name: What the agents finished in earlier runs (a real model is called only for what is missing)
+        if: env.RUN == 'e2e'
+        uses: actions/cache/restore@v4
+        with:
+          path: agent_store
+          key: agent-store-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: agent-store-
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
@@ -226,7 +241,8 @@ jobs:
           if [ "$LLM" = openrouter ] && [ -z "$OPENROUTER_API_KEY" ]; then
             echo "::error::llm = openrouter needs the OPENROUTER_API_KEY secret"; exit 1
           fi
-          M="${MODEL_FILE:-$MODEL_CHOICE}"
+          M="$MODEL_CHOICE"
+          [ "$M" = file ] && M="$MODEL_FILE"
           [ "$M" = all ] && M=yolo26n
           ARGS=("$M" --layers "$LAYERS" --llm "$LLM" --out flow_out)
           [ -n "$MAPPING" ] && ARGS+=(--mapping "$MAPPING")
@@ -235,6 +251,12 @@ jobs:
           echo "EXPECT=flow_out/report.json" >> "$GITHUB_ENV"
           set -o pipefail
           uv run --with pillow --with pytest --with ai-edge-litert==2.4.1 x2c flow "${ARGS[@]}" "${OPTS[@]}" 2>&1 | tee flow.log
+      - name: Keep what the agents finished for the next runs
+        if: always() && env.RUN == 'e2e' && hashFiles('agent_store/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: agent_store
+          key: agent-store-${{ github.run_id }}-${{ github.run_attempt }}
       - name: "Proof: fix agent on a planted bug (free)"
         if: env.RUN == 'proof'
         run: |
@@ -286,6 +308,8 @@ jobs:
                        "logs/run_log.txt|every step, in order" "logs/steps|every step in detail" \
                        "logs/layers|every crossbar layer" "logs/ops.json|every operation compared with TFLite" \
                        "logs/agents/AGENTS.md|what each agent did, and the full agent logs beside it" \
+                       "circuits|the Verilog A2 wrote for the eFPGA (only circuits that passed)" \
+                       "agent_store|the agents' finished work, reused by the next runs" \
                        "logs/hardware|how the two chip files were built and checked"; do
               if [ -e "results/flow/${row%%|*}" ]; then echo "- \`flow/${row%%|*}\`: ${row#*|}"; else echo "- (not made in this run) \`flow/${row%%|*}\`: ${row#*|}"; fi
             done

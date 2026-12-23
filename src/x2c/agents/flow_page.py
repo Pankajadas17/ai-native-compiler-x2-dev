@@ -4,12 +4,11 @@ import json
 from pathlib import Path
 
 JOBS = {"A1": "writes a mapping file when the team gave none (or suggests cheaper choices)",
-        "A2": "writes Verilog for the eFPGA",
+        "A2": "writes the Verilog of eFPGA circuits the model needs and nobody has written",
         "A3": "names the cause when a check fails",
         "A4": "picks tests for the risky spots of the mapping file",
         "fix": "changes the code after a failure, in a throw-away copy"}
-A2_WHY = ("this run needs no Verilog: the crossbars are fixed blocks that are programmed (weights + commands), and the "
-          "other operations run as TFLite kernels in software, not on the eFPGA. A2 runs in the `agents` workflow")
+A2_WHY = "the run stopped before it"
 
 
 def read_log(path):
