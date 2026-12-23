@@ -749,11 +749,14 @@ class Replay:
             raise SystemExit("iverilog failed:\n" + r.stderr[-2000:])
         self.settings_ok = None
 
-    def run(self, tag, ops, timeout=7200):
+    def run(self, tag, ops, timeout=7200, max_cycles=None):
+        """(reads, clocks used or None, "BADOP ..." / "NOANSWER ..." or None). max_cycles: give up after so many clocks of
+        the chip (not after some seconds of this computer: a slow simulation is not a wrong one)."""
         hexf, log = self.out / f"{tag}.hex", self.out / f"{tag}.log"
         hexf.write_text(cp.to_hex(ops))
         log.unlink(missing_ok=True)
         more = [f"+TRACE={self.out / f'{tag}_trace.txt'}", f"+WAVE={self.out / f'{tag}.vcd'}"] if self.listen else []
+        more += [f"+MAXCYC={int(max_cycles)}"] if max_cycles else []
         r = subprocess.run(["vvp", "-n", str(self.vvp), f"+OPS={hexf}", f"+LOG={log}", *more], capture_output=True, text=True,
                            timeout=timeout)
         if "FABRIC_X2_SETTINGS_OK" in r.stdout:
@@ -763,7 +766,7 @@ class Replay:
         text = log.read_text() if log.is_file() else ""
         vals = [int(l.split()[2]) for l in text.splitlines() if l.startswith("R ")]
         done = next((l.split()[1:] for l in text.splitlines() if l.startswith("DONE ")), None)
-        bad = next((l for l in text.splitlines() if l.startswith("BADOP")), None)
+        bad = next((l for l in text.splitlines() if l.startswith(("BADOP", "NOANSWER"))), None)
         return vals, (int(done[2]) if done else None), bad
 
 

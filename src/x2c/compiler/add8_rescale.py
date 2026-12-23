@@ -1,8 +1,11 @@
-"""add8_rescale: TFLite's quantized INT8 ADD / SUB as an eFPGA block, one layer's numbers baked in (G98+, A2's work list).
+"""add8_rescale: TFLite's quantized INT8 ADD / SUB as an eFPGA block, one layer's numbers baked in (G99).
+
+NOT connected to the engine: on this chip it is correct but about 100 times slower than the host doing the same ADDs
+(YOLO26n: about 9 s against under 0.1 s per image; docs/guide.md). Kept as a verified reference.
 
 Why: in an INT8 model an ADD's two inputs usually have DIFFERENT scales (each tensor has its own), so a plain
 saturating add (add8_sat) gives the wrong answer. TFLite brings both inputs to a common scale, adds, and rescales to
-the output's scale, all in integers. x2c coverage lists these ADDs as the first gap (YOLO26n: 21 on the host).
+the output's scale, all in integers (YOLO26n: 21 such ops, all on the host).
 
 The arithmetic is exactly TFLite's reference kernel (x2c.verification.tflite._add_sub):
     x1  = MBQM((a - za) << 20, M1, S1)        MBQM = MultiplyByQuantizedMultiplier: SaturatingRoundingDoublingHighMul
@@ -10,7 +13,6 @@ The arithmetic is exactly TFLite's reference kernel (x2c.verification.tflite._ad
     y   = clamp(zo + MBQM(x1 +/- x2, Mo, So), lo, hi)
 The template writes this as one combinational Verilog module with the layer's constants as localparams; verify() checks
 it with Yosys on ALL 65,536 input pairs against the kernel, which is a complete check for that layer's numbers.
-Size and timing on the chip are NOT measured here (the chip chain measures them).
 """
 import numpy as np
 
