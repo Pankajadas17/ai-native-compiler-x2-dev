@@ -337,7 +337,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         said = "; ".join(f"{r['circuit']} ({len(r['ops'])} ops): " + (f"{r['source']}, right for every input" if r["ok"] else f"{r['why']}") for r in gaps)
         if wrote:
             runs = [AP.used(ad, x_["log"], "", "") for r in wrote for x_ in r["tries"] if "verified" in x_]
-            who["A2"] = {**runs[0], "why": "the model needs circuits nobody has written: " + ", ".join(r["circuit"] for r in wrote),
+            who["A2"] = {**runs[0], "who": " + ".join(dict.fromkeys(u["who"] for u in runs)), "why": "the model needs circuits nobody has written: " + ", ".join(r["circuit"] for r in wrote),
                          "calls": [c for u in runs for c in u["calls"]], "sent_back": [c for u in runs for c in u["sent_back"]],
                          "answer": " / ".join(str(u["answer"]) for u in runs), "decided": said,
                          "cost_usd": sum(u["cost_usd"] or 0 for u in runs), "file": ", ".join(u["file"] for u in runs)}

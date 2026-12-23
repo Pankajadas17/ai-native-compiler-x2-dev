@@ -350,3 +350,25 @@ def test_an_operation_code_cannot_judge_is_no_work_for_a2():
     elu = next(o for o in g.ops if o.type == "ELU")
     assert "no kernel" in G.cannot_judge("table8", g, elu)
     assert elu.index not in [o.index for o in G.work_list(g)["table8"]] and len(G.work_list(g)["table8"]) == 2
+
+
+def test_a_reserved_word_is_told_to_a2_not_found_later():
+    """Run 3: nemotron named its memory `table` (reserved); Yosys took it, Icarus did not, and A2 was never told why."""
+    import shutil
+    from x2c.verification.rtl import icarus_errors
+    if not shutil.which("iverilog"):
+        pytest.skip("needs Icarus Verilog")
+    good = "module t(input clk, input [1:0] x, output reg [7:0] y); reg [7:0] mem [0:3]; always @(posedge clk) y <= mem[x]; endmodule"
+    assert icarus_errors(good) == [] and "reserved word" in icarus_errors(good.replace("mem", "table"))[0]
+
+
+def test_a2_s_stored_circuits_are_right_for_yolo26n(tmp_path, monkeypatch):
+    """The circuits in agent_store/a2 are A2's (run 3 of 3 - Run a model, 2026-12-23): every input of YOLO26n's own operations."""
+    import shutil
+    from x2c import paths
+    from x2c.verification import gap_circuits as G
+    if not shutil.which("iverilog"):
+        pytest.skip("needs Icarus Verilog")
+    monkeypatch.setenv("X2C_AGENT_STORE", str(paths.ROOT / "agent_store"))
+    rows, use = G.provide(_yolo_or_skip(), tmp_path)
+    assert [r["ok"] for r in rows] == [True, True] and len(use) == 8 and not any(r["tries"] for r in rows)

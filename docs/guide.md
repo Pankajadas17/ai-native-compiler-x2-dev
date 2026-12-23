@@ -872,6 +872,10 @@ layer's numbers loaded as 21 bytes (`hardware/rtl/add8_rescale_shared.v`).
 | moving its bytes | 4.4 MB per image: at least 0.31 s at one byte per clock, even for a block that computes in no time |
 | time on the host | **under 0.1 s** per image (x2c's NumPy kernel, one core) |
 
+A2's own circuits (`agent_store/a2`, written by nemotron-3-ultra and gpt-oss-120b on 2026-12-23; right for every input of
+YOLO26n's 8 operations) were built alone, too: `table8` 59 logic cells and 16 RAM; `mul8_rescale` with a small settings
+loader 1,015 logic cells and 9 multipliers, but only **2.17 MHz** (one long path without a register; the engine runs at 14).
+
 So the ADD stays on the host and the block is not connected to the engine. The same holds for the other candidates
 (`mul8_rescale`, `table8`): their inputs are on the host too. The code stays as a verified reference:
 
