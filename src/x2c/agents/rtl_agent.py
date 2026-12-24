@@ -247,7 +247,7 @@ def _number_style(args):
     return {"long_decimals": dec[:5], "n_long_decimals": len(dec), "n_long_hex": len(hexes)}
 
 
-def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, failed_dir=None, full_log=False):
+def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, failed_dir=None, full_log=False, extra_task=""):
     """llm: harness.OpenRouter(...) (OpenAI's Agents SDK via OpenRouter, then Groq if no model is left), or an object with start /
     send_tool_results (the stand-in MockRTLLLM the pipeline uses, GroqLLM, test doubles). Only a checker pass is saved."""
     suite = suite_of(op)                                   # raises on an unknown op
@@ -255,7 +255,7 @@ def run_rtl_agent(llm, op, out_dir="hardware/rtl", max_steps=10, log_path=None, 
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     session = _Session(op)
     log = harness.jsonl_logger(log_path, full=full_log)
-    run = harness.run(llm, BENCH_PROMPT if suite == "bench" else RTL_PROMPT, f"Write Verilog for operator '{op}'.", max_steps=max_steps,
+    run = harness.run(llm, BENCH_PROMPT if suite == "bench" else RTL_PROMPT, f"Write Verilog for operator '{op}'." + (f"\n{extra_task}" if extra_task else ""), max_steps=max_steps,
                       max_model_calls=max_steps + 4, max_continues=MAX_SUBMISSIONS - 1, log=log,
                       end_check=lambda reply, used: end_check(session, used),
                       tools=dict(schemas=RTL_TOOL_SCHEMAS, call=session.call,
