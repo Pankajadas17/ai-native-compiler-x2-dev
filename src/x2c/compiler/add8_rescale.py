@@ -1,11 +1,11 @@
 """add8_rescale: TFLite's quantized INT8 ADD / SUB as an eFPGA block, one layer's numbers baked in (G99).
 
-NOT connected to the engine: on this chip it is correct but about 100 times slower than the host doing the same ADDs
-(YOLO26n: about 9 s against under 0.1 s per image; docs/guide.md). Kept as a verified reference.
+The design that goes to the chip (hardware/rtl/x2_engine3.v) does this ADD in three passes of its own multiplier, with the
+numbers from params_from_op below; the separate blocks here are the first version, kept as a verified reference.
 
 Why: in an INT8 model an ADD's two inputs usually have DIFFERENT scales (each tensor has its own), so a plain
 saturating add (add8_sat) gives the wrong answer. TFLite brings both inputs to a common scale, adds, and rescales to
-the output's scale, all in integers (YOLO26n: 21 such ops, all on the host).
+the output's scale, all in integers (YOLO26n: 21 such ops).
 
 The arithmetic is exactly TFLite's reference kernel (x2c.verification.tflite._add_sub):
     x1  = MBQM((a - za) << 20, M1, S1)        MBQM = MultiplyByQuantizedMultiplier: SaturatingRoundingDoublingHighMul

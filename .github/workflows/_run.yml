@@ -330,26 +330,27 @@ jobs:
           [ -d flow_out ] && cp -r flow_out results/flow
           [ -f flow.log ] && cp flow.log results/flow_console.txt
           # the chip tools' own logs (synthesis, place and route, bitstream) beside the flow's
-          for f in chip_build/x2_engine2/*.log chip_build/x2_engine2/flow_report.json chip_build/x2_engine2/bitstream_audit.json; do
+          for f in chip_build/x2_engine3/*.log chip_build/x2_engine3/flow_report.json chip_build/x2_engine3/bitstream_audit.json; do
             if [ -f "$f" ] && [ -d results/flow/logs ]; then mkdir -p results/flow/logs/hardware/chip_tools; cp "$f" results/flow/logs/hardware/chip_tools/; fi
           done
           # one page to start from, in the download and on the run page
           {
             echo '# What is in this download'; echo
-            for row in "hardware/1_efpga_bitstream.bit|chip file 1, the bitstream: configures the eFPGA" \
-                       "hardware/2_crossbar_weights.bin|chip file 2, the weights: for the crossbars' Wishbone ports" \
-                       "hardware/CHECKS.md|are the two files right? every check and its answer (weights, embedding values, bitstream)" \
-                       "hardware/README.md|for the hardware team: how to load the two files, word by word" \
+            for row in "hardware/1_efpga_bitstream.bit|chip file 1, the bitstream for the eFPGA: everything after the crossbars (bias, requantize, SiLU, ADD, ...)" \
+                       "hardware/2_crossbar_weights.bin|chip file 2, the weights for the crossbars: the input of the hardware team's Wishbone tool" \
+                       "hardware/CHECKS.md|are the two files right? every check and its answer, and which operations are not in the bitstream yet" \
+                       "hardware/README.md|for the hardware team: what the two files are, word by word" \
+                       "hardware/efpga_numbers.json|for every operation of the model: what computes it, with which numbers" \
                        "output/result.png|the picture with the detections" "output/detections.json|the detections as data" \
                        "output/output.npy|the model's final output" "mapping|the mapping file that ran" \
                        "logs/run_log.txt|every step, in order" "logs/steps|every step in detail" \
                        "logs/layers|every crossbar layer" "logs/ops.json|every operation compared with TFLite" \
                        "logs/agents/AGENTS.md|what each agent did, and the full agent logs beside it" \
-                       "circuits|the Verilog A2 wrote for the eFPGA (only circuits that passed)" \
+                       "circuits|the Verilog that A2 wrote for the eFPGA (only circuits that passed; they are in the bitstream)" \
                        "circuits/dataflow/DATA_FLOW.md|how data moves in and out of A2's circuits in simulation, value by value" \
                        "agent_store|the agents' finished work, reused by the next runs" \
-                       "logs/hardware/dataflow/CHIP_DATA_FLOW.md|how data moves on the simulated chip: host, engine (eFPGA Verilog), crossbars" \
-                       "logs/hardware/layer1_on_the_simulated_chip.csv|layer 1 on the simulated chip: sum, requantized, the team's embedding value" \
+                       "logs/hardware/dataflow/CHIP_DATA_FLOW.md|how data moves on the simulated chip: pixels in, crossbars, eFPGA, finished values out" \
+                       "logs/hardware/values_on_the_simulated_chip.csv|every value the simulated chip gave: expected, TFLite, the team's embedding value" \
                        "logs/hardware|how the two chip files were built and checked"; do
               if [ -e "results/flow/${row%%|*}" ]; then echo "- \`flow/${row%%|*}\`: ${row#*|}"; else echo "- (not made in this run) \`flow/${row%%|*}\`: ${row#*|}"; fi
             done

@@ -1033,6 +1033,9 @@ def test_the_model_workflow_runs_the_flow():
     opts = w["jobs"]["run"]["with"]["flow_opts"]
     assert "--repair 2" in opts and "--a4" in opts and "--hardware" in opts and ins["chip_files"]["default"] is True
     assert "--plant-bug" not in opts and "--demo-bug" not in opts
+    paid = [o for o in ins["agents"]["options"] if o.startswith("openrouter")]          # every paid choice says so and shares the paid group
+    assert paid == ["openrouter", "openrouter + improve circuits"] and ins["agents"]["default"] == "mock" and "PAID" in ins["agents"]["description"]
+    assert f"inputs.agents == '{paid[1]}' && '--team'" in opts and "startsWith(inputs.agents, 'openrouter') && 'openrouter'" in w["jobs"]["run"]["with"]["llm"]
     steps = wfs["_run"]["jobs"]["run"]["steps"]
     step = next(s for s in steps if s.get("name", "").startswith("Flow:"))
     assert step["if"] == "env.RUN == 'e2e'" and "x2c flow" in step["run"] and '"${OPTS[@]}"' in step["run"]
