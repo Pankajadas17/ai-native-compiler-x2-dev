@@ -45,6 +45,10 @@ on:
         type: choice
         options: [mock, none, openrouter]
         default: mock
+      improve_circuits:
+        description: "flow only: the design team (A1-A4) tries to make the stored circuits smaller (with openrouter: PAID, at most $3; about 15-30 minutes more)"
+        type: boolean
+        default: false
       chip_files:
         description: "flow only: also build the two chip files (about 5 minutes more)"
         type: boolean
@@ -72,4 +76,5 @@ jobs:
       flow_opts: >-
         --x2 auto
         ${{ inputs.chip_files && '--hardware' || '' }}
+        ${{ inputs.improve_circuits && '--team' || '' }}
         --repair 2 --a4

@@ -372,3 +372,103 @@ def test_a2_s_stored_circuits_are_right_for_yolo26n(tmp_path, monkeypatch):
     monkeypatch.setenv("X2C_AGENT_STORE", str(paths.ROOT / "agent_store"))
     rows, use = G.provide(_yolo_or_skip(), tmp_path)
     assert [r["ok"] for r in rows] == [True, True] and len(use) == 8 and not any(r["tries"] for r in rows)
+
+
+class _Says:
+    """A scripted agent: makes these tool calls, then gives this answer."""
+    def __init__(self, calls, answer):
+        self.calls, self.answer = list(calls), answer
+
+    def start(self, goal, tool_schemas, system_prompt=None):
+        from x2c.agents.llm import Action
+        self.goal = goal
+        return Action("tool_calls", calls=[self.calls.pop(0)])
+
+    def send_tool_results(self, results, force_final=False):
+        from x2c.agents.llm import Action
+        return Action("tool_calls", calls=[self.calls.pop(0)]) if self.calls and not force_final else Action("final", text=self.answer)
+
+
+def _table_job():
+    import shutil
+
+    from x2c import paths
+    from x2c.verification import gap_circuits as G
+    if not (shutil.which("iverilog") and shutil.which("yosys")):
+        pytest.skip("needs Yosys and Icarus")
+    g = _yolo_or_skip()
+    f = paths.ROOT / "agent_store" / "a2" / "table8.v"              # the committed one; the tests' own store is empty
+    if not f.is_file():
+        pytest.skip("A2's table8 is not in agent_store")
+    text = f.read_text(encoding="utf-8")
+    fat = text.replace("endmodule", "  (* keep *) reg [63:0] unused; always @(posedge clk) unused <= {unused[55:0], x ^ wdata};\nendmodule")
+    return g, G.work_list(g)["table8"], text, fat
+
+
+def _crew(designs, attack, seen):
+    from x2c.agents import circuit_team as CT
+    left = {k: list(v) for k, v in designs.items()}
+
+    def designer(name):
+        def make(usd):
+            a = _Says([("get_spec", {}), ("submit_verilog", {"verilog": left[name].pop(0)})], "done")
+            seen.append(a)
+            return a
+        return name, make
+    return {**CT.stand_ins("table8", ""), "A2": [designer(k) for k in designs],
+            "A1": lambda usd: _Says([("chip_room", {})], '{"max_cells": 100, "max_pins": 36, "approach": "one memory"}'),
+            "A3": lambda usd: _Says([("read_result", {})], '{"cause": "64 registers nobody reads", "advice": ["remove them"]}'),
+            "A4": lambda usd: _Says([("read_circuit", {}), ("try_inputs", {"inputs": attack})], '{"broken": false, "summary": "tried"}')}
+
+
+def test_the_design_team_keeps_the_smallest_right_circuit(tmp_path, monkeypatch):
+    """A bloated stored circuit; one designer hands in a wrong version, the other a leaner one with A3's advice in its task."""
+    from x2c.agents import circuit_team as CT
+    g, ops, text, fat = _table_job()
+    size = lambda b, v, w: {"cells": 200 if "unused" in v else 59, "ram": 16, "multipliers": 0, "pins": 34, "mhz": None}   # noqa: E731
+    if not __import__("os").environ.get("X2C_TEAM_REAL_BUILD"):
+        monkeypatch.setattr(CT, "measure", size)
+    wrong, seen = text.replace("mem[x]", "x"), []
+    cyc = [{"we": 1, "waddr": 5, "wdata": 9, "x": 5}, {"we": 0, "waddr": 0, "wdata": 0, "x": 5}]
+    r = CT.design("table8", g, ops, _crew({"one": [wrong] * 2, "two": [text] * 2}, cyc, seen), tmp_path, stored=fat)
+    assert r["ok"] and r["best"] != "v0_stored" and r["improved_stored"] and r["verilog"] == text and r["in_budget"]
+    assert r["judge"]["size"]["cells"] < r["versions"][0]["judge"]["size"]["cells"]
+    assert "remove them" in seen[0].goal and "64 registers" in seen[0].goal and "at most 100 logic cells" in seen[0].goal
+    assert any("refused by the checker" in t["did"] for t in r["talk"]) and {t["agent"] for t in r["talk"]} == {"A1", "A2", "A3", "A4"}
+    page = (tmp_path / "TEAM.md").read_text()
+    assert "**(best)**" in page and "none broke it" in page and json.loads((tmp_path / "team.json").read_text())["best"] == r["best"]
+
+
+def test_an_input_that_a4_finds_rejects_a_version_the_checker_passed(tmp_path, monkeypatch):
+    """The checkers are made blind here; a circuit wrong only at address 77 must fall to A4's input, and never be delivered."""
+    from x2c.agents import circuit_team as CT
+    from x2c.agents import rtl_agent as RA
+    from x2c.verification import gap_circuits as G
+    g, ops, text, fat = _table_job()
+    monkeypatch.setattr(CT, "measure", lambda b, v, w: {"cells": 59 if "77" in v else 200, "ram": 16, "multipliers": 0, "pins": 34, "mhz": None})
+    monkeypatch.setattr(RA, "check", lambda op, v: {"status": "pass", "vectors": 1})
+    monkeypatch.setattr(G, "_judge", lambda *a: ([{"op": 1, "ok": True, "inputs_tested": 256}], {}))
+    bad = text.replace("mem[x]", "(x == 8'd77) ? 8'd0 : mem[x]")
+    cyc = [{"we": 1, "waddr": 77, "wdata": 9, "x": 1}, {"we": 0, "waddr": 0, "wdata": 0, "x": 77}]
+    r = CT.design("table8", g, ops, _crew({"one": [bad] * 2}, cyc, []), tmp_path, stored=fat, rounds=2)
+    assert r["best"] == "v0_stored" and not r["improved_stored"]
+    v = r["versions"][1]
+    assert not v["judge"]["right"] and "A4 found" in v["judge"]["wrong"][0] and v["attack"]["broken"][0]["expected"] == 9
+    alone = CT.design("table8", g, ops, _crew({"one": [bad] * 2}, cyc, []), tmp_path / "new", rounds=2)
+    assert not alone["ok"] and alone["verilog"] is None and "no version is right" in (tmp_path / "new" / "TEAM.md").read_text()
+
+
+def test_the_team_survives_dead_agents_and_stops_at_its_money(tmp_path, monkeypatch):
+    from x2c.agents import circuit_team as CT
+    g, ops, text, fat = _table_job()
+    monkeypatch.setattr(CT, "measure", lambda b, v, w: {"cells": 59, "ram": 16, "multipliers": 0, "pins": 34, "mhz": None})
+
+
+    class Dead:
+        def start(self, *a, **k):
+            raise RuntimeError("the provider is down")
+    crew = {"A1": lambda u: Dead(), "A2": [("x", lambda u: Dead())], "A3": lambda u: Dead(), "A4": lambda u: Dead()}
+    r = CT.design("table8", g, ops, crew, tmp_path, stored=text)
+    assert r["best"] == "v0_stored" and r["plan"]["max_cells"] == 59 and all(t["error"] for t in r["talk"])
+    r = CT.design("table8", g, ops, crew, tmp_path / "b", stored=text, max_usd=0.0)
+    assert r["ok"] and "cost limit" in r["stopped_because"] and not any(t["agent"] == "A2" for t in r["talk"])

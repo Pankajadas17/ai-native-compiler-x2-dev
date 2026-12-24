@@ -240,10 +240,12 @@ def not_described(g):
     return {b["block"]: b["ops"] for b in analyse(g)["blocks"] if b["block"] not in GAPS and b["block"] not in OPS}
 
 
-def provide(g, out, models=(), log_path=None):
+def provide(g, out, models=(), log_path=None, crew=None, improve=False, say=lambda s: None):
     """Every circuit the model still needs: the stored one (agents/store) when it is right for this model, else A2 writes
     it now. models: functions that make a REAL model, tried in turn (none: not written). A circuit counts only when it is
-    right for every possible input of the model's own operations. Returns (rows, {op index: function})."""
+    right for every possible input of the model's own operations. Returns (rows, {op index: function}).
+    crew: function(circuit, stored text) -> the design team's agents (agents/circuit_team), used instead of `models` for a missing
+    circuit; improve=True: the team also works on a stored one, which is replaced only by a right and smaller version."""
     from x2c.agents import store
     out, rows, use = Path(out), [], {}
     for block, ops in work_list(g).items():
@@ -261,7 +263,24 @@ def provide(g, out, models=(), log_path=None):
             return None if good == len(ops) else f"right on {good} of {len(ops)} operations: " + next(r["why"] for r in res if not r["ok"])
 
         stored = store.load("a2", f"{block}.v")
-        if stored:
+        team = crew(block, stored) if crew and (improve or not stored) else None
+        if team:
+            from x2c.agents import circuit_team as CT
+            say(f"     the team works on {block}" + (" (improves the stored circuit)" if stored else ""))
+            row["team"] = r = CT.design(block, g, ops, team, Path(log_path) / "team" / block, stored, say=lambda s: say(f"       {s}"))
+            text = r.pop("verilog")
+            if text:
+                kept = bool(stored) and r["best"] == "v0_stored"
+                why = accept(text, "the circuit from an earlier run (the team found nothing better)" if kept else f"designed by the team in this run ({r['by']})")
+                if row["ok"] and not kept and r["by"] != "stand-in":
+                    store.save("a2", f"{block}.v", text)
+                    store.save("a2", f"{block}.json", {"by": r["by"], "size": r["judge"]["size"], "inputs_tried": r["judge"]["inputs_tried"],
+                                                       "team_cost_usd": r["cost_usd"], "versions_tried": len(r["versions"])})
+            else:
+                why = "the team made no right version (stopped by " + r["stopped_because"] + ")"
+            if why:
+                row["why"] = why
+        elif stored:
             why = accept(stored, "A2's circuit from an earlier run")
             if why:
                 row["why"] = f"the stored circuit is {why}"

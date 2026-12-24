@@ -171,7 +171,7 @@ def run_a3(llm_name, model, report_path, log_path):
 
 
 def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="auto", llm="none", llm_model=None,
-         a4=None, suggest=False, plant_bug=None, save_all=False, out=None, hardware=False):
+         a4=None, suggest=False, plant_bug=None, save_all=False, out=None, hardware=False, team=False):
     import x2c.compiler.maestro as M
     import x2c.frontend.sources as S
     import x2c.verification.tflite as T
@@ -318,13 +318,15 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     # the eFPGA circuits the model still needs (A2 writes them; the library's are reused) ------------------------
     t = time.time()
     from x2c.verification import gap_circuits as GC
-    a2_models = []
-    if real:                                     # A2's model; if its circuit is not right, the fallback model gets one turn
-        from x2c.agents.llm import AGENT_FALLBACKS
+    from x2c.agents import circuit_team as CT
+    a2_models, crew = [], None
+    if llm == "openrouter":                      # the design team: a missing circuit, or with --team also a stored one
+        crew = lambda block, stored: CT.real_crew(llm_model)                                                 # noqa: E731
+    elif real:                                   # Groq: A2 alone
         a2_models = [lambda: make_llm(llm, "A2", llm_model)]
-        if llm == "openrouter" and not llm_model:
-            a2_models.append(lambda: make_llm(llm, "A2", AGENT_FALLBACKS["A2"][0]))
-    gaps, circuits = GC.provide(g, out / "circuits", a2_models, ad)
+    elif llm == "mock" and team:                 # a free rehearsal: the stand-ins can only hand in a stored circuit again
+        crew = lambda block, stored: CT.stand_ins(block, stored) if stored else None                         # noqa: E731
+    gaps, circuits = GC.provide(g, out / "circuits", a2_models, ad, crew=crew, improve=team, say=log.line)
     from x2c.verification import dataflow as DF
     moved = DF.write(gaps, g, it.get_tensor, out / "circuits")     # how data moves in and out of them, value by value
     others = GC.not_described(g)
@@ -335,7 +337,14 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     else:
         wrote = [r for r in gaps if any("verified" in x_ for x_ in r["tries"])]
         said = "; ".join(f"{r['circuit']} ({len(r['ops'])} ops): " + (f"{r['source']}, right for every input" if r["ok"] else f"{r['why']}") for r in gaps)
-        if wrote:
+        teams = [r for r in gaps if r.get("team")]
+        if teams:
+            who["A2"] = CT.agents_page_entry(teams, said)
+            for n in ("A1", "A3", "A4"):         # their work in the team is on TEAM.md; the table must not hide it
+                did = sum(t["agent"] == n for r in teams for t in r["team"]["talk"])
+                who[n]["why"] += f" (in the design team: {did} turn(s), see A2's row and team/)"
+            rep["team"] = {r["circuit"]: {k: r["team"][k] for k in ("best", "by", "ok", "in_budget", "cost_usd", "a2_alone", "improved_stored")} for r in teams}
+        elif wrote:
             runs = [AP.used(ad, x_["log"], "", "") for r in wrote for x_ in r["tries"] if "verified" in x_]
             who["A2"] = {**runs[0], "who": " + ".join(dict.fromkeys(u["who"] for u in runs)), "why": "the model needs circuits nobody has written: " + ", ".join(r["circuit"] for r in wrote),
                          "calls": [c for u in runs for c in u["calls"]], "sent_back": [c for u in runs for c in u["sent_back"]],
@@ -522,6 +531,7 @@ def main(argv=None):
     ap.add_argument("--a4", dest="a4", action="store_true", default=None, help="run A4's mapping tests even with --llm none (stand-in plan)")
     ap.add_argument("--no-a4", dest="a4", action="store_false", help="skip A4's mapping tests")
     ap.add_argument("--hardware", action="store_true", help="also write the two files for the chip (needs the chip repo + OSS CAD Suite)")
+    ap.add_argument("--team", action="store_true", help="the design team (A1-A4) also tries to make the stored circuits smaller (openrouter: paid)")
     ap.add_argument("--suggest", action="store_true", help="A1 compares its choices with the team's file (suggestions only)")
     ap.add_argument("--repair", type=int, default=0, help="on a failure: let the fix agent try (at most N checks; needs git)")
     ap.add_argument("--plant-bug", help="a planted X2 bug (x2c eval a4's list) in every crossbar layer: watch A3 name it")
@@ -536,7 +546,7 @@ def main(argv=None):
         # the repair lane works on a throw-away copy of the code; the flow runs first only when no demo bug is planted
         if not a.demo_bug:
             rep = flow(a.model, a.mapping, a.image, a.seed, a.layers, a.x2, a.llm, a.llm_model, a.a4, a.suggest,
-                       a.plant_bug, a.save_all, a.out, a.hardware)
+                       a.plant_bug, a.save_all, a.out, a.hardware, a.team)
             if rep["ok"]:
                 return 0
             if a.plant_bug:
@@ -544,7 +554,7 @@ def main(argv=None):
                 return 1
         return repair(a)
     rep = flow(a.model, a.mapping, a.image, a.seed, a.layers, a.x2, a.llm, a.llm_model, a.a4, a.suggest, a.plant_bug,
-               a.save_all, a.out, a.hardware)
+               a.save_all, a.out, a.hardware, a.team)
     return 0 if rep["ok"] else 1
 
 

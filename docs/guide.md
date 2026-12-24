@@ -887,6 +887,30 @@ What does take the time: x2c's estimate for YOLO26n's chip program on the 2 cros
 passes and 9 % writing cells (behavioural-model timings, not silicon). Only more crossbars or a faster multiply change that.
 
 
+## The circuit design team (A1-A4 on one circuit)
+
+`src/x2c/agents/circuit_team.py`. It works when a model needs a circuit that nobody has written (`--llm openrouter`), and
+with `--team` (workflow "3 · Run a model": `improve_circuits`) it also tries to make the stored circuits smaller.
+
+| Step | Who | What |
+|---|---|---|
+| 1 | A1 | sets a budget of logic cells; code keeps it inside the chip's free room (1,450 cells beside the engine) |
+| 2 | A2 | two designers, nemotron-3-ultra and gpt-oss-120b, each write a version |
+| 3 | code | right for every input of the model's own operations and 3,000 random ones (MUL)? Then the real chip build gives cells, RAM and speed |
+| 4 | A4 | looks for inputs that break a right version; code runs them, and every later version must stand them, too |
+| 5 | A3 | says what is wrong or what takes the room |
+| 6 | A2 | improves the best version with that advice; steps 3 to 6 repeat |
+| 7 | code | keeps the smallest right version in `agent_store/a2`; a wrong or bigger one never replaces it |
+
+Limits: 2 rounds and $1.50 per circuit; it stops early when a round saves less than 3 %. An agent that is down is replaced by
+a default. Logs: `logs/agents/team/<circuit>/TEAM.md`, every version (`.v`) and every full talk (`.jsonl`). With a new circuit
+TEAM.md also compares A2's first version alone with what the team delivered.
+
+    x2c flow yolo26n --llm mock --team          # free rehearsal: stand-ins hand in the stored circuit, so nothing improves
+    x2c flow yolo26n --llm openrouter --team    # the real agents (paid)
+
+Evidence: RTL simulation and a chip build of the circuit alone. The circuits are not in the bitstream.
+
 ## Example chip builds are reused while nothing in them changed (G102)
 
 `test_live_examples` builds 17 designs with the real chip flow. Two crowded ones (`x2_engine2_ops`, `x2_engine2_4bit`)
