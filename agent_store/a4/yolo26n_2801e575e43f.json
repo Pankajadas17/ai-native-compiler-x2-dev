@@ -1,0 +1,147 @@
+{
+ "tests": [
+  {
+   "layer": 1,
+   "input": "random",
+   "seed": 42,
+   "side": 12,
+   "why": "rows >16, stride 2, padding edges"
+  },
+  {
+   "layer": 2,
+   "input": "random",
+   "seed": 7,
+   "side": 11,
+   "why": "rows >16, PE spans crossbars, stride 2, padding edges"
+  },
+  {
+   "layer": 4,
+   "input": "zero",
+   "seed": 1,
+   "side": 10,
+   "why": "rows >16, PE spans crossbars, padding edges"
+  },
+  {
+   "layer": 6,
+   "input": "max",
+   "seed": 3,
+   "side": 9,
+   "why": "rows >16"
+  },
+  {
+   "layer": 7,
+   "input": "alternating",
+   "seed": 5,
+   "side": 8,
+   "why": "rows >16, PE spans crossbars, stride 2, padding edges"
+  },
+  {
+   "layer": 12,
+   "input": "ramp",
+   "seed": 11,
+   "side": 12,
+   "why": "rows >16, PE spans crossbars, stride 2, padding edges"
+  },
+  {
+   "layer": 14,
+   "input": "random",
+   "seed": 13,
+   "side": 5,
+   "why": "cluster only (control)"
+  },
+  {
+   "layer": 36,
+   "input": "min",
+   "seed": 17,
+   "side": 4,
+   "why": "padding edges, small row_fold"
+  },
+  {
+   "layer": 59,
+   "input": "random",
+   "seed": 19,
+   "side": 6,
+   "why": "depthwise, padding edges"
+  },
+  {
+   "layer": 61,
+   "input": "alternating",
+   "seed": 23,
+   "side": 7,
+   "why": "depthwise, padding edges"
+  },
+  {
+   "layer": 64,
+   "input": "max",
+   "seed": 29,
+   "side": 12,
+   "why": "rows >16, PE spans crossbars, stride 2, padding edges"
+  },
+  {
+   "layer": 79,
+   "input": "ramp",
+   "seed": 31,
+   "side": 12,
+   "why": "rows >16, PE spans crossbars, stride 2, padding edges"
+  },
+  {
+   "layer": 84,
+   "input": "zero",
+   "seed": 37,
+   "side": 3,
+   "why": "padding edges"
+  },
+  {
+   "layer": 89,
+   "input": "random",
+   "seed": 41,
+   "side": 5,
+   "why": "depthwise, padding edges"
+  },
+  {
+   "layer": 94,
+   "input": "alternating",
+   "seed": 43,
+   "side": 12,
+   "why": "rows >16, PE spans crossbars, padding edges, cluster"
+  },
+  {
+   "layer": 95,
+   "input": "max",
+   "seed": 47,
+   "side": 8,
+   "why": "rows >16, padding edges, cluster"
+  },
+  {
+   "layer": 96,
+   "input": "zero",
+   "seed": 53,
+   "side": 2,
+   "why": "no special features (baseline)"
+  },
+  {
+   "layer": 100,
+   "input": "random",
+   "seed": 59,
+   "side": 12,
+   "why": "rows >16, PE spans crossbars, padding edges, cluster"
+  },
+  {
+   "layer": 101,
+   "input": "ramp",
+   "seed": 61,
+   "side": 9,
+   "why": "rows >16, padding edges, cluster"
+  },
+  {
+   "layer": 102,
+   "input": "zero",
+   "seed": 67,
+   "side": 1,
+   "why": "no special features (baseline)"
+  }
+ ],
+ "model": "openai/gpt-oss-120b",
+ "mapping": "yolo26n_auto_full_mapping.m",
+ "written": "2026-12-23"
+}

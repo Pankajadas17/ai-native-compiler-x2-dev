@@ -275,6 +275,20 @@ def try_vectors(op, inputs=None, n=16, seed=1):
     return {k: np.asarray(v)[pick] for k, v in full.items()}
 
 
+def icarus_errors(verilog):
+    """What Icarus Verilog cannot read (Yosys is more lenient: it takes a memory named `table`, a reserved word), or []."""
+    if not shutil.which("iverilog"):
+        return []
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "dut.v").write_text(verilog, encoding="utf-8")
+        r = subprocess.run(["iverilog", "-g2012", "-t", "null", "dut.v"], cwd=d, capture_output=True, text=True, timeout=60)
+    if r.returncode == 0:
+        return []
+    lines = [l.strip() for l in r.stderr.splitlines() if l.strip()][:3]
+    return ["a second simulator (Icarus) cannot read this: " + "; ".join(lines) + ". Look at the first line it names: a common cause "
+            "is a name that is a reserved word of Verilog (table, reg, buf, ...)"]
+
+
 def check_rtl(op, verilog, vectors=None, show=0):
     """Returns {status: pass|fail, stage: screen|structure|function, errors: [...], ...}. Never raises on bad Verilog.
     vectors: other test inputs (A2's test tool); show: also return the first `show` results (inputs, expected, got)."""
@@ -296,6 +310,8 @@ def check_rtl(op, verilog, vectors=None, show=0):
             out = {"status": "fail", "stage": "structure", "errors": (errs or ["yosys failed"])[:6]}
             hints = fix_hints(out["errors"], verilog)
             return {**out, "hints": hints} if hints else out
+        if op not in OPS and op not in BENCH_OPS and (bad := icarus_errors(verilog)):      # a circuit x2c flow simulates in Icarus
+            return {"status": "fail", "stage": "structure", "errors": bad}
         mod = json.loads(Path(d, "dut.json").read_text())["modules"].get(s["top"])
         if mod is None:
             return {"status": "fail", "stage": "structure", "errors": [f"top module '{s['top']}' not found"]}
@@ -636,6 +652,8 @@ def check_bench(op, verilog, seed=0):
             out = {"status": "fail", "stage": "structure", "errors": (errs or ["yosys failed"])[:6]}
             hints = fix_hints(out["errors"], verilog)
             return {**out, "hints": hints} if hints else out
+        if op not in OPS and op not in BENCH_OPS and (bad := icarus_errors(verilog)):      # a circuit x2c flow simulates in Icarus
+            return {"status": "fail", "stage": "structure", "errors": bad}
         net = Path(d, "net.json").read_text()
     import json
     mod = json.loads(net)["modules"].get(s["top"])
