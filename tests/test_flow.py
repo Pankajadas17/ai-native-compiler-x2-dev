@@ -159,8 +159,9 @@ def test_the_team_s_model_given_as_a_file_uses_the_team_s_mapping():
 
 
 @pytest.mark.parametrize("model", [MNIST, MOBILENET])
-def test_the_crossbar_program_file_alone_reproduces_every_layer(model, tmp_path):
-    """2_crossbar_program.bin read back from disk: its cells give TFLite's values in every layer (1-bit cells)."""
+def test_the_weights_file_alone_gives_back_every_weight_and_layer(model, tmp_path):
+    """2_crossbar_weights.bin read back from disk: its cells are the model's INT8 weights and give TFLite's values in every
+    layer. With the chip tools: also written through the crossbars' Wishbone ports, on a chip that booted from the .bit file."""
     import x2c.compiler.maestro as M
     import x2c.frontend.sources as S
     import x2c.verification.tflite as T
@@ -171,37 +172,147 @@ def test_the_crossbar_program_file_alone_reproduces_every_layer(model, tmp_path)
     it = T.interpreter(str(model))
     T.run_model(it, T.model_input(it, seed=3))
     r = H.make(g, m, "net", it, hw, tmp_path / "hardware", tmp_path / "logs")
-    assert all(x["differ"] == 0 for x in r["layers"]) and len(r["layers"]) == len(m["layers"])
-    assert r["program"]["cell_bits"] == 1 and "2_crossbar_program.bin" in (tmp_path / "hardware" / "README.md").read_text()
+    assert all(x["differ"] == 0 and x["weights_wrong"] == 0 for x in r["layers"]) and len(r["layers"]) == len(m["layers"])
+    readme, checks = ((tmp_path / "hardware" / f).read_text() for f in ("README.md", "CHECKS.md"))
+    assert r["program"]["cell_bits"] == 1 and "2_crossbar_weights.bin" in readme and "0x30000004" in readme
+    assert "the team has given none for this model" in checks          # no embedding values: said, never counted as right
     if "error" in r["bitstream"]:                               # no chip tools here: said plainly, never a pass
-        assert not r["ok"] and not (tmp_path / "hardware" / "1_efpga_bitstream.bit").exists()
-    else:
-        assert r["ok"] and (tmp_path / "hardware" / "1_efpga_bitstream.bit").stat().st_size == r["bitstream"]["bytes"]
-        assert r["replay"]["reads_equal"] == r["replay"]["reads"] > 0
-        moved = r["replay"]["dataflow"]                          # how data moved on the simulated chip, every value
-        assert moved["sums_equal_columns"] == moved["sums"] == r["replay"]["reads"] and moved["events"] > 1000
-        d = tmp_path / "logs" / "dataflow"
-        page = (d / "CHIP_DATA_FLOW.md").read_text()
-        assert "**NO**" not in page and "The host reads the sums" in page and "$var" in (d / "first_position.vcd").read_text()
-        assert (d / "events.csv").read_text().count("\n") == moved["events"] + 1
+        assert not r["ok"] and not (tmp_path / "hardware" / "1_efpga_bitstream.bit").exists() and "**NO**" in checks
+        return
+    sim = r["replay"]
+    assert r["ok"] and (tmp_path / "hardware" / "1_efpga_bitstream.bit").stat().st_size == r["bitstream"]["bytes"]
+    assert sim["reads_equal"] == sim["reads"] > 0 and sim["cells_read_back"] == sim["cells_read_back_right"] >= 1024
+    assert "**NO**" not in checks and (tmp_path / "hardware" / "first_test.csv").read_text().count("\n") == sim["reads"] // 2 + 1
+    if "bits" in r["loaded"]:                                    # with FABulous: every configuration latch of the chip was read
+        assert r["loaded"]["configured"] and r["loaded"]["differ"] == 0 and r["loaded"]["bits"] > 190_000
+    moved = sim["dataflow"]                                      # how data moved on the simulated chip, every value
+    assert moved["sums_equal_columns"] == moved["sums"] == sim["reads"] and moved["events"] > 1000
+    d = tmp_path / "logs" / "dataflow"
+    page = (d / "CHIP_DATA_FLOW.md").read_text()
+    assert "**NO**" not in page and "The weights go in through Wishbone" in page and "$var" in (d / "first_position.vcd").read_text()
+    assert (d / "events.csv").read_text().count("\n") == moved["events"] + 1
 
 
-def test_a_damaged_program_file_is_caught(tmp_path):
+def test_the_weights_file_speaks_the_chip_team_s_wishbone_words():
+    """The words of the crossbar's own test bench (cim32x32wb_tb.sv, case 16) and the settings the engine's bitstream holds."""
+    from x2c.commands.deploy import engine_x2_config
+    from x2c.compiler import hardware_files as H
+    assert H.cell_words(1, 2, 1) == 0xC41000FF and H.cell_words(0, 4, 5) == 0x085000FF
+    c = engine_x2_config()
+    assert H.SETTINGS[:2] == (c.target_set2 << 16 | c.target_set1, c.target_reset2 << 16 | c.target_reset1)
+    t = H.SETTINGS[2]
+    assert (t & 0x3FF, t >> 10 & 0x3FF, t >> 30) == (c.no_of_clk_cycles, c.counter_value, c.tdc_dead_time) and t >> 27 & 1 == 1
+    from x2c.chip.flow import ChipRepo, ChipRepoError
+    try:
+        bench = ChipRepo().read_text("ip/sky130_bmlabs_reram/verilog/behavioral/sky130_bmlabs_reram__cim32x32wb_tb.sv").replace("_", "")
+    except ChipRepoError:
+        return
+    for word in (0xC41000FF, 0x085000FF, H.SETTINGS[0], H.SETTINGS[1], t & ~(1 << 27)):
+        assert f"{word:08X}" in bench
+
+
+def _mnist_weights_file(folder):
     import x2c.compiler.maestro as M
     import x2c.frontend.sources as S
     from x2c.compiler import hardware_files as H
     from x2c.compiler import mapping_writer as MW
     g, hw = S.load(MNIST), _hw()
-    H.write(g, M.parse(MW.write(g, "net", hw)["text"]), {**hw, "x2": {**hw["x2"], "cell_bits": 1}}, tmp_path, 63)
-    f = tmp_path / H.PROGRAM
-    good = H.read(tmp_path, hw)[1]
-    data = bytearray(f.read_bytes())
-    data[0] ^= 3                                                # the first cell write: RESET <-> SET
-    f.write_bytes(bytes(data))
-    assert (H.read(tmp_path, hw)[1][0] != good[0]).any()
-    f.write_bytes(bytes(data[:-4]))
-    with pytest.raises(ValueError, match="cut or damaged"):
-        H.read(tmp_path, hw)
+    m = M.parse(MW.write(g, "net", hw)["text"])
+    H.write(g, m, {**hw, "x2": {**hw["x2"], "cell_bits": 1}}, folder, 63)
+    return g, m, hw
+
+
+def test_a_damaged_weights_file_is_caught(tmp_path):
+    import x2c.verification.tflite as T
+    from x2c.compiler import hardware_files as H
+    g, _, hw = _mnist_weights_file(tmp_path)
+    f = tmp_path / H.WEIGHTS
+    good = np.frombuffer(f.read_bytes(), dtype="<u4")
+    pm, cells = H.read(tmp_path, hw)
+    rec, W = pm["layers"][0], T.matrix_weights(g, next(o for o in g.ops if o.type in T.CONV_OPS))
+    assert (H.weights_of(rec, cells) == W).all()
+    _, _, at, _, place = rec["folds"][0]["loads"][0]
+    _, _, _, r0, c0, _, _ = place[0]
+    i = at + 4 + r0 * 32 + c0                                   # header, 3 settings, then the first load writes every cell, row by row
+
+    def broken(change):
+        w = good.copy()
+        change(w)
+        f.write_bytes(w.tobytes())
+        return H.read(tmp_path, hw)[1]
+    assert (good[i] >> 25 & 31, good[i] >> 20 & 31) == (r0, c0)
+    flipped = broken(lambda w: w.__setitem__(i, w[i] ^ 3 << 30))          # one cell: 1 <-> 0
+    assert (H.weights_of(rec, flipped) != W).sum() == 1
+    for change, why in ((lambda w: w.__setitem__(i, w[i] & ~np.uint32(0xFF)), "not a cell write"),              # no pulse
+                        (lambda w: w.__setitem__(at + 1, 0), "settings words"),
+                        (lambda w: w.__setitem__(at, 2 << 24 | w[at]), "crossbar 2"),
+                        (lambda w: w.__setitem__(-1, 0), "END")):
+        with pytest.raises(ValueError, match=why):
+            broken(change)
+    for cut in (good.tobytes()[:-4], good.tobytes()[:-2], good.tobytes()[: len(good) * 2]):
+        f.write_bytes(cut)
+        with pytest.raises(ValueError, match="cut or damaged"):
+            H.read(tmp_path, hw)
+
+
+def test_one_wrong_cell_fails_the_whole_check(tmp_path, monkeypatch):
+    """The last word of make(): a file with one wrong cell is not ok, and CHECKS.md says where."""
+    import x2c.verification.tflite as T
+    from x2c.compiler import hardware_files as H
+    g, m, hw = _mnist_weights_file(tmp_path / "w")
+    it = T.interpreter(str(MNIST))
+    T.run_model(it, T.model_input(it, seed=3))
+    real = H.write
+
+    def damaged(g, m, hw, folder, limit):
+        out = real(g, m, hw, folder, limit)
+        f = folder / H.WEIGHTS
+        w = np.frombuffer(f.read_bytes(), dtype="<u4").copy()
+        w[4] ^= 3 << 30                                          # crossbar 0, row 0, column 0: the +1 bit of the first weight
+        f.write_bytes(w.tobytes())
+        return out
+    monkeypatch.setattr(H, "write", damaged)
+    monkeypatch.setattr(H, "bitstream", lambda *a: {"error": "not built in this test"})
+    r = H.make(g, m, "net", it, hw, tmp_path / "hardware", tmp_path / "logs")
+    page = (tmp_path / "hardware" / "CHECKS.md").read_text()
+    assert not r["ok"] and r["layers"][0]["weights_wrong"] == 1 and "1 weights WRONG" in r["summary"]
+    assert f"**NO**: {sum(x['weights'] for x in r['layers']) - 1:,} of" in page
+    assert "## Where it goes wrong" in page and "weight of filter 0, input channel 0, row 0, column 0: the file gives" in page
+
+
+def test_yolo26n_s_weights_file_meets_the_team_s_embedding_values(tmp_path):
+    """Layer 1 from the file alone: requantized, as real numbers, against the team's float values. A wrong file must not pass."""
+    import x2c.compiler.maestro as M
+    from x2c.compiler import hardware_files as H
+    pytest.importorskip("cv2")
+    g, hw = _yolo_or_skip(), _hw()
+    hw["x2"]["cell_bits"] = 1
+    m = M.load(M.mapping_for("yolo26n"))
+    H.write(g, {"layers": m["layers"][:1]}, hw, tmp_path, 63)
+    pm, cells = H.read(tmp_path, hw)
+    e = H.against_embeddings(g, "yolo26n", pm, cells, hw)[0]
+    assert e["layer"] == 1 and e["match"] and e["equal_to_tflite"] and e["values"] == 320 * 320 * 16 and e["max_diff_in_int8_steps"] < 0.6
+    cells[0] = np.roll(cells[0], 1, axis=0)                      # the first load one row too low: right bits, wrong place
+    bad = H.against_embeddings(g, "yolo26n", pm, cells, hw)[0]
+    assert not bad["match"] and not bad["equal_to_tflite"] and not H.fits(bad)
+    assert H.fits({**e, "match": False, "layer": 9}) and not H.fits({**e, "match": False})      # deeper: TFLite's values decide
+
+
+def test_one_wrong_bit_in_the_bitstream_is_caught_when_the_chip_boots(tmp_path):
+    import os
+    import shutil
+
+    from x2c import paths
+    from x2c.verification import fabric_sim as FS
+    bit = paths.ROOT / "chip_build" / "x2_engine2" / "x2_engine2.bit"
+    if not (os.environ.get("X2C_FABULOUS_PYTHON") and shutil.which("iverilog") and bit.is_file()):
+        pytest.skip("needs the engine's bitstream, Icarus and FABulous")
+    data = bytearray(bit.read_bytes())
+    k = next(i for i in range(len(data) // 2, len(data)) if data[i] and (i - 20) % 84 >= 4)      # in a frame's data, not its header
+    data[k] ^= data[k] & -data[k]
+    (tmp_path / "bad.bit").write_bytes(bytes(data))
+    r = FS.load_like_the_chip(tmp_path / "bad.bit", tmp_path / "boot")
+    assert r["configured"] and not r["ok"] and r["differ"] == 1 and "wanted 1" in r["first_wrong"][0]
 
 
 def _box_graph(coarse):

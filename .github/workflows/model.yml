@@ -1,6 +1,6 @@
 # 3 · Run a model: one model, one task. Free unless agents = openrouter.
 #   flow     the model + its mapping file -> every layer on the X2 crossbars -> the final output, every op compared
-#            with TFLite; the two chip files (eFPGA bitstream + crossbar program). The agents work here, each
+#            with TFLite; the two chip files (eFPGA bitstream + crossbar weights). The agents work here, each
 #            only when needed: A1 no mapping file, A2 a circuit is missing, A3 + fix a check failed, A4 a new mapping file
 #   mapped   every layer on the X2 crossbars exactly as the mapping file says, value by value against TFLite
 #   compare  one layer on the X2 crossbars against the team's float embedding values (needs: embedding)

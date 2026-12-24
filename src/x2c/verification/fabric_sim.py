@@ -281,8 +281,10 @@ def wrapper(design, netlist, out=None):
     L.append("  );")
     for tile, inst in X2_TILES.items():
         f = lambda s: f"{inst}_{s}"
-        L.append(f"""  sky130_bmlabs_reram__cim32x32 {inst} (
-    .interface_sel(1'b0), .i_Levelsh_enable(1'b0),  // direct interface (X2 IP 950101a+)
+        L.append(f"""  // the crossbar's Wishbone pins are not the eFPGA's: idle, unless x2c_wishbone (below) drives them by name
+  reg {f('wb_sel')} = 0, {f('wb_stb')} = 0, {f('wb_we')} = 0; reg [31:0] {f('wb_dat')} = 0; wire [31:0] {f('wb_q')}; wire {f('wb_ack')};
+  sky130_bmlabs_reram__cim32x32 {inst} (
+    .interface_sel({f('wb_sel')}), .i_Levelsh_enable(1'b0),  // 0 = direct interface (X2 IP 950101a+)
     .clk_i({f('CLK')}), .rst_i({f('RST')}), .i_cmd_valid({f('CMD_VALID')}), .o_cmd_ready({f('CMD_READY_m')}),
     .i_mode({f('MODE')}), .i_row_index({f('ROW_INDEX')}), .i_col_index({f('COL_INDEX')}), .i_pwm_data({f('PWM_DATA')}),
     .i_compute_last({f('COMPUTE_LAST')}), .i_compute_all_columns({f('COMPUTE_ALL_COLUMNS')}),
@@ -293,7 +295,8 @@ def wrapper(design, netlist, out=None):
     .o_error({f('err')}), .o_error_valid({f('ERROR_VALID_m')}), .o_operation_done({f('OPERATION_DONE_m')}),
     .o_program_readback_active({f('PROGRAM_READBACK_ACTIVE_m')}), .o_result_valid({f('RESULT_VALID_m')}),
     .i_result_ready({f('RESULT_READY')}), .o_result_data({f('rd')}), .o_result_last({f('RESULT_LAST_m')}),
-    .wbs_stb_i(1'b0), .wbs_cyc_i(1'b0), .wbs_we_i(1'b0), .wbs_sel_i(4'b0), .wbs_dat_i(32'b0), .wbs_adr_i(32'b0), .wbs_dat_o(), .wbs_ack_o(),
+    .wbs_stb_i({f('wb_stb')}), .wbs_cyc_i({f('wb_stb')}), .wbs_we_i({f('wb_we')}), .wbs_sel_i(4'hF), .wbs_dat_i({f('wb_dat')}),
+    .wbs_adr_i(32'h3000_0004), .wbs_dat_o({f('wb_q')}), .wbs_ack_o({f('wb_ack')}),
     .ScanInCC(1'b0), .ScanInDL(1'b0), .ScanInDR(1'b0), .ScanOutCC(), .TM(1'b0),
     .Iref(), .Vcc_read(), .Vcomp(), .Bias_comp2(), .Vcc_wl_read(), .Vcc_wl_set(), .Vbias(), .Vcc_wl_reset(), .Vcc_set(), .dc_bias());""")
     # The X2 settings must come out of the bitstream with the values the testbench expects.
@@ -368,3 +371,138 @@ def flip_config_bits(vh_text, n, seed):
         lines[li] = m.group(1) + "".join(bits) + m.group(3)
         flipped.append((tile, len(bits) - 1 - k))
     return "\n".join(lines) + "\n", flipped
+
+
+# ---- the hardware team's side: weights through the crossbars' Wishbone port --------------------------------------
+
+WISHBONE_EMPTY = 0xA0000000                   # what the crossbar's Wishbone port answers when it has no result
+
+
+def wishbone_host(engine):
+    """A Verilog module that plays the Wishbone master of the board for the replay testbench (its op 6). It does what the chip
+    repository's crossbar model asks for: interface_sel = 1 while nothing runs, one transfer per word, and after every cell
+    write one read, because the crossbar reads the cell back by itself and queues only 32 answers (unread, writing stops after
+    33 cells: tried on the model). Each answer goes into the listener's trace: W clock crossbar word answer.
+    The model's wait for one cell write is shortened from 360 to 20 clocks, as the chip team's own Wishbone test bench does: it
+    is most of the simulation, and nothing but time depends on it. COMPUTE keeps its real length."""
+    tb = "x2_engine2_replay_tb"
+    p = [f"{tb}.dut.reram_{b}_wb_" if engine == "fabric" else f"{tb}.dut.x2_{b}.wb_" for b in (0, 1)]
+    macro = [f"{tb}.dut.reram_{b}" if engine == "fabric" else f"{tb}.dut.x2_{b}.macro" for b in (0, 1)]
+    both = lambda s: f"if (b) begin {s.replace('@', p[1])} end else begin {s.replace('@', p[0])} end"             # noqa: E731
+    return f"""`timescale 1ns/1ps
+// written by x2c (verification/fabric_sim.py): the board's Wishbone master, in simulation
+module x2c_wishbone;
+  reg [31:0] q; reg ack; integer sent0 = 0, sent1 = 0, polls, waited;
+  defparam {macro[0]}.PROGRAM_DELAY = 20;
+  defparam {macro[1]}.PROGRAM_DELAY = 20;
+  task open(input b); begin @(negedge {tb}.clk); {both("@sel = 1;")} repeat (2) @(negedge {tb}.clk); end endtask
+  task close(input b); begin repeat (8) @(negedge {tb}.clk); {both("@sel = 0;")} repeat (2) @(negedge {tb}.clk); end endtask
+  task transfer(input b, input we, input [31:0] w); begin
+    {both("@dat = w; @we = we; @stb = 1;")}
+    ack = 0; waited = 0;
+    while (ack !== 1'b1 && waited < 20000) begin @(negedge {tb}.clk); {both("ack = @ack; q = @q;")} waited = waited + 1; end
+    if (ack !== 1'b1) begin $display("WISHBONE_NO_ANSWER crossbar %0d", b); $finish; end     // no clock, or not selected: stop, do not hang
+    {both("@stb = 0; @we = 0;")}
+    @(negedge {tb}.clk);
+  end endtask
+  task write(input b, input [31:0] w); begin
+    transfer(b, 1'b1, w);
+    if ((b ? sent1 : sent0) < 3) q = 32'h{WISHBONE_EMPTY:08X};              // a settings word (the first 3 after a reset): no answer
+    else begin
+      polls = 0; q = 32'h{WISHBONE_EMPTY:08X};
+      while (q == 32'h{WISHBONE_EMPTY:08X} && polls < 1000) begin repeat (4) @(negedge {tb}.clk); transfer(b, 1'b0, 32'b0); polls = polls + 1; end
+    end
+    if (b) sent1 = sent1 + 1; else sent0 = sent0 + 1;
+    if (x2c_listener.f != 0) $fdisplay(x2c_listener.f, "W %0d %0d %0d %0d", {tb}.cycles, b, w, q);
+  end endtask
+endmodule
+"""
+
+
+# ---- the .bit file itself, loaded the way the chip loads it --------------------------------------------------------
+
+LOADER_SOURCES = ("src/chip_core.sv", "ip/fabric_spi/fabric_spi_controller.sv", "ip/fabric_spi/fabric_spi_receiver.sv",
+                  "ip/fabric_config/fabric_config.sv", "tb/spiflash_powered.v")
+
+
+def tile_types(vh_text):
+    """{(x, y): (tile type, its 640 configuration bits as text, bit 0 last)} from an emulation header."""
+    out = {}
+    for x, y, kind, bits in re.findall(r"^// X(\d+)Y(\d+), (\w+)\n`define \S+ \d+'b([01]+)", vh_text, re.M):
+        out[(int(x), int(y))] = (kind, bits)
+    return out
+
+
+def load_like_the_chip(bit, work, vh=None, repo_root=None):
+    """Put a .bit file into the chip team's SPI flash model, let the chip boot from it (src/chip_core.sv: SPI controller,
+    fabric_config), and read what every tile's configuration latches hold afterwards. Everything on that way is the chip
+    repository's own Verilog, except that the fabric is only its configuration latches here (no routing, so it is quick).
+    Each latch is compared with the configuration that the fabric simulation runs on (the emulation header), so a run on the
+    configured fabric is a run of this very file. Returns {"ok", "configured", "bits", "differ", ...}."""
+    from x2c.chip.flow import ChipRepo
+    root = Path(repo_root) if repo_root else ChipRepo().root
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    data = Path(bit).read_bytes()
+    want = tile_types(Path(vh or emulation_header(Path(ROOT / "chip_build" / "x2_engine2"))).read_text())
+    memories = {p.stem.removesuffix("_ConfigMem"): p for p in map(Path, generate_tiles(root, say=lambda s: None)) if p.stem.endswith("_ConfigMem")}
+    size, emulated, L, dump = {}, {}, [], []
+    for kind, p in memories.items():
+        text = p.read_text()
+        size[kind] = int(re.search(r"parameter NoConfigBits\s*=\s*(\d+)", text).group(1))
+        emulated[kind] = {int(c): int(e) for c, e in re.findall(r"assign ConfigBits\[(\d+)\] = Emulate_Bitstream\[(\d+)\];", text)}
+    for (x, y), (kind, _) in sorted(want.items()):
+        if size.get(kind):                                          # wired as the fabric's netlist: row y's data, column x's strobes
+            L.append(f"  wire [{size[kind] - 1}:0] c_{x}_{y}; {kind}_ConfigMem m_{x}_{y} (.FrameData(frame_data_i[{32 * y} +: 32]), "
+                     f".FrameStrobe(frame_strobe_i[{20 * x} +: 20]), .ConfigBits(c_{x}_{y}), .ConfigBits_N());")
+            dump.append(f'    $fdisplay(f, "{x} {y} %b", chip.fabric_wrapper.c_{x}_{y});')
+    core = (root / LOADER_SOURCES[0]).read_text()
+    names = re.findall(r"\.(\w+)\s*\(", re.search(r"fabric_wrapper fabric_wrapper \((.*?)\n\s*\);", core, re.S).group(1))
+    width = {"frame_data_i": 640, "frame_strobe_i": 420, "io_west_in_i": 36, "io_west_out_o": 36, "io_west_oe_o": 36, "fabric_warmboot_slot_o": 4}
+    ports = ",\n".join(f"  {'input' if n.endswith('_i') else 'output' if n.endswith('_o') else 'inout'} wire [{width.get(n, 1) - 1}:0] {n}" for n in names)
+    (work / "flash.hex").write_text("\n".join(f"{v:02x}" for v in data) + "\n")
+    (work / "chip_load_tb.v").write_text(f"""`timescale 1ns/1ps
+// written by x2c (verification/fabric_sim.py): the chip boots from an SPI flash that holds the .bit file
+module fabric_wrapper (\n{ports}\n);       // stands in for the fabric: only its configuration latches
+""" + "\n".join(L) + """
+endmodule
+module chip_load_tb;
+  reg clk = 0, rst_n = 0; always #20 clk = ~clk;
+  wire sclk, cs_n, mosi, miso, busy, configured; integer f, clocks = 0; reg [8*256-1:0] name;
+  chip_core chip (.fpga_clk_i(clk), .fpga_rst_ni(rst_n), .fpga_mode_i(1'b0), .fpga_sclk_i(1'b0), .fpga_sclk_o(sclk), .fpga_cs_n_i(1'b1),
+    .fpga_cs_n_o(cs_n), .fpga_mosi_i(1'b0), .fpga_mosi_o(mosi), .fpga_miso_i(miso), .fpga_config_busy_o(busy),
+    .fpga_config_configured_o(configured), .fabric_io_in_i(36'b0));
+  spiflash_powered flash (.csb(rst_n ? cs_n : 1'b1), .clk(sclk), .io0(mosi), .io1(miso), .io2(), .io3());
+  always @(posedge clk) clocks = clocks + 1;
+  initial begin
+    if (!$value$plusargs("LOG=%s", name)) $finish;
+    f = $fopen(name, "w");
+    repeat (10) @(negedge clk); rst_n = 1;
+    while (configured !== 1'b1 && clocks < 2000000) @(negedge clk);
+    repeat (10) @(negedge clk);
+    $fdisplay(f, "CONFIGURED %b %b %0d", configured, busy, clocks);
+""" + "\n".join(dump) + "\n    $fclose(f); $finish;\n  end\nendmodule\n")
+    models = [WORK / "src" / "ip" / "fabulous-tiles" / "models_pack.v", WORK / "src" / "ip" / "fabulous-tiles" / "custom.v"]
+    r = subprocess.run(["iverilog", "-g2012", "-s", "chip_load_tb", "-o", str(work / "load.vvp"), *(str(root / s) for s in LOADER_SOURCES),
+                        *map(str, memories.values()), *map(str, models), str(work / "chip_load_tb.v")], capture_output=True, text=True)
+    if r.returncode:
+        return {"ok": False, "error": "Icarus cannot read the chip's loader: " + r.stderr.strip()[:500]}
+    log = work / "latches.txt"
+    log.unlink(missing_ok=True)
+    subprocess.run(["vvp", "-n", str(work / "load.vvp"), f"+flash1_slot0={work / 'flash.hex'}", f"+LOG={log}"], stdout=subprocess.DEVNULL, timeout=3600)
+    lines = log.read_text().splitlines() if log.is_file() else []
+    for big in ("load.vvp", "flash.hex"):
+        (work / big).unlink(missing_ok=True)
+    if not lines:
+        return {"ok": False, "error": "the simulation of the chip's loader ended without a result"}
+    _, configured, busy, clocks = lines[0].split()
+    bits, wrong = 0, []
+    for line in lines[1:]:
+        x, y, got = line.split()
+        kind, header = want[(int(x), int(y))]
+        for c, e in emulated[kind].items():
+            bits += 1
+            if got[-1 - c] != header[-1 - e]:
+                wrong.append(f"tile X{x}Y{y} ({kind}) configuration bit {c}: the chip holds {got[-1 - c]}, wanted {header[-1 - e]}")
+    return {"ok": configured == "1" and busy == "0" and not wrong and bits > 0, "configured": configured == "1", "bits": bits,
+            "differ": len(wrong), "first_wrong": wrong[:5], "tiles": len(lines) - 1, "bytes": len(data), "clocks": int(clocks)}

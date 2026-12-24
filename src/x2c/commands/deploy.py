@@ -722,7 +722,7 @@ def layer_inputs(net, x, gold):
 class Replay:
     """The engine RTL + the chip repo's behavioral X2, compiled once, replaying one program file per run."""
 
-    def __init__(self, out, cfg, engine="rtl", say=print, fabric_sources=None, listen=False):
+    def __init__(self, out, cfg, engine="rtl", say=print, fabric_sources=None, listen=False, wishbone=False):
         from x2c.chip.flow import INPUT_FILES, ChipRepo
         for tool in ("iverilog", "vvp"):
             if not shutil.which(tool):
@@ -737,7 +737,12 @@ class Replay:
             sources = [*design, SOURCES[-1]]
         else:
             sources = SOURCES
-        self.listen = listen
+        self.listen = listen = listen or wishbone
+        if wishbone:                   # op 6 of the program: weights written through the crossbars' own Wishbone port
+            from x2c.verification.fabric_sim import wishbone_host
+            (out / "wishbone.v").write_text(wishbone_host(engine), encoding="utf-8")
+            sources = [*sources, out / "wishbone.v"]
+            params = ["-DWISHBONE", *params]
         if listen:                     # also record every value that moves: host <-> engine <-> crossbars (verification/dataflow)
             from x2c.verification.dataflow import listener
             (out / "listener.v").write_text(listener(engine), encoding="utf-8")

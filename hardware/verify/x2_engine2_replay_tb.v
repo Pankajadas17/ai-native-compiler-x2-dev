@@ -4,6 +4,8 @@
 //   op 1 CMD    wait cmd_ready[block]; two strobed beats (low 12 bits, then {block, slice, high 10 bits})
 //   op 2 CLEAR  wait idle[bank] for 8 clocks; acc_sel = {bank, 000}, acc_clear for one clock
 //   op 3 READ   wait idle[bank] for 8 clocks; acc_sel = {bank, acc}; 4 bytes with byte_sel 0..3 (READ_REG: one clock first)
+//   op 6 LOAD   (+define WISHBONE) the next op[26:0] lines are Wishbone words: written into crossbar op[27] through its own
+//               Wishbone port by x2c_wishbone (verification/fabric_sim.py), past the engine, as the hardware team's host does
 //   op 15 END
 // Log (+LOG=): "R <index> <signed int32>" per READ, "DONE <commands> <reads> <cycles>", or "BADOP <index> <hex>".
 // +MAXCYC=<n> (optional): stop after n clocks with "NOANSWER <reads> <cycles>" (a design that never gets ready).
@@ -27,7 +29,7 @@ module x2_engine2_replay_tb;
          .acc_clear(acc_clear), .idle(idle), .acc_sel(acc_sel), .byte_sel(byte_sel), .acc_byte(acc_byte));
 
   reg [8*256-1:0] ops_name, log_name;
-  integer fin, fout, code, n = 0, cmds = 0, reads = 0, quiet, stop = 0;
+  integer fin, fout, code, n = 0, cmds = 0, reads = 0, quiet, stop = 0, k;
   reg [31:0] op, val;
   reg b;
   initial begin
@@ -66,6 +68,15 @@ module x2_engine2_replay_tb;
               reads = reads + 1;
             end
           end
+`ifdef WISHBONE
+          4'd6: begin
+            quiet = 0;
+            while (quiet < 8) begin @(negedge clk); quiet = (idle[b] === 1'b1) ? quiet + 1 : 0; end
+            x2c_wishbone.open(b);
+            for (k = op[26:0]; k > 0; k = k - 1) begin code = $fscanf(fin, "%h\n", val); x2c_wishbone.write(b, val); end
+            x2c_wishbone.close(b);
+          end
+`endif
           4'd15: stop = 1;
           default: begin $fdisplay(fout, "BADOP %0d %h", n, op); stop = 1; end
         endcase
