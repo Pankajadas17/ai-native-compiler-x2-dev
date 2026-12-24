@@ -25,8 +25,8 @@ Steps, in this order (each written to <out>/logs/run_log.txt and <out>/logs/step
      circuits     the eFPGA circuits the model still needs (verification/gap_circuits): reused from agent_store, else A2
                   writes them (a real model only); code judges each on every input of the model's own operations, and the
                   chain then takes those operations' values from the simulated circuit
-     hardware     with --hardware, after an exact run: <out>/hardware/1_efpga_bitstream.bit + 2_crossbar_program.bin, the
-                  two files for the chip (1-bit cells), computed back from disk and simulated (compiler/hardware_files)
+     hardware     with --hardware, after an exact run: <out>/hardware/1_efpga_bitstream.bit + 2_crossbar_weights.bin, the
+                  two files for the chip (1-bit cells), each read back from disk and checked, CHECKS.md (compiler/hardware_files)
   9. report       <out>/report.json; per layer <out>/logs/layers/layerN.json; tensors of the first 5 layers and of
                   every failing layer (--save-all: every layer)
 Evidence: x2c's X2 crossbar model per the mapping file and TFLite's reference kernels; NOT the fabric, NOT silicon.
@@ -466,11 +466,11 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         t = time.time()
         from x2c.compiler import hardware_files as HF
         h = HF.make(g, m, name, it, hw, out / "hardware", log.dir / "hardware")
-        rep["hardware"] = {k: h[k] for k in ("ok", "summary", "program", "bitstream", "folder")}
+        rep["hardware"] = {k: h[k] for k in ("ok", "summary", "program", "bitstream", "loaded", "embeddings", "folder")}
         log.step("hardware", h["ok"], h["summary"], h, time.time() - t)
         rep["ok"] = h["ok"]
         if not h["ok"]:
-            who["A3"] = AP.unused("the crossbar layers are exact; the hardware files failed (see the hardware step)")
+            who["A3"] = AP.unused("the crossbar layers are exact; a chip file failed its checks (hardware/CHECKS.md says where)")
             rep["steps"] = log.steps
             return _finish(rep, out, log)
 

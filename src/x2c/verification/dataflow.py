@@ -150,8 +150,9 @@ MODES = {0: "RESET", 1: "READ", 2: "COMPUTE", 3: "SET"}
 
 def listener(engine):
     """A Verilog module that only watches the replay testbench's wires (it drives nothing). One line per event in +TRACE:
-    H host command, C clear, X command taken by a crossbar, Y result from a crossbar, R sum read by the host. +WAVE: the
-    waveform of the first input position (from its CLEAR to its last READ)."""
+    H host command, C clear, X command taken by a crossbar, Y result from a crossbar, R sum read by the host; and from
+    x2c_wishbone (fabric_sim): W word written into a crossbar through its Wishbone port, with the crossbar's answer. +WAVE:
+    the waveform of the first input position (from its CLEAR to its last READ)."""
     tb = "x2_engine2_replay_tb"
     macro = [f"{tb}.dut.reram_{b}" if engine == "fabric" else f"{tb}.dut.x2_{b}.macro" for b in (0, 1)]
     L = ["`timescale 1ns/1ps", "// written by x2c (verification/dataflow.py): watches, never drives", "module x2c_listener;",
@@ -182,10 +183,24 @@ def chip_page(trace_file, wave, words, want, pm, on, folder):
     if not ev:
         raise RuntimeError("the simulation recorded nothing")
     csv, runs, writes, cur = ["clock,from,to,what,crossbar,row,column,value"], [], [], {}
-    pending = 0
+    pending = back = back_ok = 0
+    from x2c.compiler.hardware_files import SETTINGS, WEIGHTS
+    middle = sum((v & 0xFFFF) + (v >> 16) for v in SETTINGS[:2]) // 4 + 0xFF     # between the levels of a written 1 and a written 0
+    settings = {0: 0, 1: 0}
     for e in ev:
         k, t, b = e[0], e[1], e[2]
-        if k == "H":
+        if k == "W" and settings[b] < 3:                         # a crossbar's first 3 words
+            settings[b] += 1
+            csv.append(f"{t},host (Wishbone),crossbar,settings word {settings[b]},{b},,,{e[3]:08X}")
+        elif k == "W":
+            w, ans = e[3], e[4]
+            mode, row, col, count = w >> 30, w >> 25 & 31, w >> 20 & 31, ans & 0x3FFF
+            back += 1
+            back_ok += (ans >> 19, ans >> 14 & 31) == (mode, col) and (count > middle) == (mode == 3)
+            csv += [f"{t},host (Wishbone),crossbar,{MODES[mode]},{b},{row},{col},{int(mode == 3)}", f"{t},crossbar,host (Wishbone),reads the cell back,{b},{row},{col},{count}"]
+            writes.append((t, b, w, row, col, count))
+            pending += 1
+        elif k == "H":
             w = e[3]
             mode, row, col, pwm = w & 3, w >> 2 & 31, w >> 7 & 31, w >> 12 & 255
             csv.append(f"{t},host,engine,{MODES[mode]},{b},{row},{'' if mode == 2 else col},{pwm if mode == 2 else int(mode == 3)}")
@@ -203,8 +218,6 @@ def chip_page(trace_file, wave, words, want, pm, on, folder):
             csv.append(f"{t},engine,crossbar,{MODES[mode]},{b},{row},{'' if mode == 2 else col},{pwm if mode == 2 else int(mode == 3)}")
             if mode == 2 and b in cur:
                 cur[b]["beats"].append((t, row, pwm))
-            elif mode != 2:
-                writes.append((t, b, mode, row, col))
         elif k == "Y":
             mode, col, count = e[3] >> 19 & 3, e[3] >> 14 & 31, e[3] & 0x3FFF
             csv.append(f"{t},crossbar,engine,{MODES[mode]} result,{b},,{col},{count}")
@@ -225,15 +238,18 @@ def chip_page(trace_file, wave, words, want, pm, on, folder):
     b0 = r0["bank"]
     layer = pm["layers"][0]
     L = ["# How data moves on the simulated chip", "",
-         f"Ran on: **{on}**. The start of `2_crossbar_program.bin` ({layer['name']}) with real input values of this run.",
+         f"Ran on: **{on}**. The start of `{WEIGHTS}` ({layer['name']}) goes in through the crossbars' Wishbone ports, then real input values follow.",
          f"{len(runs)} input positions, {len(got)} sums read, {sum(a == b for a, b in zip(got, want))} equal to the expected ones; "
          f"{sums_ok} of {len(got)} are exactly what the crossbars' column results below add up to.", "",
-         "```text", "host --(12 pins: commands)--> ENGINE, Verilog on the eFPGA --(row, input value)--> CROSSBAR",
+         "```text", "host --(Wishbone: the weights, once per load)---------------------------------------> CROSSBAR",
+         "host --(12 pins: commands)--> ENGINE, Verilog on the eFPGA --(row, input value)--> CROSSBAR",
          "host <--(8 pins: sums)------- ENGINE, adds the columns up    <--(32 column counts)---- CROSSBAR", "```", "",
-         "## The first job, step by step", "", f"### 1. The weights go in: {len(first):,} cell writes", "",
-         "| Clock | Crossbar | Row | Column | Written |", "|---:|---:|---:|---:|---|",
-         *[f"| {t:,} | {b} | {r} | {c} | {'1 (SET)' if m == 3 else '0 (RESET)'} |" for t, b, m, r, c in first[:6]],
-         f"| ... | | | | {max(0, len(first) - 6):,} more in events.csv |", "",
+         "## The first load, step by step", "", f"### 1. The weights go in through Wishbone: {len(first):,} cell writes", "",
+         f"The crossbar reads every cell back right after writing it. {back_ok:,} of {back:,} cells of this simulation read back as written "
+         f"(a 1 reads above {middle:,}, a 0 below).", "",
+         "| Clock | Crossbar | Wishbone word | Row | Column | Written | Reads back |", "|---:|---:|---|---:|---:|---|---:|",
+         *[f"| {t:,} | {b} | `{w:08X}` | {r} | {c} | {'1 (SET)' if w >> 30 == 3 else '0 (RESET)'} | {n:,} |" for t, b, w, r, c, n in first[:6]],
+         f"| ... | | | | | | {max(0, len(first) - 6):,} more in events.csv |", "",
          f"### 2. The host clears the sums of crossbar {b0} (clock {r0['clear']:,}) and sends the input values, one per row", "",
          "| Row | Input value (0..255) | Host -> engine, clock | Engine -> crossbar, clock |", "|---:|---:|---:|---:|",
          *[f"| {r} | {v} | {h[0]:,} | {t:,} |" for h, (t, r, v) in zip(r0["host"], r0["beats"])], "",
@@ -257,4 +273,5 @@ def chip_page(trace_file, wave, words, want, pm, on, folder):
     L += ["", f"Every one of the {len(csv) - 1:,} events, in order: `events.csv`. The waveform of the first position: `first_position.vcd` "
           "(GTKWave, or https://app.surfer-project.org).", "Simulation of the configured chip with the chip team's crossbar model. Not silicon."]
     (folder / "CHIP_DATA_FLOW.md").write_text("\n".join(L) + "\n", encoding="utf-8")
-    return {"file": "logs/hardware/dataflow/CHIP_DATA_FLOW.md", "events": len(csv) - 1, "positions": len(runs), "sums_equal_columns": sums_ok, "sums": len(got)}
+    return {"file": "logs/hardware/dataflow/CHIP_DATA_FLOW.md", "events": len(csv) - 1, "positions": len(runs), "sums_equal_columns": sums_ok, "sums": len(got),
+            "cells_read_back": back, "cells_read_back_right": back_ok}

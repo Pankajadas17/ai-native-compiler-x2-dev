@@ -831,6 +831,38 @@ zeroed_column(col), running_sum(axis), rows_late(by) (`src/x2c/verification/expe
 Evidence level: the report's numbers from the Python X2 model; NOT RTL, NOT silicon.
 
 
+## The two files for the chip, and how they are checked
+
+`x2c flow --hardware` (workflow **3 · Run a model**, `chip_files`) writes them into `hardware/`
+(`src/x2c/compiler/hardware_files.py`):
+
+| File | Goes into | How |
+|---|---|---|
+| `1_efpga_bitstream.bit` | the eFPGA (digital): the engine that sends inputs to the crossbars and adds up their columns; the same for every model | the chip's SPI pins, first: the crossbars get their clock from the eFPGA |
+| `2_crossbar_weights.bin` | the 32 x 32 crossbars' cells (analog): the model's weights as 0 and 1 | each crossbar's Wishbone port (`interface_sel` = 1), as the words that port takes |
+
+`hardware/README.md` explains both to the hardware team, word by word. Every run reads both files back from disk and answers
+these questions in `hardware/CHECKS.md`:
+
+| About | Question | How it is answered |
+|---|---|---|
+| weights | Is every weight in it? | the file's cells put together to INT8 weights again, compared with the model |
+| weights | Does every layer compute the right output? | computed with the file's cells, requantized, compared with TFLite |
+| weights | Does it meet the team's embedding values? | requantized, back to real numbers, activation, compared with `config/embeddings/<model>_layer<N>.npy` or `.csv` (N from 0); a new file there is checked by itself |
+| bitstream | Is every bit right? | every bit decoded and compared with the placed design (`x2c audit`) |
+| bitstream | Does the chip accept this very file? | it is put into an SPI flash and the chip boots from it, with the chip repository's own boot logic, SPI, loader and flash Verilog; then every tile's configuration latches are read (`load_like_the_chip` in `verification/fabric_sim.py`) |
+| both | Do they work together? | the configured chip gets the weights through the crossbars' Wishbone ports, every cell is read back, then real pixels go in; the sums are requantized and compared with TFLite and the embedding values |
+
+YOLO26n, 24 December 2026: 2,400,160 weights, 102 of 102 layers and 17,505,600 output values right; layer 1 meets the team's
+1,638,400 embedding values (largest difference 0.55 of an INT8 step, what rounding alone gives); 18,220 bitstream bits and
+199,391 configuration bits right; 3,587 cells written and read back, 400 of 400 sums right on the simulated chip.
+
+A check is worth what it catches, so the tests damage the files: one wrong cell, one wrong bit in the `.bit`, a cut file, a
+missing pulse, weights in the wrong row (`tests/test_flow.py`); `x2c sim fabric --faults K --controls` runs wrong bitstreams.
+
+On the board, `hardware/first_test.csv` repeats the last check: the inputs and right sums of layer 1. What no simulation here
+says: whether the analog cells take the pulses, and the timing on silicon.
+
 ## Where a model runs: x2c coverage
 
 With the engine x2c deploys (`x2_engine2`), the chip does one thing: the crossbars' sums. Everything after that runs on

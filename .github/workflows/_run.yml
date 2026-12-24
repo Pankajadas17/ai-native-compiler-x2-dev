@@ -263,7 +263,7 @@ jobs:
           read -r -a OPTS <<< "$FLOW_OPTS"
           echo "EXPECT=flow_out/report.json" >> "$GITHUB_ENV"
           set -o pipefail
-          uv run --with pillow --with pytest --with ai-edge-litert==2.4.1 x2c flow "${ARGS[@]}" "${OPTS[@]}" 2>&1 | tee flow.log
+          uv run --with pillow --with pytest --with opencv-python-headless --with ai-edge-litert==2.4.1 x2c flow "${ARGS[@]}" "${OPTS[@]}" 2>&1 | tee flow.log
       - name: Keep what the agents finished for the next runs
         if: always() && env.RUN == 'e2e' && hashFiles('agent_store/**') != ''
         uses: actions/cache/save@v4
@@ -313,7 +313,7 @@ jobs:
           if [ "$EXAMPLES" = true ]; then echo "EXPECT=reports/tests/chip_examples.txt" >> "$GITHUB_ENV"; fi
           read -r -a T <<< "$FILES"
           set -o pipefail
-          uv run --with pillow --with yowasp-yosys --with ai-edge-litert==2.4.1 --with pyyaml pytest -q -rs "${T[@]}" --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
+          uv run --with pillow --with opencv-python-headless --with yowasp-yosys --with ai-edge-litert==2.4.1 --with pyyaml pytest -q -rs "${T[@]}" --junitxml=reports/tests/junit.xml 2>&1 | tee reports/tests/pytest.log
       - name: Keep the example chip builds for the next runs
         if: always() && env.EXAMPLES == 'true' && hashFiles('chip_examples/**') != ''
         uses: actions/cache/save@v4
@@ -336,8 +336,10 @@ jobs:
           # one page to start from, in the download and on the run page
           {
             echo '# What is in this download'; echo
-            for row in "hardware/1_efpga_bitstream.bit|chip file 1: configures the eFPGA" \
-                       "hardware/2_crossbar_program.bin|chip file 2: the model on the crossbars" \
+            for row in "hardware/1_efpga_bitstream.bit|chip file 1, the bitstream: configures the eFPGA" \
+                       "hardware/2_crossbar_weights.bin|chip file 2, the weights: for the crossbars' Wishbone ports" \
+                       "hardware/CHECKS.md|are the two files right? every check and its answer (weights, embedding values, bitstream)" \
+                       "hardware/README.md|for the hardware team: how to load the two files, word by word" \
                        "output/result.png|the picture with the detections" "output/detections.json|the detections as data" \
                        "output/output.npy|the model's final output" "mapping|the mapping file that ran" \
                        "logs/run_log.txt|every step, in order" "logs/steps|every step in detail" \
@@ -347,6 +349,7 @@ jobs:
                        "circuits/dataflow/DATA_FLOW.md|how data moves in and out of A2's circuits in simulation, value by value" \
                        "agent_store|the agents' finished work, reused by the next runs" \
                        "logs/hardware/dataflow/CHIP_DATA_FLOW.md|how data moves on the simulated chip: host, engine (eFPGA Verilog), crossbars" \
+                       "logs/hardware/layer1_on_the_simulated_chip.csv|layer 1 on the simulated chip: sum, requantized, the team's embedding value" \
                        "logs/hardware|how the two chip files were built and checked"; do
               if [ -e "results/flow/${row%%|*}" ]; then echo "- \`flow/${row%%|*}\`: ${row#*|}"; else echo "- (not made in this run) \`flow/${row%%|*}\`: ${row#*|}"; fi
             done

@@ -46,6 +46,9 @@ module RERAM_CIM_32x32 #(
     output wire RESULT_DATA20,
     output wire RESULT_LAST
 );
+    // The macro's Wishbone pins: idle (0) as src/fabric_wrapper.sv ties them, unless a test bench drives these registers by
+    // name (x2c_wishbone in verification/fabric_sim.py: the hardware team's side, which writes the weights).
+    reg wb_sel = 1'b0, wb_stb = 1'b0, wb_we = 1'b0; reg [31:0] wb_dat = 32'b0; wire [31:0] wb_q; wire wb_ack;
     wire [20:0] rd; wire [2:0] err;
     wire CMD_READY_m, BUSY_m, COMMAND_ACCEPTED_m, COMPUTE_PENDING_m, ERROR_VALID_m, OPERATION_DONE_m, PROGRAM_READBACK_ACTIVE_m, RESULT_VALID_m, RESULT_LAST_m;
     assign #1 CMD_READY = CMD_READY_m;
@@ -80,7 +83,7 @@ module RERAM_CIM_32x32 #(
     assign #1 RESULT_DATA20 = rd[20];
     assign #1 ERROR0 = err[0]; assign #1 ERROR1 = err[1];   // the primitive exposes only bits 1:0 of the macro's 3-bit error
     sky130_bmlabs_reram__cim32x32 macro (
-        .interface_sel(1'b0), .i_Levelsh_enable(1'b0),  // direct interface (X2 IP 950101a+)
+        .interface_sel(wb_sel), .i_Levelsh_enable(1'b0),  // 0 = direct interface (X2 IP 950101a+)
         .clk_i(CLK), .rst_i(RST),
         .i_cmd_valid(CMD_VALID), .o_cmd_ready(CMD_READY_m),
         .i_mode({MODE1, MODE0}),
@@ -95,7 +98,7 @@ module RERAM_CIM_32x32 #(
         .o_error(err), .o_error_valid(ERROR_VALID_m), .o_operation_done(OPERATION_DONE_m),
         .o_program_readback_active(PROGRAM_READBACK_ACTIVE_m),
         .o_result_valid(RESULT_VALID_m), .i_result_ready(RESULT_READY), .o_result_data(rd), .o_result_last(RESULT_LAST_m),
-        .wbs_stb_i(1'b0), .wbs_cyc_i(1'b0), .wbs_we_i(1'b0), .wbs_sel_i(4'b0), .wbs_dat_i(32'b0), .wbs_adr_i(32'b0), .wbs_dat_o(), .wbs_ack_o(),
+        .wbs_stb_i(wb_stb), .wbs_cyc_i(wb_stb), .wbs_we_i(wb_we), .wbs_sel_i(4'hF), .wbs_dat_i(wb_dat), .wbs_adr_i(32'h3000_0004), .wbs_dat_o(wb_q), .wbs_ack_o(wb_ack),
         .ScanInCC(1'b0), .ScanInDL(1'b0), .ScanInDR(1'b0), .ScanOutCC(), .TM(1'b0),
         .Iref(), .Vcc_read(), .Vcomp(), .Bias_comp2(), .Vcc_wl_read(), .Vcc_wl_set(), .Vbias(), .Vcc_wl_reset(), .Vcc_set(), .dc_bias()
     );
