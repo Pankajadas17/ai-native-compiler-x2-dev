@@ -199,6 +199,7 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     readme, checks = ((tmp_path / "hardware" / f).read_text() for f in ("README.md", "CHECKS.md"))
     assert r["program"]["cell_bits"] == 1 and "2_crossbar_weights.bin" in readme and "0x30000004" in readme and "efpga_numbers.json" in readme
     assert "the team has given none for this model" in checks and "SOFTMAX" in checks                 # said, never counted as right
+    assert ("wishbone_sample.bin" in readme) == (tmp_path / "hardware" / "wishbone_sample.bin").is_file() == ("error" not in r["bitstream"])
     if "error" in r["bitstream"]:                               # no chip tools here: said plainly, never a pass
         assert not r["ok"] and not (tmp_path / "hardware" / "1_efpga_bitstream.bit").exists() and "**NO**" in checks
         return
@@ -211,6 +212,7 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     if "bits" in r["loaded"]:                                    # with FABulous: every configuration latch of the chip was read
         assert r["loaded"]["configured"] and r["loaded"]["differ"] == 0 and r["loaded"]["bits"] > 190_000
     _the_data_flow_is_there(sim, tmp_path / "logs")
+    _the_sample_is_right(sim, tmp_path / "hardware")
 
 
 def _the_data_flow_is_there(sim, logs):
@@ -221,6 +223,19 @@ def _the_data_flow_is_there(sim, logs):
     assert (d / "events.csv").read_text().count("\n") == moved["events"] + 1
     rows = (logs / "values_on_the_simulated_chip.csv").read_text().splitlines()
     assert len(rows) == sim["reads"] + 1 and not any(",NO," in x for x in rows)
+
+
+def _the_sample_is_right(sim, folder):
+    """What the hardware team tests its Wishbone tool with: the first loads of the file, and the simulated crossbar's answer to every cell."""
+    import csv
+    from x2c.compiler import hardware_files as H
+    w, whole = (np.frombuffer((folder / f).read_bytes(), dtype="<u4") for f in (H.SAMPLE, H.WEIGHTS))
+    with open(folder / H.SAMPLE_LIST, encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert 1 <= sim["sample"]["loads"] <= 4 and len(rows) == len(w) == sim["sample"]["words"] and w[-1] == H.END and (w[:-1] == whole[:len(w) - 1]).all()
+    assert [int(r["word"], 16) for r in rows] == w.tolist() and [int(r["word_number"]) for r in rows] == list(range(len(w)))
+    cells = [(int(r["answer"], 16), 3 * int(r["cell_becomes"]), int(r["column"])) for r in rows if r["what_it_is"] == "cell"]
+    assert len(cells) == sim["sample"]["cells"] >= 1024 and all((a >> 19, a >> 14 & 31) == (mode, col) for a, mode, col in cells)
 
 
 @pytest.mark.parametrize("break_it", [None, "M", "table", "bias"])
@@ -264,6 +279,8 @@ def test_yolo26n_on_the_simulated_design(tmp_path, monkeypatch, break_it):
     assert r["layers"] == [1, 3] and r["parts"] == {"values": 54, "right": 54} and r["finished"] == {"values": 162, "right": 162}
     assert len(r["operations"]) == 34 and {o["type"] for o in r["operations"]} == {"ADD", "SUB", "MUL", "QUANTIZE", "LOGISTIC", "MAX_POOL_2D", "REDUCE_MAX"}
     _the_data_flow_is_there(r, tmp_path / "logs")
+    _the_sample_is_right(r, tmp_path)
+    assert r["sample"]["loads"] == 4                                                                      # both crossbars, twice
     assert "A sum in parts: layer 3, filter 0" in (tmp_path / "logs" / "dataflow" / "CHIP_DATA_FLOW.md").read_text()
 
 
@@ -309,6 +326,40 @@ def _mnist_weights_file(folder):
     m = M.parse(MW.write(g, "net", hw)["text"])
     H.write(g, m, {**hw, "x2": {**hw["x2"], "cell_bits": 1}}, folder, 63)
     return g, m, hw
+
+
+def test_a_tool_written_from_the_readme_fills_both_crossbars(tmp_path):
+    """There was no format and no tool: the README's steps must be enough. A tool that does only those, on two pretend crossbars, puts
+    the right cells in. A load that the simulation did not send word for word is not in the sample."""
+    from x2c.compiler import hardware_files as H
+    _, _, hw = _mnist_weights_file(tmp_path)
+    cells = H.read(tmp_path, hw)[1]
+
+    def tool(raw):
+        w, i, settings, held, sent = [int.from_bytes(raw[k:k + 4], "little") for k in range(0, len(raw), 4)], 0, [0, 0], ({}, {}), []
+        while w[i] != 0xFFFFFFFF:
+            crossbar, count = w[i] >> 24, w[i] & 0xFFFFFF
+            for word in w[i + 1:i + 1 + count]:
+                answer = 0xA0000000
+                if settings[crossbar] < 3:
+                    settings[crossbar] += 1
+                else:
+                    one, row, column = word >> 30 == 3, word >> 25 & 31, word >> 20 & 31
+                    held[crossbar][row, column] = one
+                    answer = (3 if one else 0) << 19 | column << 14 | (13000 if one else 9000)
+                sent.append((crossbar, word, answer))
+            i += 1 + count
+        return sent, held
+    sent, _ = tool((tmp_path / H.WEIGHTS).read_bytes())
+    r = H.write_sample(tmp_path, sent)
+    again, held = tool((tmp_path / H.SAMPLE).read_bytes())
+    assert r["loads"] == 4 and again == sent[:len(again)] and r["words"] == len(again) + 4 + 1 and r["cells"] == len(again) - 6
+    for b in (0, 1):
+        assert all(held[b][y, x] == cells[2 + b][y, x] for y in range(32) for x in range(32))
+    _the_sample_is_right({"sample": r}, tmp_path)
+    second = int(np.frombuffer((tmp_path / H.WEIGHTS).read_bytes()[:4], dtype="<u4")[0]) & 0xFFFFFF              # load 1 starts here
+    assert H.write_sample(tmp_path, [*sent[:second + 9], (1, sent[second + 9][1] ^ 3 << 30, 0), *sent[second + 10:]])["loads"] == 1
+    assert H.write_sample(tmp_path, []) == {"loads": 0, "words": 0, "cells": 0} and not (tmp_path / H.SAMPLE).exists() and not (tmp_path / H.SAMPLE_LIST).exists()
 
 
 def test_a_damaged_weights_file_is_caught(tmp_path):

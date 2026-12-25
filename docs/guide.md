@@ -845,8 +845,11 @@ The crossbars multiply and add; every other calculation is the eFPGA's. The desi
 for the two crossbars and one **operations unit**. A layer's own numbers (bias, multipliers, shifts, tables) are data that the unit
 loads: `efpga_numbers.json` has them for every operation of the model ([how it works](internals.md#the-design-that-goes-to-the-chip-x2_engine3)).
 
-`hardware/README.md` explains the files to the hardware team. Every run reads them back from disk and answers these questions in
-`hardware/CHECKS.md`:
+`hardware/README.md` explains the files to the hardware team. Nobody had a format for the weights file, so it sets one: the words of the
+crossbar's own Wishbone port, load by load, and the steps the tool does with them. `wishbone_sample.bin` is a small file in this format, to
+build and test the tool with; `wishbone_sample.csv` says word by word what the tool must send and what the simulated crossbar answered.
+
+Every run reads the two files back from disk and answers these questions in `hardware/CHECKS.md`:
 
 | About | Question | How it is answered |
 |---|---|---|

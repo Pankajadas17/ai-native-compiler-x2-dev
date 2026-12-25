@@ -348,4 +348,4 @@ def chip_page(trace_file, wave, bench, steps, pm, on, folder):
           "(GTKWave, or https://app.surfer-project.org).", "Simulation of the configured chip with the chip team's crossbar model. Not silicon."]
     (folder / "CHIP_DATA_FLOW.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     return {"file": "logs/hardware/dataflow/CHIP_DATA_FLOW.md", "events": len(csv) - 1, "positions": len(runs), "sums_equal_columns": sums_ok, "sums": len(sums),
-            "cells_read_back": back, "cells_read_back_right": back_ok}
+            "cells_read_back": back, "cells_read_back_right": back_ok, "wishbone": [e[2:5] for e in ev if e[0] == "W"]}      # (crossbar, word, answer)

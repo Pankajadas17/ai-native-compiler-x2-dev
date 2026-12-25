@@ -340,6 +340,8 @@ jobs:
                        "hardware/2_crossbar_weights.bin|chip file 2, the weights for the crossbars: the input of the hardware team's Wishbone tool" \
                        "hardware/CHECKS.md|are the two files right? every check and its answer, and which operations are not in the bitstream yet" \
                        "hardware/README.md|for the hardware team: what the two files are, word by word" \
+                       "hardware/wishbone_sample.bin|for the hardware team: a small file in the same format as chip file 2, to build and test the Wishbone tool with" \
+                       "hardware/wishbone_sample.csv|the same, word by word: what the tool must send, and what the simulated crossbar answered" \
                        "hardware/efpga_numbers.json|for every operation of the model: what computes it, with which numbers" \
                        "output/result.png|the picture with the detections" "output/detections.json|the detections as data" \
                        "output/output.npy|the model's final output" "mapping|the mapping file that ran" \

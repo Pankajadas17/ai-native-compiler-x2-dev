@@ -10,7 +10,9 @@
                            file's order:   header  bits 31..24 crossbar, 23..0 how many words follow
                                            words   bits 31..30 write 1 (11, SET) or 0 (00, RESET), 29..25 row, 24..20 column, 7..0 pulse
                            then 0xFFFFFFFF. Only cells that change are written; the first load of each crossbar writes all
-                           1024 cells and starts with the crossbar's 3 settings words
+                           1024 cells and starts with the crossbar's 3 settings words. Nobody had a format for this file: this
+                           one is x2c's, and the hardware team's Wishbone tool is built to read it. wishbone_sample.bin and
+                           .csv are a small file in it, with what the tool must send and what the crossbar answers
 
 What moves while the model runs cannot be in a file: layer 2 needs layer 1's results. Two lists say how: weights_map.json (per
 load: which input feeds each row, which output each column belongs to) and efpga_numbers.json (per operation: which command of
@@ -40,7 +42,9 @@ import x2c.compiler.program as cp
 import x2c.compiler.x2 as xp
 
 BITSTREAM, WEIGHTS, MAP, NUMBERS = "1_efpga_bitstream.bit", "2_crossbar_weights.bin", "weights_map.json", "efpga_numbers.json"
+SAMPLE, SAMPLE_LIST = "wishbone_sample.bin", "wishbone_sample.csv"
 CROSSBARS = cp.BUILT_ENGINE_BLOCKS
+ADDRESS = 0x30000004                         # where the crossbar's Wishbone port takes its words and gives its answers (cim32x32.sv)
 SET, RESET = 3, 0                            # bits 31..30 of a Wishbone word
 PULSE = 0xFF                                 # the pulse value of every SET and RESET in the chip team's test benches
 # A crossbar's first 3 words after a reset: SET targets, RESET targets, timing. The chip team's values (cim32x32wb_tb.sv, the
@@ -171,6 +175,37 @@ def read(folder, hw):
     if i != len(w) - 1 or len(raw) % 4 or len(cells) != pm["loads"]:
         raise ValueError(f"the file does not end with one END word after {pm['loads']} loads: it is cut or damaged")
     return pm, cells
+
+
+def write_sample(folder, sent, loads=4):
+    """A small file to build and test the Wishbone tool with: wishbone_sample.bin = the first loads of the weights file, a complete file
+    in the same format, and wishbone_sample.csv = word by word what the tool must send, and the answer. sent: every (crossbar, word,
+    answer) that went through the simulated chip's Wishbone ports, in order; a load is taken only if exactly its words were sent.
+    Returns {"loads", "words", "cells"}; 0 loads = no sample."""
+    folder = Path(folder)
+    for f in (SAMPLE, SAMPLE_LIST):
+        (folder / f).unlink(missing_ok=True)
+    w = np.frombuffer((folder / WEIGHTS).read_bytes(), dtype="<u4")
+    lines, i, k, load, cells, fresh = ["word_number,word,what_it_is,crossbar,send_to,row,column,cell_becomes,answer"], 0, 0, 0, 0, [True] * CROSSBARS
+    while load < loads and w[i] != END:
+        b, n = int(w[i]) >> 24, int(w[i]) & 0xFFFFFF
+        part = sent[k:k + n]
+        if [(at, v) for at, v, _ in part] != [(b, int(v)) for v in w[i + 1:i + 1 + n]]:
+            break
+        lines.append(f"{i},0x{w[i]:08X},header of load {load}: the next {n} words are for crossbar {b},{b},not sent,,,,")
+        for j, (_, v, answer) in enumerate(part):
+            to = f"{i + 1 + j},0x{v:08X},{{}},{b},0x{ADDRESS:08X}"
+            if fresh[b] and j < len(SETTINGS):
+                lines.append(to.format(f"settings word {j + 1}") + ",,,,none")
+            else:
+                lines.append(to.format("cell") + f",{v >> 25 & 31},{v >> 20 & 31},{int(v >> 30 == SET)},0x{answer:08X}")
+                cells += 1
+        fresh[b], i, k, load = False, i + 1 + n, k + n, load + 1
+    if load:
+        lines.append(f"{i},0x{END:08X},the end,,not sent,,,,")
+        (folder / SAMPLE).write_bytes(np.r_[w[:i], np.asarray([END], dtype="<u4")].astype("<u4").tobytes())
+        (folder / SAMPLE_LIST).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"loads": load, "words": i + 1 if load else 0, "cells": cells}
 
 
 def weights_of(rec, cells):
@@ -362,20 +397,38 @@ Are they right? See `CHECKS.md`.
 What goes through the eFPGA's pins in step 3: `weights_map.json` (for every load: which input byte feeds each row, which output each
 column is) and `efpga_numbers.json` (for every operation of the model: the eFPGA's command and its numbers). `pins.pcf` names the pins.
 
-## File 2, the input for the Wishbone tool, word by word (32-bit, little-endian)
+## File 2, the input of the Wishbone tool
+
+There was no format for this file, so this page sets it: the tool is built to read it. The words are the ones that the crossbar's own
+Wishbone port takes (`sky130_bmlabs_reram__cim32x32.sv`), so the tool passes them on as they are. Each word: 32 bits, little-endian.
 
 | Word | Bits | Meaning |
 |---|---|---|
-| header, one per load | 31..24 / 23..0 | which crossbar / how many words follow |
-| each word after it, for the crossbar's address `0x30000004` | 31..30 | `11` = write a 1 (SET), `00` = write a 0 (RESET) |
+| header, one per load (not sent) | 31..24 / 23..0 | which crossbar (0 or 1) / how many words follow |
+| each word after it, for the crossbar's address `0x{addr:08X}` | 31..30 | `11` = write a 1 (SET), `00` = write a 0 (RESET) |
 | | 29..25, 24..20 | row, column |
 | | 7..0 | pulse, always `0xFF` |
 | the first 3 words of loads 0 and 1 | | the crossbar's settings, not cells: `{s0:08X}`, `{s1:08X}`, `{s2:08X}` (again after every reset) |
-| last word of the file | | `FFFFFFFF` |
+| last word of the file (not sent) | | `FFFFFFFF` |
 
-If the tool reads another layout, send one sample file: only the way this file is written changes, not what is in it.
-The crossbar reads each cell back after writing it and queues only 32 answers: if nobody takes them, writing stops after 33 cells.
+What the tool does with them. The simulated chip got its weights exactly like this:
 
+```text
+for every load:   read its header: crossbar, count
+                  that crossbar's interface_sel = 1, wait 2 clocks          (it listens to Wishbone)
+                  for each of the count words:
+                      write it to 0x{addr:08X}, all 4 bytes (sel = F), wait for ack
+                      if it is a cell: read 0x{addr:08X} until the answer is not A0000000
+                  wait 8 clocks, interface_sel = 0                          (it listens to the eFPGA again)
+                  the eFPGA computes with this load
+FFFFFFFF:         done
+```
+
+- **The answer to a cell:** bits 20..19 = what was written (`11` a 1, `00` a 0), 18..14 = the column, 13..0 = the level it reads back, high for a 1
+  and low for a 0. Take every answer: the crossbar keeps only 32, and when they are not read, writing stops after 33 cells.
+- **Both crossbars have the same address.** Only `interface_sel` says which one listens.
+- **The clock** of the Wishbone port is the crossbar's, and that comes out of the eFPGA (pin `clk`).
+{sample}
 ## What the chip needs from outside
 
 The eFPGA has 576 bytes of memory. The picture and the values between two layers (up to {between:.1f} MB) wait in a memory outside
@@ -399,15 +452,15 @@ About {sec:,.0f} s per input at {mhz} MHz (x2c's estimate: crossbars {xsec:,.0f}
 def open_points(prog):
     """What the hardware team must still decide or connect, read from the chip repository where it can be."""
     from x2c.chip.flow import ChipRepo, ChipRepoError
-    out = ["**The tool's input.** Does the Wishbone tool read file 2 as described above, or another layout?",
-           "**The eFPGA's pins.** What is connected to them, and does it have a few MB of memory for the picture and the values between layers?"]
+    out = ["**The eFPGA's pins.** What is connected to them, and does it have a few MB of memory for the picture and the values between layers?"]
     try:
         repo = ChipRepo()
         chip, version = repo.read_text("src/fabric_wrapper.sv"), (repo.commit() or "?")[:7]
     except (ChipRepoError, OSError):
         chip, version = "", "?"
     if re.search(r"\.interface_sel\s*\(\s*1'b0\s*\)", chip):
-        out.append(f"**Wishbone is not connected yet.** In the chip repository ({version}) `interface_sel` and every `wbs_` pin of both crossbars are tied to 0.")
+        out.append(f"**Wishbone is not connected yet.** In the chip repository ({version}) `interface_sel` and every `wbs_` pin of both crossbars are tied to 0. "
+                   "No tool reaches the crossbars before that changes, and each crossbar needs its own `interface_sel`.")
     if re.search(r"\.i_Levelsh_enable\s*\(\s*1'b0\s*\)", chip):
         out.append("**The level shifters.** The chip repository ties `i_Levelsh_enable` to 0 and calls that \"on\". The crossbar's own documentation "
                    "(RAW_INTERFACE.md, 10 December 2026) says 1 = on, 0 = off. In Wishbone mode bit 27 of the third settings word decides; this file sets it to 1.")
@@ -478,6 +531,9 @@ def checks_page(name, r):
         if parts["values"]:
             L.append(f"| Does the eFPGA put a split sum together? | a filter with more inputs than a crossbar has rows comes in parts | {yes(parts['right'] == parts['values'])}: {parts['right']} of {parts['values']} parts |")
         L.append("| Does the eFPGA finish the values? | bias, requantization and activation on the simulated chip, compared with TFLite | " + (f"{yes(fin['right'] == fin['values'])}: {fin['right']} of {fin['values']} finished values |" if fin["values"] else "not checked: none of these layers is finished in the eFPGA |"))
+        q = sim["sample"]
+        L.append(f"| Is the sample for the Wishbone tool right? | `{SAMPLE}` = the first loads of file 2; the simulation sent exactly these words, in this order | {yes(q['loads'] > 0)}: "
+                 f"{q['loads']} loads, {q['words']:,} words |")
         if q := sim.get("embedding"):
             L.append(f"| Are they the team's **embedding values**? | the chip's finished values of layer 1 as real numbers | {yes(q['max_diff_in_int8_steps'] <= 1.5)}: {q['values']} values, largest difference {q['max_diff_in_int8_steps']} of one INT8 step |")
         if ops:
@@ -491,6 +547,7 @@ def checks_page(name, r):
                     f"place {w['place']}, {w['kind']}: {'no answer' if w['got'] is None else w['got']}, expected {w['expected']}" for w in sim["wrong"]]
         trouble += [f"simulated chip: stopped ({sim['stopped']})"] if sim["stopped"] else []
         trouble += [f"the record of the simulation: {sim['dataflow']['error']}"] if "error" in sim["dataflow"] else []
+        trouble += [f"no `{SAMPLE}`: the simulation did not send the first words of file 2"] if not sim["sample"]["loads"] else []
     if trouble:
         L += ["", "## Where it goes wrong", "", *[f"- {t}" for t in trouble[:20]], *([f"- ... and {len(trouble) - 20} more"] if len(trouble) > 20 else [])]
     if r["missing"]:
@@ -582,5 +639,8 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
         name=name, bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
         mb=prog["bytes"] / 1e6, sec=xsec + usec, xsec=xsec, usec=usec, mhz=CLOCK_MHZ, tested=", ".join(map(str, sorted(load for _, loads in chip_run.chosen(pm, [s for s in steps if s["where"] == "crossbars"]) for load in loads))), between=between / 1e6,
         but=", except the operations that `CHECKS.md` lists as not in the bitstream yet" if missing else "",
-        s0=SETTINGS[0], s1=SETTINGS[1], s2=SETTINGS[2], todo=open_points(prog)), encoding="utf-8")
+        s0=SETTINGS[0], s1=SETTINGS[1], s2=SETTINGS[2], addr=ADDRESS, todo=open_points(prog), sample="" if not rep.get("sample", {}).get("loads") else
+        f"\n**To test the tool before the real file:** `{SAMPLE}` is a small file in this format, the first {rep['sample']['loads']} loads of file 2. `{SAMPLE_LIST}` says for each of\n"
+        f"its {rep['sample']['words']:,} words what the tool must send and what the simulated crossbar answered. A real cell gives another level (bits 13..0); the\n"
+        "bits above it must be the same.\n"), encoding="utf-8")
     return r

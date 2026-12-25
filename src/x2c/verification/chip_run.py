@@ -7,8 +7,8 @@ the crossbars' Wishbone ports. Then real values go in through the engine's pins 
   finished     FIN: bias, requantization and activation in the eFPGA, compared with TFLite and the team's embedding values
   operations   every operation without crossbars (ADD, SUB, tables, maximum, with agent A2's matmul8 also the matrix products), a
                few real values each, compared with TFLite
-Written: first_test.csv (the same test for the board), values_on_the_simulated_chip.csv (every answer), dataflow/. Simulation
-with the chip repository's own Verilog; NOT silicon."""
+Written: first_test.csv (the same test for the board), wishbone_sample.bin and .csv (to test the Wishbone tool with),
+values_on_the_simulated_chip.csv (every answer), dataflow/. Simulation with the chip repository's own Verilog; NOT silicon."""
 import os
 import shutil
 from collections import defaultdict
@@ -253,6 +253,7 @@ def run(folder, pm, cells, steps, g, it, hw, cfg, work, embeddings=(), slot=None
         flow = chip_page(work / "first_loads_trace.txt", work / "first_loads.vcd", bench, layer_steps, pm, on, work.parent / "dataflow")
     except Exception as e:
         flow = {"error": f"{type(e).__name__}: {str(e)[:300]}"}
+    sample = HF.write_sample(folder, flow.pop("wishbone", []))
     (work / "replay.vvp").unlink(missing_ok=True)       # the compiled simulator: 10 MB nobody reads
     rows = [(q, w, v) for q, w, v in zip(bench.what, bench.want, [*got, *[None] * len(bench.want)])]
     tally = lambda kind, **k: {"values": sum(q["kind"] == kind for q, *_ in rows), "right": sum(q["kind"] == kind and w == v for q, w, v in rows), **k}      # noqa: E731
@@ -265,8 +266,9 @@ def run(folder, pm, cells, steps, g, it, hw, cfg, work, embeddings=(), slot=None
     out = {"on": on, "dataflow": flow, "loads": len({t[1] for t in test}), "last_load": max(t[1] for t in test), "layers": sorted(refs), "clocks": clocks, "reads": len(bench.want), "reads_equal": sum(w == v for _, w, v in rows),
            "sums": tally("sum"), "parts": tally("part"), "finished": tally("final"), "operations": list(per_op.values()),
            "places": len({(t[0], t[3], t[4]) for t in test}), "cells_read_back": flow.get("cells_read_back"), "cells_read_back_right": flow.get("cells_read_back_right"),
-           "stopped": bad, "wrong": [{**q, "expected": w, "got": v} for q, w, v in rows if w != v][:20]}
-    out["ok"] = (got == bench.want and not bad and r.settings_ok is not False and "error" not in flow and flow["cells_read_back"] == flow["cells_read_back_right"] > 0)
+           "sample": sample, "stopped": bad, "wrong": [{**q, "expected": w, "got": v} for q, w, v in rows if w != v][:20]}
+    out["ok"] = (got == bench.want and not bad and r.settings_ok is not False and "error" not in flow and flow["cells_read_back"] == flow["cells_read_back_right"] > 0
+                 and sample["loads"] > 0)
     team, worst = {e["layer"]: (e["_"], e["int8_step"]) for e in embeddings if "_" in e}, 0.0
     lines, compared = ["step,type,y_x,filter,went_in,from_the_simulated_chip,expected,same,as_a_real_number,team_embedding_value,difference_in_int8_steps"], 0
     for q, w, v in rows:
