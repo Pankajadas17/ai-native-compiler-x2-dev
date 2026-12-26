@@ -289,8 +289,8 @@ Python model and plan: `src/x2c/compiler/efpga.py`. Everything runs through one 
 the header of the Verilog file lists them. The numbers of 16 filters (c, M, e), the table and the zero points are memories that the
 host fills, so the bitstream is the same for every model.
 
-Inside are two circuits that agent A2 writes: the table memory `table8` (`agent_store/a2`), and in the **slot** `matmul8`, which is
-missing so far (`matmul8_blank.v` keeps its place and synthesis removes it).
+Inside are two circuits that agent A2 wrote (`agent_store/a2`): the table memory `table8`, and in the **slot** `matmul8`. Without it
+`matmul8_blank.v` keeps its place and synthesis removes it.
 
 **Softmax, top-k and the end of a detection model have no circuit of their own.** They are programs of the commands above
 (`src/x2c/compiler/efpga_programs.py`; their text is in `efpga_numbers.json`). The memory outside only sends bytes and keeps answers; the
@@ -312,8 +312,9 @@ have and the eFPGA reads it from a table when a byte is needed again. Index arit
 | the arithmetic vs TFLite, all of YOLO26n's values | 102 layers (17,505,600) and 45 operations (5,544,800): 0 differ |
 | Verilog vs the Python model: random layers, exact halves in both roundings, INT32 extremes, the clock count of every command, the three programs (`tests/test_efpga.py`) | exact; 5 planted bugs each caught |
 | chip build, slot empty | 1,521 of 2,160 cells, 26 of 36 RAM, 4 of 18 multipliers, 36 of 36 pins, 16.9 MHz (needs 14) |
-| chip build, a throw-away circuit in the slot | 1,712 cells, 5 multipliers, 13.5 to 15.2 MHz in 6 placements (`efpga.build` takes the first that reaches 14) |
-| the real bitstream on the simulated chip (`x2c flow --hardware`) | every answer right; with the throw-away circuit 7,437 of 7,437, softmax and top-k with every step in between |
+| chip build, A2's `matmul8` in the slot | 1,708 cells, 5 multipliers, 14.39 MHz at the first placement (its first version needed 8; `efpga.build` takes the first that reaches 14) |
+| A2's `matmul8`: a formal proof against the rule in one sentence | right for every input and every sequence of clocks; a planted bug for one single pair of numbers is caught |
+| the real bitstream on the simulated chip (`x2c flow --hardware`) | 7,437 of 7,437 answers right, softmax and top-k with every step in between |
 
 **The two crossbars are not interchangeable.** To nextpnr they are the same kind of block, and in the first build it put the design's
 crossbar 0 on the chip's crossbar 1. The engine alone cannot notice (it writes and computes on the same one), but the weights come in

@@ -199,8 +199,11 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     readme, checks = ((tmp_path / "hardware" / f).read_text() for f in ("README.md", "CHECKS.md"))
     assert r["program"]["cell_bits"] == 1 and "2_crossbar_weights.bin" in readme and "0x30000004" in readme and "efpga_numbers.json" in readme
     assert "the team has given none for this model" in checks and "SOFTMAX" in checks                 # said, never counted as right
+    assert checks.splitlines()[4] == "Do the weights give the team's embedding values? Not checked: the team has given none for net."     # START_HERE.md shows this line, too
     import hashlib
     assert hashlib.sha256((tmp_path / "hardware" / "2_crossbar_weights.bin").read_bytes()).hexdigest() + "  2_crossbar_weights.bin" in readme
+    from x2c.paths import ROOT
+    assert f"commit `{json.loads((ROOT / 'config' / 'external_repos.json').read_text())['sky130-reram-fpga']['commit'][:7]}`" in readme
     top = checks.splitlines()[2]                                                                      # START_HERE.md shows this line
     assert not r["final"] and "NOT the final files" in readme and top.startswith("**NOT FINAL YET:**" if r["ok"] else "**NO:**")      # its softmax waits for A2's circuit
     assert not r["ok"] or ("matmul8" in top) == (model == MNIST) and r["summary"].startswith("NOT FINAL YET")                          # MobileNet: a MEAN, too
@@ -438,12 +441,49 @@ def test_yolo26n_s_weights_file_meets_the_team_s_embedding_values(tmp_path):
     pm, cells = H.read(tmp_path, hw)
     H.write_numbers(g, tmp_path)
     steps = H.read_numbers(tmp_path)
-    e = H.against_embeddings(g, "yolo26n", pm, cells, steps, hw)[0][0]
+    (e, *_), it = H.against_embeddings(g, "yolo26n", pm, cells, steps, hw)
     assert e["layer"] == 1 and e["match"] and e["equal_to_tflite"] and e["values"] == 320 * 320 * 16 and e["max_diff_in_int8_steps"] < 0.6
     cells[0] = np.roll(cells[0], 1, axis=0)                      # the first load one row too low: right bits, wrong place
     bad = H.against_embeddings(g, "yolo26n", pm, cells, steps, hw)[0][0]
     assert not bad["match"] and not bad["equal_to_tflite"] and not H.fits(bad)
     assert H.fits({**e, "match": False, "layer": 9}) and not H.fits({**e, "match": False})      # deeper: TFLite's values decide
+    _the_proof_stands_alone(H, g, e, it, H.every_layer(g, *H.read(tmp_path, hw), steps, it, hw), tmp_path)
+
+
+def _the_proof_stands_alone(H, g, e, it, rows, folder):
+    """hardware/proof: the page, and the script that made it. It needs Python and numpy, not x2c, and one wrong cell of the file is too much."""
+    import re
+    import subprocess
+    import sys
+
+    from x2c.verification import weights_proof as WP
+    given = {**e, "op": next(op for op in g.ops if op.index == e["op"]), "team": e["_"]}
+    done = np.asarray(it.get_tensor(e["done"]))[0]
+    f = WP.write(folder, g, "yolo26n", [given], it, rows, "a test", "0" * 64)[1]
+    assert f["ok"] and f["every_cell"] and f["cells"] == 432 * 16 and f["exact"]["largest"] < 0.001 < f["one_wrong_cell"] / 5
+    assert abs(f["chip"]["largest_in_steps"] - e["max_diff_in_int8_steps"]) < 0.01                    # the same answer as x2c's own way
+    proof = folder / "proof"
+    assert {p.name for p in proof.iterdir()} == {"PROOF.html", "check_weights.py", "layer1_data.npz", "layer1_values.csv"}
+    page, script = (proof / "PROOF.html").read_text(), (proof / "check_weights.py").read_text()
+    assert "Proof: the weights file gives" in page and "all 1,638,400 of them" in page and "6,912 of 6,912" in page and "432 of the file's 432" in page
+    assert set(re.findall(r"^(?:import|from) (\w+)", script, re.M)) == {"json", "sys", "pathlib", "numpy"}
+    assert (proof / "layer1_values.csv").read_text().count("\n") == 1 + WP.PLACES * 16
+    z = np.load(proof / "layer1_data.npz")                       # what the chip gives, SiLU's table included = TFLite's INT8 values
+    assert (z["int8_on_the_chip"] == done).all() and np.abs(z["from_the_weights_file"] - z["team"]).max() < 0.001
+    step = float(z["finished_scale"])                            # and no more off than INT8 explains: the sum's rounding, sigmoid's largest value 255/256, the last rounding
+    off = np.abs((done.astype(np.int64) - int(z["finished_zero"])) * step - z["team"])
+    assert (off <= f["chip"]["largest"] + np.abs(z["team"]) / 256 + step / 2 + 0.001).all() and f["finished"]["largest"] == pytest.approx(off.max(), abs=1e-4)
+    run = lambda: subprocess.run([sys.executable, str(proof / "check_weights.py")], capture_output=True, text=True)                 # noqa: E731
+    good = run()
+    assert good.returncode == 0 and "RIGHT: the weights file gives the team's embedding values" in good.stdout, good.stderr
+    raw = bytearray((folder / H.WEIGHTS).read_bytes())
+    at = 4 * (1 + 3 + 32 * 13) + 3                               # load 0, row 13, column 0: a weight's smallest bit
+    raw[at] ^= 0xC0
+    (folder / H.WEIGHTS).write_bytes(bytes(raw))
+    bad = run()
+    assert bad.returncode == 1 and "WRONG" in bad.stdout and "= 0.71 of one INT8 step" in bad.stdout      # after the rounding it would hide
+    f = WP.write(folder, g, "yolo26n", [{**given, "team": e["_"] + 5}], it, rows, "a test", "0" * 64)[1]
+    assert not f["ok"] and "NOT proved" in (proof / "PROOF.html").read_text() and not H.fits({**e, "proof": f})
 
 
 def test_one_wrong_bit_in_the_bitstream_is_caught_when_the_chip_boots(tmp_path):
@@ -651,7 +691,7 @@ def test_a_reserved_word_is_told_to_a2_not_found_later():
 
 
 def test_a2_s_stored_circuits_are_right_for_yolo26n(tmp_path, monkeypatch):
-    """The circuits in agent_store/a2 are A2's (table8: run 3 of 3 - Run a model, 2026-12-23): every input of YOLO26n's own operations."""
+    """The circuits in agent_store/a2 are A2's (table8: run 3, matmul8: run 4 of "3 · Run a model"): every input of YOLO26n's own operations."""
     import shutil
     from x2c import paths
     from x2c.verification import gap_circuits as G
@@ -659,10 +699,10 @@ def test_a2_s_stored_circuits_are_right_for_yolo26n(tmp_path, monkeypatch):
         pytest.skip("needs Icarus Verilog")
     monkeypatch.setenv("X2C_AGENT_STORE", str(paths.ROOT / "agent_store"))
     rows, use = G.provide(_yolo_or_skip(), tmp_path)
+    assert [r["circuit"] for r in rows] == ["matmul8", "table8"]
+    beside = {423, 139, 323, 400, 413}                            # an index, softmax and top-k: checked here, computed on the simulated chip, not in the chain
     for r in rows:
-        stored = (paths.ROOT / "agent_store" / "a2" / f"{r['circuit']}.v").is_file()
-        assert r["ok"] == stored and not r["tries"] and all((i in use) == stored for i in r["ops"] if i != 423)      # (423 makes an index: checked, not in the chain)
-        assert stored or r["circuit"] == "matmul8"                # not written yet: the next run with a real model does it
+        assert r["ok"] and not r["tries"] and {i for i in r["ops"] if i not in use} <= beside, r
 
 
 class _Says:
@@ -729,6 +769,22 @@ def test_the_design_team_keeps_the_smallest_right_circuit(tmp_path, monkeypatch)
     assert any("refused by the checker" in t["did"] for t in r["talk"]) and {t["agent"] for t in r["talk"]} == {"A1", "A2", "A3", "A4"}
     page = (tmp_path / "TEAM.md").read_text()
     assert "**(best)**" in page and "none broke it" in page and json.loads((tmp_path / "team.json").read_text())["best"] == r["best"]
+
+
+def test_the_agents_page_counts_work_in_the_design_team():
+    """Run 4 said "not used" for A1, A3 and A4, although they planned, explained and attacked in the design team."""
+    from x2c.agents import circuit_team as CT
+    from x2c.agents import flow_page as AP
+    talk = [{"agent": a, "model": m, "did": "x", "cost_usd": 0.01, "log": f"r1_{a.lower()}.jsonl"} for a, m in (("A1", "gpt"), ("A2", "nemotron"), ("A4", "gpt"), ("A4", "gpt"))]
+    who = {k: AP.unused("nothing to do") for k in ("A1", "A3", "A4", "fix")}
+    who["A2"] = CT.agents_page_entry([{"circuit": "matmul8", "team": {"talk": talk}}], "right")
+    for k in ("A1", "A3", "A4"):
+        AP.in_the_team(who[k], [t for t in talk if t["agent"] == k])
+    rows = {r.split(" | ")[0].strip("| "): r for r in AP.page(who, "openrouter").splitlines() if r.startswith("| ")}
+    assert "USED in the design team, 2 turn(s): `r1_a4.jsonl`. Its own job was not needed: nothing to do | gpt |" in rows["A4"] and "USED in the design team, 1 turn(s)" in rows["A1"]
+    assert "not used: nothing to do" in rows["A3"] and "not used" in rows["fix"]
+    assert "USED      in the design team, 1 turn(s)" in AP.line("A1", who["A1"]) and "NOT USED" in AP.line("A3", who["A3"])
+    assert "4 turn(s) of the design team; cost $0.0400" in AP.line("A2", who["A2"]) and "design `matmul8`" in AP.page(who, "openrouter")
 
 
 def test_the_design_team_through_the_real_client(tmp_path, monkeypatch):
