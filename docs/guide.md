@@ -869,12 +869,16 @@ Every run reads the two files back from disk and answers these questions in `har
 | weights | Does it meet the team's embedding values? | requantized, back to real numbers, activation, compared with `config/embeddings/<model>_layer<N>.npy` or `.csv` (N from 0); a new file there is checked by itself |
 | both | Do they work together? | the chip configured by file 1 gets file 2 through the crossbars' ports and every cell is read back; then real pixels go in and finished INT8 values come out (`verification/chip_run.py`): layer 1, a sum in parts, and a few real values of every other operation, all compared with TFLite |
 
-YOLO26n, 26 December 2026: 317 of 440 operations are in the bitstream, 115 only move bytes, 8 wait for one circuit, A2's `matmul8` (4
-matrix products, 2 softmax, 2 top-k); no operation is without a way to compute it. 1,521 of 2,160 cells, 36 of 36 pins, 16.9 MHz.
-2,400,160 weights, 102 of 102 layers (17,505,600 values) and all 45 other operations (5,544,800 values) equal TFLite; layer 1 meets the
-team's 1,638,400 embedding values (largest difference 0.55 of an INT8 step, what rounding alone gives). On the simulated chip: 4,003
-cells written and read back, every answer right. With a throw-away `matmul8` in the slot (not in this repository) the page says FINAL:
-all 440 operations, 1,712 cells, 14.2 MHz, 7,437 of 7,437 answers right.
+YOLO26n, 26 December 2026, run 4 of "3 · Run a model": **FINAL**. 325 of 440 operations are in the bitstream, 115 only move bytes, none is
+missing. 1,708 of 2,160 cells, 36 of 36 pins, 14.39 MHz. 2,400,160 weights, 102 of 102 layers (17,505,600 values) and all 45 other
+operations (5,544,800 values) equal TFLite; layer 1 meets the team's 1,638,400 embedding values (largest difference 0.55 of an INT8 step,
+what rounding alone gives). On the simulated chip: 4,003 cells written and read back, 7,437 of 7,437 answers right. Another computer makes
+the same two files, byte for byte.
+
+**The bitstream belongs to one version of the chip's FPGA.** These files are built for the chip repository's commit 7afd1c3 (27 November
+2026). On 26 December they were also tried with its newest one, bb11ea4 (2 December: new names for some crossbar pins, FABulous 2.3.1), and with
+the crossbar's newest version, ecbf9af (10 December): the same files come out, byte for byte, and every check passes. If the chip team
+changes the FPGA itself (its tiles, its size, its pins), the bitstream must be made again.
 
 A check is worth what it catches, so the tests damage the files: one wrong cell, one wrong bit in the `.bit`, a cut file, a
 missing pulse, weights in the wrong row, a wrong multiplier, bias or table (`tests/test_flow.py`), five bugs in the unit's Verilog
@@ -892,9 +896,8 @@ wait in a memory outside the chip; something there must hand them in through the
 |---|---|---:|
 | crossbars, then eFPGA | the layers (CONV_2D, DEPTHWISE_CONV_2D, FULLY_CONNECTED, TRANSPOSE_CONV): the crossbars add up, the eFPGA adds bias, requantizes and applies the activation | 102 |
 | eFPGA, in another step | SiLU (LOGISTIC and MUL) or RELU right after a layer; index arithmetic that a table does along with the next operation | 178 |
-| eFPGA alone | ADD, SUB, QUANTIZE, LOGISTIC, a MUL by a fixed number, MAX_POOL, REDUCE_MAX, a byte or an index computed from an index | 37 |
+| eFPGA alone | ADD, SUB, QUANTIZE, LOGISTIC, a MUL by a fixed number, MAX_POOL, REDUCE_MAX, a byte or an index computed from an index; with A2's `matmul8` the matrix product of two changing inputs (4), softmax (2), top-k (2) | 45 |
 | memory outside the chip | reshape, concat, pad, slice, ...: bytes that only move; DEQUANTIZE (the same byte, read as a real number) | 115 |
-| not yet: agent A2 writes the circuit | the matrix product of two changing inputs (BATCH_MATMUL) 4, softmax 2, top-k 2: all with the same circuit `matmul8` | 8 |
 | not yet | | 0 |
 
     x2c coverage yolo26n
@@ -941,7 +944,7 @@ The circuits (`src/x2c/verification/gap_circuits.py`), both part of the design t
 | Circuit | What it does | State |
 |---|---|---|
 | `table8` | the 256-byte table: SiLU and every operation with one changing input | written by A2 on 2026-12-23; in the bitstream |
-| `matmul8` | adds up (a - za) x (b - zb): the matrix product, and the MUL of two changing inputs; softmax and top-k add up and count with it | **not written yet**: the next run with `agents = openrouter` gives the team this job. Its slot in the design is ready and was tried with a throw-away circuit: all 45 operations right on the simulated chip |
+| `matmul8` | adds up (a - za) x (b - zb): the matrix product, and the MUL of two changing inputs; softmax and top-k add up and count with it | designed by the team on 2026-12-26 (4 versions, all right; the smallest is nemotron-3-ultra's; $0.04); in the bitstream. Proved right for every possible input (`tests/test_efpga.py`) |
 
 `matmul8` is measured in its slot of the whole design, because its speed there decides: a design below 14 MHz is not delivered, and
 the slot stays empty (CHECKS.md says so). The placer starts from a random place, and with the same circuit it reached 13.5 to 15.2 MHz,

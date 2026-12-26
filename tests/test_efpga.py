@@ -220,6 +220,35 @@ def simulate(folder, lines, slot=(), rtl=None):
     return [tuple(int(v) if v.lstrip("-").isdigit() else None for v in line.split()[1:]) for line in out.splitlines() if line.startswith("V ")]
 
 
+# The rule of the slot's circuit in plain 32-bit numbers. Before the first sum has started the answer is free; then it must be this, always.
+RULE = """module rule(input clk, input en, input first, input signed [7:0] a, b, za, zb);
+  wire signed [31:0] sum; matmul8 dut(.clk(clk), .en(en), .first(first), .a(a), .b(b), .za(za), .zb(zb), .sum(sum));
+  wire signed [31:0] A = a, B = b, ZA = za, ZB = zb; reg signed [31:0] p, want; reg e = 0, f = 0, started = 0;
+  always @(posedge clk) begin
+    e <= en; f <= first; p <= (A - ZA) * (B - ZB);
+    if (e) begin want <= f ? p : want + p; if (f) started <= 1; end
+    if (started) assert(sum == want);
+  end
+endmodule
+"""
+
+
+@pytest.mark.skipif(not (shutil.which("sby") and shutil.which("yosys")), reason="needs SymbiYosys (OSS CAD Suite)")
+def test_a2_s_matmul8_is_proved_right_for_every_input(tmp_path):
+    """Not tried but proved (k-induction): all 2^32 values of a, b, za, zb, and every sequence of clocks. One wrong product must fail."""
+    text = (ROOT / "agent_store/a2/matmul8.v").read_text()
+    wrong = text.replace("diff_a * diff_b", "diff_a * diff_b + (diff_a == -9'sd255 && diff_b == 9'sd201)")
+    assert wrong != text
+    for name, verilog, code in (("right", text, 0), ("wrong", wrong, 2)):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "matmul8.v").write_text(verilog)
+        (d / "rule.sv").write_text(RULE)
+        (d / "t.sby").write_text("[options]\nmode prove\ndepth 4\n[engines]\nsmtbmc bitwuzla\n[script]\nread_verilog -sv matmul8.v\n"
+                                 "read_verilog -formal -sv rule.sv\nprep -top rule\n[files]\nmatmul8.v\nrule.sv\n")
+        assert subprocess.run(["sby", "t.sby"], cwd=d, capture_output=True, text=True, timeout=600).returncode == code
+
+
 def load(p):
     return [(w, 0) for w in [*F.load_table(p["table"]), *F.load_output(p), *(w for k in range(len(p["M"])) for w in F.load_filter(k, p["c"][k] if k < len(p["c"]) else 0, p["M"][k], p["e"][k]))]]
 

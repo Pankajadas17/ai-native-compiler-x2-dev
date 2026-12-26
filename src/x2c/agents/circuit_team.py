@@ -370,7 +370,8 @@ def agents_page_entry(rows, decided):
     """The team in logs/agents/AGENTS.md (flow_page): who answered, what it cost, where the full talk is."""
     talk = [t for r in rows for t in r["team"]["talk"]]
     return {"used": True, "why": "the design team (A1 plans, A2 designs, A4 attacks, A3 explains) worked on " + ", ".join(r["circuit"] for r in rows),
-            "who": " + ".join(dict.fromkeys(str(t["model"] or "free stand-in") for t in talk)), "calls": [], "sent_back": [], "task": None,
+            "who": " + ".join(dict.fromkeys(str(t["model"] or "free stand-in") for t in talk)), "calls": [], "sent_back": [], "turns": len(talk),
+            "task": "design " + ", ".join(f"`{r['circuit']}`" for r in rows) + ": right for every input, fast enough, small",
             "answer": " / ".join(f"{t['agent']}: {t['did']}" for t in talk), "error": None, "cost_usd": sum(t["cost_usd"] for t in talk),
             "decided": decided, "file": ", ".join(f"team/{r['circuit']}/TEAM.md" for r in rows)}
 

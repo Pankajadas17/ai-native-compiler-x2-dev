@@ -415,6 +415,9 @@ How they were checked: `CHECKS.md`. Made by {made}. A copy is complete when its 
 {prints}
 ```
 
+File 1 is made for one version of the chip: the chip repository's commit `{chip}`. If the chip team changes the FPGA after it, file 1 must be
+made again.
+
 ## The order
 
 1. **File 1 first.** The crossbars get their clock and reset from the eFPGA (the pins `clk` and `rst`).
@@ -696,7 +699,7 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
     xsec, usec = prog["estimated_seconds_per_input"], efpga_seconds(g, pm, steps)
     run = os.environ.get("GITHUB_RUN_NUMBER") and f"GitHub run {os.environ['GITHUB_RUN_NUMBER']} with the code version `{os.environ.get('GITHUB_SHA', '?')[:7]}`"
     (folder / "README.md").write_text(README.format(
-        made=run or "a run outside GitHub", prints=fingerprints(folder), name=name, more=", matrix products, softmax, top-k" if bit.get("slot") else "", state="These are the final files for this model." if r["final"] else "NOT the final files: " + why + ".", bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
+        made=run or "a run outside GitHub", prints=fingerprints(folder), chip=(ChipRepo().commit() or "?")[:7] if (paths.ROOT / "sky130-reram-fpga").is_dir() else "?", name=name, more=", matrix products, softmax, top-k" if bit.get("slot") else "", state="These are the final files for this model." if r["final"] else "NOT the final files: " + why + ".", bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
         mb=prog["bytes"] / 1e6, sec=xsec + usec, xsec=xsec, usec=usec, mhz=CLOCK_MHZ, tested=", ".join(map(str, sorted(load for _, loads in chip_run.chosen(pm, [s for s in steps if s["where"] == "crossbars"]) for load in loads))), between=between / 1e6,
         but=", except the operations that `CHECKS.md` lists as not in the bitstream yet" if missing else "",
         s0=SETTINGS[0], s1=SETTINGS[1], s2=SETTINGS[2], addr=ADDRESS, todo=open_points(prog), sample="" if not rep.get("sample", {}).get("loads") else

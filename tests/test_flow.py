@@ -201,6 +201,8 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     assert "the team has given none for this model" in checks and "SOFTMAX" in checks                 # said, never counted as right
     import hashlib
     assert hashlib.sha256((tmp_path / "hardware" / "2_crossbar_weights.bin").read_bytes()).hexdigest() + "  2_crossbar_weights.bin" in readme
+    from x2c.paths import ROOT
+    assert f"commit `{json.loads((ROOT / 'config' / 'external_repos.json').read_text())['sky130-reram-fpga']['commit'][:7]}`" in readme
     top = checks.splitlines()[2]                                                                      # START_HERE.md shows this line
     assert not r["final"] and "NOT the final files" in readme and top.startswith("**NOT FINAL YET:**" if r["ok"] else "**NO:**")      # its softmax waits for A2's circuit
     assert not r["ok"] or ("matmul8" in top) == (model == MNIST) and r["summary"].startswith("NOT FINAL YET")                          # MobileNet: a MEAN, too
@@ -651,7 +653,7 @@ def test_a_reserved_word_is_told_to_a2_not_found_later():
 
 
 def test_a2_s_stored_circuits_are_right_for_yolo26n(tmp_path, monkeypatch):
-    """The circuits in agent_store/a2 are A2's (table8: run 3 of 3 - Run a model, 2026-12-23): every input of YOLO26n's own operations."""
+    """The circuits in agent_store/a2 are A2's (table8: run 3, matmul8: run 4 of "3 · Run a model"): every input of YOLO26n's own operations."""
     import shutil
     from x2c import paths
     from x2c.verification import gap_circuits as G
@@ -659,10 +661,10 @@ def test_a2_s_stored_circuits_are_right_for_yolo26n(tmp_path, monkeypatch):
         pytest.skip("needs Icarus Verilog")
     monkeypatch.setenv("X2C_AGENT_STORE", str(paths.ROOT / "agent_store"))
     rows, use = G.provide(_yolo_or_skip(), tmp_path)
+    assert [r["circuit"] for r in rows] == ["matmul8", "table8"]
+    beside = {423, 139, 323, 400, 413}                            # an index, softmax and top-k: checked here, computed on the simulated chip, not in the chain
     for r in rows:
-        stored = (paths.ROOT / "agent_store" / "a2" / f"{r['circuit']}.v").is_file()
-        assert r["ok"] == stored and not r["tries"] and all((i in use) == stored for i in r["ops"] if i != 423)      # (423 makes an index: checked, not in the chain)
-        assert stored or r["circuit"] == "matmul8"                # not written yet: the next run with a real model does it
+        assert r["ok"] and not r["tries"] and {i for i in r["ops"] if i not in use} <= beside, r
 
 
 class _Says:
@@ -729,6 +731,22 @@ def test_the_design_team_keeps_the_smallest_right_circuit(tmp_path, monkeypatch)
     assert any("refused by the checker" in t["did"] for t in r["talk"]) and {t["agent"] for t in r["talk"]} == {"A1", "A2", "A3", "A4"}
     page = (tmp_path / "TEAM.md").read_text()
     assert "**(best)**" in page and "none broke it" in page and json.loads((tmp_path / "team.json").read_text())["best"] == r["best"]
+
+
+def test_the_agents_page_counts_work_in_the_design_team():
+    """Run 4 said "not used" for A1, A3 and A4, although they planned, explained and attacked in the design team."""
+    from x2c.agents import circuit_team as CT
+    from x2c.agents import flow_page as AP
+    talk = [{"agent": a, "model": m, "did": "x", "cost_usd": 0.01, "log": f"r1_{a.lower()}.jsonl"} for a, m in (("A1", "gpt"), ("A2", "nemotron"), ("A4", "gpt"), ("A4", "gpt"))]
+    who = {k: AP.unused("nothing to do") for k in ("A1", "A3", "A4", "fix")}
+    who["A2"] = CT.agents_page_entry([{"circuit": "matmul8", "team": {"talk": talk}}], "right")
+    for k in ("A1", "A3", "A4"):
+        AP.in_the_team(who[k], [t for t in talk if t["agent"] == k])
+    rows = {r.split(" | ")[0].strip("| "): r for r in AP.page(who, "openrouter").splitlines() if r.startswith("| ")}
+    assert "USED in the design team, 2 turn(s): `r1_a4.jsonl`. Its own job was not needed: nothing to do | gpt |" in rows["A4"] and "USED in the design team, 1 turn(s)" in rows["A1"]
+    assert "not used: nothing to do" in rows["A3"] and "not used" in rows["fix"]
+    assert "USED      in the design team, 1 turn(s)" in AP.line("A1", who["A1"]) and "NOT USED" in AP.line("A3", who["A3"])
+    assert "4 turn(s) of the design team; cost $0.0400" in AP.line("A2", who["A2"]) and "design `matmul8`" in AP.page(who, "openrouter")
 
 
 def test_the_design_team_through_the_real_client(tmp_path, monkeypatch):
