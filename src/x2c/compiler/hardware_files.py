@@ -32,7 +32,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -233,10 +232,26 @@ def layer_sums(rec, cells, u, hw):
     return y
 
 
+def programs(steps):
+    """The text of the programs that the model needs (softmax, top-k, a byte from an index), as they ran on the simulated chip."""
+    import inspect
+
+    from x2c.compiler import efpga_programs as P
+    need = [f for does, f in {"SOFTMAX": P.softmax, "TOPK": P.topk, "LOOKUP": P.lookup}.items() if any(p["does"] == does for s in steps if s["where"] == "efpga" for _, p in F.pieces(s))]
+    if not need:
+        return {}
+    how = ("Python. u.TAB(argument, data), u.E(argument, data), u.LUT(argument), u.MAX1(argument), u.MAX(argument), u.SUB(data, argument), u.MAC1(data, argument) and "
+           "u.MAC(data, argument) are one command each. u.C(k, i, data) and u.M(k, i, data): argument 4 k + i. u.FIN(k): argument k. u.SUM(k): argument 16 + k, 4 bytes "
+           "come back. u.table(t): 256 TAB. u.load(u.C or u.M, k, bytes): 4 commands. four(v): v as 4 bytes, low byte first. Every byte is 0..255. "
+           "p: the operation's entry below, its planes, pages and exp in the order of TAB's argument. Everything else is a list in the memory.")
+    return {"how_to_read": how, "ZERO": P.ZERO, "ONE": P.ONE, "SAME": "table[i] = i", "FITS": "table[128] = ONE, every other entry ZERO",
+            **{f.__name__: inspect.getsource(f).splitlines() for f in (P.setup, *need)}}
+
+
 def write_numbers(g, folder):
     """efpga_numbers.json: for every operation of the model, in order, where it runs and the numbers the eFPGA needs for it."""
     steps = F.plan(g)
-    (Path(folder) / NUMBERS).write_text(json.dumps({"file": NUMBERS, "for": BITSTREAM, "where": F.WHERE, "commands": F.COMMANDS, "pins": F.PINS,
+    (Path(folder) / NUMBERS).write_text(json.dumps({"file": NUMBERS, "for": BITSTREAM, "where": F.WHERE, "commands": F.COMMANDS, "pins": F.PINS, "programs": programs(steps),
                                                     "operations": F.to_json(steps)}, separators=(",", ":"), default=int), encoding="utf-8")
 
 
@@ -272,13 +287,23 @@ def every_layer(g, pm, cells, steps, it, hw):
 
 
 def every_operation(g, steps, it):
-    """Every operation that the eFPGA does without the crossbars, with the numbers file, on TFLite's own inputs. One row each."""
+    """Every operation that the eFPGA does without the crossbars, with the numbers file, on TFLite's own inputs. One row each. edges: softmax
+    values that differ by 1 because TFLite's 32-bit real numbers round an exact half the other way (verification/tflite.rounding_edges)."""
     import x2c.verification.tflite as T
-    rows, by_index = [], {op.index: op for op in g.ops}
+    rows, by_index, kept = [], {op.index: op for op in g.ops}, F.held(g, steps, it.get_tensor)
     for s in (s for s in steps if s["where"] == "efpga"):
-        ref = np.asarray(it.get_tensor(s["out"]))
-        y = F.run(s, T._inputs(g, by_index[s["op"]], it.get_tensor)).reshape(ref.shape)
-        rows.append({"op": s["op"], "type": s["type"], "does": s["does"], "needs": s.get("needs"), "values": int(ref.size), "differ": int((y != ref).sum())})
+        op = by_index[s["op"]]
+        ins = [kept.get(i, v) for i, v in zip(op.inputs, T._inputs(g, op, it.get_tensor))]
+        y, edges = F.run(s, ins), 0
+        got = [(y, s["out"])] if s["does"] != "TOPK" else [(y[1], s["places"])] + [(y[0], s["out"])] * (g.tensors[s["out"]].dtype == "int8")
+        values = differ = 0
+        for v, t in got:
+            ref = np.asarray(it.get_tensor(t))
+            v = v.astype(np.uint8) if s.get("gives") == "indexes" else v                                 # they come out as bytes
+            values, differ = values + ref.size, differ + int((v.reshape(ref.shape) != ref).sum())
+        if s["does"] == "SOFTMAX" and differ and T.rounding_edges(g, op, ins, y, np.asarray(it.get_tensor(s["out"])))[0]:
+            edges, differ = differ, 0
+        rows.append({"op": s["op"], "type": s["type"], "does": s["does"], "needs": s.get("needs"), "values": int(values), "differ": differ, "edges": edges})
     return rows
 
 
@@ -349,7 +374,6 @@ def bitstream(folder, log, slot=None):
     """Build the eFPGA's bitstream (x2c build), audit it bit for bit, measure its speed, copy it. slot: agent A2's circuit for the
     matrix product; if the design is too big or too slow with it, the slot stays empty. Returns its facts; "error" if not built."""
     from x2c import paths
-    from x2c.chip.fabric import _fmax
     for tool in ("yosys", "nextpnr-generic"):
         if not shutil.which(tool):
             return {"error": f"{tool} is not on PATH (OSS CAD Suite)"}
@@ -358,14 +382,12 @@ def bitstream(folder, log, slot=None):
     d, no = paths.ROOT / "chip_build" / F.DESIGN, None
     Path(log).write_text("", encoding="utf-8")
     for use in ([slot, None] if slot else [None]):
-        with open(log, "a", encoding="utf-8") as f:
-            subprocess.run([sys.executable, "-m", "x2c", "build", "--name", F.DESIGN, "--top", F.DESIGN, *map(str, F.sources(use, paths.ROOT / "chip_build" / "pinned"))], cwd=paths.ROOT, stdout=f, stderr=f)
-        rep = json.loads((d / "flow_report.json").read_text(encoding="utf-8")) if (d / "flow_report.json").is_file() else {}
-        a, mhz = rep.get("bitstream_audit") or {}, _fmax(d)
+        rep, mhz, tries = F.build(F.DESIGN, F.DESIGN, F.sources(use, d.parent / "pinned"), d.parent, CLOCK_MHZ, log)
+        a = rep.get("bitstream_audit") or {}
         bad = (f"the build failed ({rep.get('failure') or rep.get('status') or 'no report'})" if rep.get("status") != "ok" else
                "the audit of the bits failed" if not a.get("structural_ok") or a.get("missing") or a.get("unexplained") else
                "the placed design uses the chip's two crossbars the wrong way round" if swapped(d) is not False else
-               f"it reaches only {mhz} MHz, the project clock is {CLOCK_MHZ}" if not mhz or mhz < CLOCK_MHZ else None)
+               f"it reaches only {max((t['mhz'] or 0 for t in tries), default=0)} MHz in {len(tries)} placements, the project clock is {CLOCK_MHZ}" if not mhz or mhz < CLOCK_MHZ else None)
         if not bad:
             break
         no = bad
@@ -374,18 +396,24 @@ def bitstream(folder, log, slot=None):
     shutil.copy2(d / f"{F.DESIGN}.bit", Path(folder) / BITSTREAM)
     shutil.copy2(d / "design.pcf", Path(folder) / "pins.pcf")
     used = {k: f"{v['used']}/{v['available']}" for k, v in rep["utilisation"].items() if v["used"]}
-    return {"bytes": rep["bitstream_bytes"], "audited_bits": f"{a['set_bits']}/{a['required_bits']}", "design": F.DESIGN, "mhz": round(mhz, 2), "used": used,
+    return {"bytes": rep["bitstream_bytes"], "audited_bits": f"{a['set_bits']}/{a['required_bits']}", "design": F.DESIGN, "mhz": round(mhz, 2), "placements": tries, "used": used,
             "slot": use is not None, "slot_refused": no if slot and use is None else None}
 
 
 README = """# The two files for the chip: {name}
 
+**{state}**
+
 | | File | Goes into | What it is |
 |---|---|---|---|
-| 1 | `{bit}` ({bits} bytes) | the eFPGA (digital), over the chip's SPI pins: from a flash at power-up (`fpga_mode` = 0) or from a host (`fpga_mode` = 1). `fpga_config_configured` = 1 when it is in | sends the inputs to the crossbars, adds up their columns and computes everything after them: bias, requantization, SiLU, ADD, tables, maximum. The same for every model |
+| 1 | `{bit}` ({bits} bytes) | the eFPGA (digital), over the chip's SPI pins: from a flash at power-up (`fpga_mode` = 0) or from a host (`fpga_mode` = 1). `fpga_config_configured` = 1 when it is in | sends the inputs to the crossbars, adds up their columns and computes everything after them: bias, requantization, SiLU, ADD, tables, maximum{more}. The same for every model |
 | 2 | `{wts}` ({mb:.1f} MB) | the cells of the two 32 x 32 crossbars (analog), with your Wishbone tool | {name}'s weights: {writes:,} cell writes in {loads:,} loads |
 
-Are they right? See `CHECKS.md`.
+How they were checked: `CHECKS.md`. Made by {made}. A copy is complete when its SHA-256 is the same:
+
+```text
+{prints}
+```
 
 ## The order
 
@@ -395,7 +423,8 @@ Are they right? See `CHECKS.md`.
 4. Steps 2 and 3 with the next loads.
 
 What goes through the eFPGA's pins in step 3: `weights_map.json` (for every load: which input byte feeds each row, which output each
-column is) and `efpga_numbers.json` (for every operation of the model: the eFPGA's command and its numbers). `pins.pcf` names the pins.
+column is) and `efpga_numbers.json` (for every operation of the model: the eFPGA's command and its numbers; `programs` in it: the commands of
+the operations that take many per value, like softmax). `pins.pcf` names the pins.
 
 ## File 2, the input of the Wishbone tool
 
@@ -449,6 +478,12 @@ About {sec:,.0f} s per input at {mhz} MHz (x2c's estimate: crossbars {xsec:,.0f}
 """
 
 
+def fingerprints(folder):
+    """The two files' SHA-256, one line each, as `sha256sum` prints them."""
+    import hashlib
+    return "\n".join(f"{hashlib.sha256((Path(folder) / n).read_bytes()).hexdigest()}  {n}" for n in (BITSTREAM, WEIGHTS) if (Path(folder) / n).is_file())
+
+
 def open_points(prog):
     """What the hardware team must still decide or connect, read from the chip repository where it can be."""
     from x2c.chip.flow import ChipRepo, ChipRepoError
@@ -467,6 +502,19 @@ def open_points(prog):
     out.append("**The settings words and the pulse** are the values of the chip team's test benches. Are they right for the real cells?")
     out.append(f"**Wear.** With 2 crossbars one input rewrites a cell up to {prog['writes_per_cell_max']:,} times. How many writes does a cell survive?")
     return "\n".join(f"{i}. {t}" for i, t in enumerate(out, 1))
+
+
+def verdict(r):
+    """(may both files go to the hardware team?, why): final = every check passed and every operation of the model is in them."""
+    waits = sum(k for _, k, _ in r["missing"])
+    if not r["ok"]:
+        return False, "a check failed (see the rows below). Do not hand these files over"
+    if waits:
+        need = [why for *_, why in r["missing"]]
+        return False, (f"every check passed, but {waits} of the model's {r['counts']['ops']} operations are not in the bitstream yet: "
+                       + ("they wait for one circuit, `" + F.SLOT + "`, which agent A2 writes (run again with agents = openrouter). " if all(F.SLOT in why for why in need) else "see the list below. ")
+                       + f"`{WEIGHTS}` will stay as it is; `{BITSTREAM}` will change")
+    return True, f"every check passed, and all {r['counts']['ops']} operations of the model are in them"
 
 
 def not_in_the_bitstream(steps, slot):
@@ -494,16 +542,21 @@ def checks_page(name, r):
     total, bad = sum(x["weights"] for x in rows), sum(x["weights_wrong"] for x in rows)
     exact, here = sum(x["differ"] == 0 for x in rows), sum(x["in_the_efpga"] for x in rows)
     alone = [x for x in r["operations"] if b.get("slot") or not x["needs"]]
-    L = [f"# Are the two files right? {name}", "", f"**{'Yes: every check passed.' if r['ok'] else 'NO: see the rows below.'}** The files were read back from disk; nothing was taken from memory.", "",
+    final, why = verdict(r)
+    L = [f"# Can the two files go to the hardware team? {name}", "", f"**{'YES, THEY ARE FINAL' if final else 'NOT FINAL YET' if r['ok'] else 'NO'}:** {why}.", "",
+         "The files were read back from disk; nothing was taken from memory.", "",
          f"## File 1, the bitstream: `{BITSTREAM}`", "", "| Question | How | Answer |", "|---|---|---|",
          f"| What does it compute? | each of the model's {n['ops']} operations looked up (`{NUMBERS}`) | **{n['in_the_bitstream']}** operations with what the crossbars add up: bias, requantization, activation, "
-         f"ADD, SUB, tables, maximum. {n['memory']} only move bytes. **{sum(k for _, k, _ in r['missing'])}** are not in it yet: listed below |",
+         f"ADD, SUB, tables, maximum" + (", matrix products, softmax, top-k" if b.get("slot") else "") + f". {n['memory']} only move bytes. "
+         + (f"**{sum(k for _, k, _ in r['missing'])}** are not in it yet: listed below |" if r["missing"] else "**None is missing** |"),
          f"| Does its arithmetic equal TFLite's? | every value of this run, computed the way the circuit does it | {yes(all(x['differ'] == 0 for x in alone))}: "
-         f"{sum(x['differ'] == 0 for x in alone)} of {len(alone)} operations without crossbars, {sum(x['values'] - x['differ'] for x in alone):,} of {sum(x['values'] for x in alone):,} values (the layers: file 2 below) |"]
+         f"{sum(x['differ'] == 0 for x in alone)} of {len(alone)} operations without crossbars, {sum(x['values'] - x['differ'] for x in alone):,} of {sum(x['values'] for x in alone):,} values"
+         + (f" ({sum(x['edges'] for x in alone)} softmax value(s) lie on an exact half that TFLite's 32-bit real numbers round the other way)" if any(x["edges"] for x in alone) else "")
+         + " (the layers: file 2 below) |"]
     if "error" in b:
         L.append(f"| Was it built? | Yosys, nextpnr, the chip's bit_gen | **NO**: {b['error']} |")
     else:
-        L += [f"| Does it fit, and is it fast enough? | the chip's own build tools | {yes(True)}: {b['used'].get('FABULOUS_LC', '?').replace('/', ' of ')} logic cells, {b['used'].get('IOBUF', '?').replace('/', ' of ')} pins, {b['mhz']} MHz (it needs {CLOCK_MHZ}) |",
+        L += [f"| Does it fit, and is it fast enough? | the chip's own build tools | {yes(True)}: {b['used'].get('FABULOUS_LC', '?').replace('/', ' of ')} logic cells, {b['used'].get('IOBUF', '?').replace('/', ' of ')} pins, {b['mhz']} MHz (it needs {CLOCK_MHZ}{'; placement ' + str(len(b['placements'])) + ' reached it' if len(b['placements']) > 1 else ''}) |",
               f"| Does each block of the design sit on its own crossbar? | read from the placed design: file 2 writes block 0's weights into the chip's crossbar 0 | {yes(True)} |",
               f"| Is every bit right? | each bit that is 1 decoded and compared with what the placed design needs, none missing, none extra | {yes(True)}: {b['audited_bits']} bits |",
               "| Does the chip accept this file? | it is put into an SPI flash and the chip boots from it (the chip's own boot logic, SPI and loader Verilog); then the configuration memory of every tile is read | "
@@ -538,7 +591,8 @@ def checks_page(name, r):
             L.append(f"| Are they the team's **embedding values**? | the chip's finished values of layer 1 as real numbers | {yes(q['max_diff_in_int8_steps'] <= 1.5)}: {q['values']} values, largest difference {q['max_diff_in_int8_steps']} of one INT8 step |")
         if ops:
             L.append(f"| Does it do the other operations? | real values of every operation without crossbars through the eFPGA's pins, compared with TFLite | {yes(all(o['right'] == o['values'] for o in ops))}: "
-                     f"{sum(o['right'] == o['values'] for o in ops)} of {len(ops)} operations, {sum(o['right'] for o in ops)} of {sum(o['values'] for o in ops)} values |")
+                     f"{sum(o['right'] == o['values'] for o in ops)} of {len(ops)} operations, {sum(o['right'] for o in ops)} of {sum(o['values'] for o in ops)} values"
+                     + (f", and {sim['steps']['right']:,} of {sim['steps']['values']:,} answers in between (softmax, top-k and index tables take many commands)" if sim["steps"]["values"] else "") + " |")
     trouble = [f"file 2, layer {x['layer']} ({x['name']}): {t}" for x in rows for t in x["first_wrong"]]
     trouble += [f"operation {x['op']} ({x['type']}): {x['differ']:,} of {x['values']:,} values differ from TFLite" for x in r["operations"] if x["differ"]]
     trouble += [f"file 1: {t}" for t in load.get("first_wrong", [])]
@@ -577,7 +631,10 @@ def efpga_seconds(g, pm, steps):
         if s["where"] == "efpga":
             n = int(np.prod(g.tensors[s["out"]].shape))
             clocks += n * (2 + F.clocks(s["e"], 3) if s["does"] in ("ADD", "SUB") else 2 if s["does"] == "LUT" else 0)
-            if s["does"] == "MAX":
+            if s["does"] in ("SOFTMAX", "TOPK", "LOOKUP", "PARTS"):
+                shape = g.tensors[s["in"][0]].shape
+                clocks += sum(F.many_clocks(p, [p["to"] - p["from"] if cut and d == s["axis"] else v for d, v in enumerate(shape)]) for cut, p in F.pieces(s) if p["does"] in ("SOFTMAX", "TOPK", "LOOKUP"))
+            elif s["does"] == "MAX":
                 clocks += 2 * (n * int(np.prod(s["window"])) if "window" in s else int(np.prod(g.tensors[s["in"][0]].shape)))
             elif s["does"] == "MAC":
                 a = g.tensors[s["in"][0]].shape
@@ -626,7 +683,9 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
     r["ok"] = (bad == 0 and exact == len(rows) and all(x["differ"] == 0 for x in operations) and "error" not in bit and rep["ok"] is True and load["ok"] is not False and all(map(fits, emb)))
     seen = [f"layer {e['layer']} = the team's embedding values (largest difference {e['max_diff_in_int8_steps']} INT8 steps)" if e.get("match") else
             f"layer {e['layer']}: embedding values {'NOT met' if 'match' in e else 'not checked: ' + e['error'][:80]}" for e in emb]
-    r["summary"] = (f"{WEIGHTS} ({prog['bytes'] / 1e6:.1f} MB): {'every weight right' if not bad else f'{bad} weights WRONG'}, {exact}/{len(rows)} layers equal TFLite"
+    r["final"], why = verdict(r)
+    r["summary"] = (("FINAL, ready for the hardware team. " if r["final"] else "NOT FINAL YET: " + why.replace("`", "") + ". " if r["ok"] else "")
+                    + f"{WEIGHTS} ({prog['bytes'] / 1e6:.1f} MB): {'every weight right' if not bad else f'{bad} weights WRONG'}, {exact}/{len(rows)} layers equal TFLite"
                     + "".join(f", {t}" for t in seen) + f". {BITSTREAM}: "
                     + (f"NOT BUILT: {bit['error']}" if "error" in bit else f"{counts['in_the_bitstream']} of {counts['ops']} operations in it ({counts['memory']} only move bytes, {sum(k for _, k, _ in missing)} not yet), "
                        f"{bit['used'].get('FABULOUS_LC')} cells, {bit['mhz']} MHz, {bit['audited_bits']} bits audited, "
@@ -635,8 +694,9 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
     (folder / "CHECKS.md").write_text(checks_page(name, r), encoding="utf-8")
     between = max((int(np.prod(g.tensors[s["out"]].shape)) for s in steps if g.tensors[s["out"]].dtype == "int8"), default=0)
     xsec, usec = prog["estimated_seconds_per_input"], efpga_seconds(g, pm, steps)
+    run = os.environ.get("GITHUB_RUN_NUMBER") and f"GitHub run {os.environ['GITHUB_RUN_NUMBER']} with the code version `{os.environ.get('GITHUB_SHA', '?')[:7]}`"
     (folder / "README.md").write_text(README.format(
-        name=name, bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
+        made=run or "a run outside GitHub", prints=fingerprints(folder), name=name, more=", matrix products, softmax, top-k" if bit.get("slot") else "", state="These are the final files for this model." if r["final"] else "NOT the final files: " + why + ".", bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
         mb=prog["bytes"] / 1e6, sec=xsec + usec, xsec=xsec, usec=usec, mhz=CLOCK_MHZ, tested=", ".join(map(str, sorted(load for _, loads in chip_run.chosen(pm, [s for s in steps if s["where"] == "crossbars"]) for load in loads))), between=between / 1e6,
         but=", except the operations that `CHECKS.md` lists as not in the bitstream yet" if missing else "",
         s0=SETTINGS[0], s1=SETTINGS[1], s2=SETTINGS[2], addr=ADDRESS, todo=open_points(prog), sample="" if not rep.get("sample", {}).get("loads") else

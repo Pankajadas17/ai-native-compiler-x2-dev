@@ -359,10 +359,20 @@ def _out(g, i, x):
 
 
 # ---------------------------------------------------------------- arithmetic
+def _plain(g, op, a, b):
+    """The two inputs of an ADD, SUB or MUL without a scale: whole numbers, or real numbers as TFLite computes them (float32)."""
+    if g.tensors[op.outputs[0]].dtype != "float32":
+        return a.astype(np.int64), b.astype(np.int64)
+    if op.options.get("activation") not in (None, "NONE"):
+        raise NotImplementedError(f"op {op.index}: {op.type} of real numbers with an activation")
+    return a.astype(np.float32), b.astype(np.float32)
+
+
 def _mul(g, op, a, b):
     o = op.outputs[0]
     if g.tensors[o].dtype != "int8":
-        return [_out(g, o, a.astype(np.int64) * b.astype(np.int64))]
+        a, b = _plain(g, op, a, b)
+        return [_out(g, o, a * b)]
     (sa, za), (sb, zb), (so, zo) = _q(g, op.inputs[0]), _q(g, op.inputs[1]), _q(g, o)
     M, s = quantize_multiplier(np.float64(sa) * np.float64(sb) / np.float64(so))
     prod = (a.astype(np.int64) - za) * (b.astype(np.int64) - zb)
@@ -373,7 +383,8 @@ def _mul(g, op, a, b):
 def _add_sub(g, op, a, b, sign):
     o = op.outputs[0]
     if g.tensors[o].dtype != "int8":
-        return [_out(g, o, a.astype(np.int64) + sign * b.astype(np.int64))]
+        a, b = _plain(g, op, a, b)
+        return [_out(g, o, a + sign * b)]
     (sa, za), (sb, zb), (so, zo) = _q(g, op.inputs[0]), _q(g, op.inputs[1]), _q(g, o)
     left = 20
     twice = 2 * max(np.float64(sa), np.float64(sb))

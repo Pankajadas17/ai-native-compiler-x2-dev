@@ -292,13 +292,28 @@ host fills, so the bitstream is the same for every model.
 Inside are two circuits that agent A2 writes: the table memory `table8` (`agent_store/a2`), and in the **slot** `matmul8`, which is
 missing so far (`matmul8_blank.v` keeps its place and synthesis removes it).
 
+**Softmax, top-k and the end of a detection model have no circuit of their own.** They are programs of the commands above
+(`src/x2c/compiler/efpga_programs.py`; their text is in `efpga_numbers.json`). The memory outside only sends bytes and keeps answers; the
+commands are the same whatever the values are.
+
+| Program | Steps | Clocks |
+|---|---|---:|
+| `softmax` (a row of n) | the largest value (MAX); d = how far each value is below it (SUB); exp(-d) as 31-bit whole numbers, one byte at a time from a table, added up (LUT, MAC, SUM) = S; 1/S bit by bit: try a bit of M, FIN says if S x M still fits (31 rounds); the answer for each of the 256 possible d (FIN); one LUT per value | 46,636 for n = 400 |
+| `topk` | one round for every value a byte can have, 127 down to -128: the table says 1 for it, MAC counts, the count is the place in the list. Equal values keep their order, as in TFLite | 2,816 per value |
+| `lookup` | a byte from an index: one table for every value of its high byte | 2 per value and table |
+
+Indexes and real numbers stay what they come from: DEQUANTIZE is the same byte, and an index is an index. What the model computes from
+one of them (a remainder, a scale, a comparison) is a function of that one value, so `efpga.Numbers` works it out for every value it can
+have and the eFPGA reads it from a table when a byte is needed again. Index arithmetic that gives every index back unchanged
+((i + n) mod n) is nothing to do.
+
 | Check | Result |
 |---|---|
-| the arithmetic vs TFLite, all of YOLO26n's values | 102 layers (17,505,600) and 38 operations (4,901,500): 0 differ |
-| Verilog vs the Python model: random layers, exact halves in both roundings, INT32 extremes, the clock count of every command (`tests/test_efpga.py`) | exact; 5 planted bugs each caught |
+| the arithmetic vs TFLite, all of YOLO26n's values | 102 layers (17,505,600) and 45 operations (5,544,800): 0 differ |
+| Verilog vs the Python model: random layers, exact halves in both roundings, INT32 extremes, the clock count of every command, the three programs (`tests/test_efpga.py`) | exact; 5 planted bugs each caught |
 | chip build, slot empty | 1,521 of 2,160 cells, 26 of 36 RAM, 4 of 18 multipliers, 36 of 36 pins, 16.9 MHz (needs 14) |
-| chip build, a throw-away circuit in the slot | 1,712 cells, 5 multipliers, 14.0 MHz |
-| the real bitstream on the simulated chip (`x2c flow --hardware`) | 680 of 680 answers; with the throw-away circuit 688 of 688 |
+| chip build, a throw-away circuit in the slot | 1,712 cells, 5 multipliers, 13.5 to 15.2 MHz in 6 placements (`efpga.build` takes the first that reaches 14) |
+| the real bitstream on the simulated chip (`x2c flow --hardware`) | every answer right; with the throw-away circuit 7,437 of 7,437, softmax and top-k with every step in between |
 
 **The two crossbars are not interchangeable.** To nextpnr they are the same kind of block, and in the first build it put the design's
 crossbar 0 on the chip's crossbar 1. The engine alone cannot notice (it writes and computes on the same one), but the weights come in

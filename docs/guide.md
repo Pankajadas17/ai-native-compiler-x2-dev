@@ -768,8 +768,8 @@ stage `x2-backends`; without `BM_X1_REPO` the team's model is listed as "not ava
 Two styles of `CrossbarArray` exist and both plug in: **signed** (`program_weights` takes `(input_size, output_size // 2)`
 integers, differential columns, 4-bit banks: `Benchmarking/PE`, `Yolo26_INT8_mac`, `Deep_gate`) and the older
 **unsigned** one (`(input_size, output_size)` values >= 0: `Benchmarking/Neuromorphic_complier`), which x2c runs as a
-positive and a negative pass. The style is found by trying both. Checked on 2026-12-04 against every copy in branches
-`kanna` (8c3934f, newest, 2026-12-01), `sudhanshu` (e720239, 2026-06-25) and `jintao` (91c4e43, 2026-05-14): all exact.
+positive and a negative pass. The style is found by trying both. Checked on 2026-12-04 against every copy in the team's three
+branches (commits 8c3934f, newest, 2026-12-01; e720239, 2026-06-25; 91c4e43, 2026-05-14): all exact.
 `tests/stubs/team_crossbar.py` and `team_crossbar_unsigned.py` stand in for them in the tests.
 
 ### Measured fabric costs
@@ -838,7 +838,7 @@ Evidence level: the report's numbers from the Python X2 model; NOT RTL, NOT sili
 
 | File | Goes into | What it does |
 |---|---|---|
-| `1_efpga_bitstream.bit` | the eFPGA (digital), over the chip's SPI pins, first: the crossbars get their clock from the eFPGA | sends the inputs to the crossbars, adds up their columns and computes **everything that comes after them**: parts of a split sum, bias, requantization, SiLU, ADD, SUB, tables, maximum. The same for every model |
+| `1_efpga_bitstream.bit` | the eFPGA (digital), over the chip's SPI pins, first: the crossbars get their clock from the eFPGA | sends the inputs to the crossbars, adds up their columns and computes **everything that comes after them**: parts of a split sum, bias, requantization, SiLU, ADD, SUB, tables, maximum; with agent A2's circuit also matrix products, softmax and top-k. The same for every model |
 | `2_crossbar_weights.bin` | the 32 x 32 crossbars' cells (analog), with the hardware team's Wishbone tool | the model's weights as 0 and 1, as the words that the crossbar's port takes |
 
 The crossbars multiply and add; every other calculation is the eFPGA's. The design is `hardware/rtl/x2_engine3.v`: the engine
@@ -848,6 +848,11 @@ loads: `efpga_numbers.json` has them for every operation of the model ([how it w
 `hardware/README.md` explains the files to the hardware team. Nobody had a format for the weights file, so it sets one: the words of the
 crossbar's own Wishbone port, load by load, and the steps the tool does with them. `wishbone_sample.bin` is a small file in this format, to
 build and test the tool with; `wishbone_sample.csv` says word by word what the tool must send and what the simulated crossbar answered.
+
+**Can they go to the hardware team?** The first line of `hardware/CHECKS.md`, of `START_HERE.md` in the download and of the hardware team's
+README says it: **FINAL** = every check passed and every operation of the model is in the files. **NOT FINAL YET** = every check passed, but some
+operations still wait for a circuit (which, and what to run, stands there). NO = a check failed. That README also has the SHA-256 of the
+two files, to see that a copy is complete.
 
 Every run reads the two files back from disk and answers these questions in `hardware/CHECKS.md`:
 
@@ -864,11 +869,12 @@ Every run reads the two files back from disk and answers these questions in `har
 | weights | Does it meet the team's embedding values? | requantized, back to real numbers, activation, compared with `config/embeddings/<model>_layer<N>.npy` or `.csv` (N from 0); a new file there is checked by itself |
 | both | Do they work together? | the chip configured by file 1 gets file 2 through the crossbars' ports and every cell is read back; then real pixels go in and finished INT8 values come out (`verification/chip_run.py`): layer 1, a sum in parts, and a few real values of every other operation, all compared with TFLite |
 
-YOLO26n, 24 December 2026: 310 of 440 operations are in the bitstream, 108 only move bytes, 22 are missing (4 matrix products, 2
-softmax, 16 of the final picking of the boxes). 1,521 of 2,160 cells, 36 of 36 pins, 16.9 MHz. 2,400,160 weights, 102 of 102 layers
-(17,505,600 values) and 34 of 34 other operations (4,159,100 values) right; layer 1 meets the team's 1,638,400 embedding values
-(largest difference 0.55 of an INT8 step, what rounding alone gives). On the simulated chip: 4,003 cells written and read back,
-680 of 680 answers right, 162 of them finished values.
+YOLO26n, 26 December 2026: 317 of 440 operations are in the bitstream, 115 only move bytes, 8 wait for one circuit, A2's `matmul8` (4
+matrix products, 2 softmax, 2 top-k); no operation is without a way to compute it. 1,521 of 2,160 cells, 36 of 36 pins, 16.9 MHz.
+2,400,160 weights, 102 of 102 layers (17,505,600 values) and all 45 other operations (5,544,800 values) equal TFLite; layer 1 meets the
+team's 1,638,400 embedding values (largest difference 0.55 of an INT8 step, what rounding alone gives). On the simulated chip: 4,003
+cells written and read back, every answer right. With a throw-away `matmul8` in the slot (not in this repository) the page says FINAL:
+all 440 operations, 1,712 cells, 14.2 MHz, 7,437 of 7,437 answers right.
 
 A check is worth what it catches, so the tests damage the files: one wrong cell, one wrong bit in the `.bit`, a cut file, a
 missing pulse, weights in the wrong row, a wrong multiplier, bias or table (`tests/test_flow.py`), five bugs in the unit's Verilog
@@ -885,11 +891,11 @@ wait in a memory outside the chip; something there must hand them in through the
 | Where | What goes there | YOLO26n |
 |---|---|---:|
 | crossbars, then eFPGA | the layers (CONV_2D, DEPTHWISE_CONV_2D, FULLY_CONNECTED, TRANSPOSE_CONV): the crossbars add up, the eFPGA adds bias, requantizes and applies the activation | 102 |
-| eFPGA, in a layer's table | SiLU (LOGISTIC and MUL) or RELU right after a layer | 174 |
-| eFPGA alone | ADD, SUB, QUANTIZE, LOGISTIC, a MUL by a fixed number, MAX_POOL, REDUCE_MAX | 34 |
-| memory outside the chip | reshape, concat, pad, slice, ...: bytes that only move | 108 |
-| not yet: agent A2 writes the circuit | the matrix product of two changing inputs (BATCH_MATMUL), a MUL of two changing inputs | 4 |
-| not yet | softmax (2); sorting and index arithmetic of the final picking of the boxes (16) | 18 |
+| eFPGA, in another step | SiLU (LOGISTIC and MUL) or RELU right after a layer; index arithmetic that a table does along with the next operation | 178 |
+| eFPGA alone | ADD, SUB, QUANTIZE, LOGISTIC, a MUL by a fixed number, MAX_POOL, REDUCE_MAX, a byte or an index computed from an index | 37 |
+| memory outside the chip | reshape, concat, pad, slice, ...: bytes that only move; DEQUANTIZE (the same byte, read as a real number) | 115 |
+| not yet: agent A2 writes the circuit | the matrix product of two changing inputs (BATCH_MATMUL) 4, softmax 2, top-k 2: all with the same circuit `matmul8` | 8 |
+| not yet | | 0 |
 
     x2c coverage yolo26n
     x2c coverage path/to/model.tflite
@@ -910,14 +916,15 @@ multiplier, in three passes (about 60 clocks per value). The separate blocks sta
     x2c block yolo26n --verify         # each on all 65,536 input pairs with Yosys (about 1 min each)
     x2c block yolo26n --shared         # the shared block with each layer's numbers, in Icarus Verilog
 
-**Time.** x2c's estimate for one YOLO26n picture on the 2 crossbars at 14 MHz: 1,459 s in the crossbars and 201 s in the eFPGA, 157 s
-of them adding the parts of split sums (the longest case: nothing overlaps). Only more crossbars or a faster multiply change that.
+**Time.** x2c's estimate for one YOLO26n picture on the 2 crossbars at 14 MHz: 1,459 s in the crossbars and 212 s in the eFPGA, 157 s
+of them adding the parts of split sums, 5 s softmax, 7 s top-k (the longest case: nothing overlaps). Only more crossbars or a faster
+multiply change that.
 
 
 ## The circuit design team (A1-A4 on one circuit)
 
-`src/x2c/agents/circuit_team.py`. It works when a model needs a circuit that nobody has written (`--llm openrouter`), and
-with `--team` (workflow "3 · Run a model": agents = `openrouter + improve circuits`) it also tries to make the stored circuits smaller.
+`src/x2c/agents/circuit_team.py`. It works when a model needs a circuit that nobody has written, or when the stored one is wrong for
+this model, too slow, or does not fit (`--llm openrouter`), and with `--team` (workflow "3 · Run a model": agents = `openrouter + improve circuits`) it also tries to make the stored circuits smaller.
 
 | Step | Who | What |
 |---|---|---|
@@ -934,10 +941,12 @@ The circuits (`src/x2c/verification/gap_circuits.py`), both part of the design t
 | Circuit | What it does | State |
 |---|---|---|
 | `table8` | the 256-byte table: SiLU and every operation with one changing input | written by A2 on 2026-12-23; in the bitstream |
-| `matmul8` | adds up (a - za) x (b - zb): the matrix product, and the MUL of two changing inputs | **not written yet**: the next run with `agents = openrouter` gives the team this job. Its slot in the design is ready and was tried with a throw-away circuit: all 38 operations right on the simulated chip |
+| `matmul8` | adds up (a - za) x (b - zb): the matrix product, and the MUL of two changing inputs; softmax and top-k add up and count with it | **not written yet**: the next run with `agents = openrouter` gives the team this job. Its slot in the design is ready and was tried with a throw-away circuit: all 45 operations right on the simulated chip |
 
 `matmul8` is measured in its slot of the whole design, because its speed there decides: a design below 14 MHz is not delivered, and
-the slot stays empty (CHECKS.md says so).
+the slot stays empty (CHECKS.md says so). The placer starts from a random place, and with the same circuit it reached 13.5 to 15.2 MHz,
+so the build tries up to 8 placements and takes the first that reaches the clock (it gives up after 3 that are all far below). Four other
+right ways to write it reached 14.3 to 17.5 MHz at the first placement.
 
 Limits: 2 rounds and $1.50 per circuit; it stops early when a round saves less than 3 %. An agent that is down is replaced by
 a default. Logs: `logs/agents/team/<circuit>/TEAM.md`, every version (`.v`) and every full talk (`.jsonl`). With a new circuit

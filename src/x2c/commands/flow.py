@@ -340,7 +340,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         log.step("circuits", None, "this model needs none of the circuits that A2 writes", rep["circuits"], time.time() - t)
     else:
         wrote = [r for r in gaps if any("verified" in x_ for x_ in r["tries"])]
-        said = "; ".join(f"{r['circuit']} ({len(r['ops'])} ops): " + (f"{r['source']}, right for every input" + (f", but too slow ({r['too_slow']})" if r.get("too_slow") else "") if r["ok"] else f"{r['why']}") for r in gaps)
+        said = "; ".join(f"{r['circuit']} ({len(r['ops'])} ops): " + (f"{r['source']}, right for every input" + (f", but {r['unfit']}" if r.get("unfit") else "") if r["ok"] else f"{r['why']}") for r in gaps)
         teams = [r for r in gaps if r.get("team")]
         if teams:
             who["A2"] = CT.agents_page_entry(teams, said)
@@ -470,7 +470,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         t = time.time()
         from x2c.compiler import hardware_files as HF
         h = HF.make(g, m, name, it, hw, out / "hardware", log.dir / "hardware", slot)
-        rep["hardware"] = {k: h[k] for k in ("ok", "summary", "program", "bitstream", "loaded", "counts", "missing", "embeddings", "folder")}
+        rep["hardware"] = {k: h[k] for k in ("ok", "final", "summary", "program", "bitstream", "loaded", "counts", "missing", "embeddings", "folder")}
         log.step("hardware", h["ok"], h["summary"], h, time.time() - t)
         rep["ok"] = h["ok"]
         if not h["ok"]:

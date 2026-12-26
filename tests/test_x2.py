@@ -1735,14 +1735,15 @@ def test_coverage_of_real_models(model, tmp_path, monkeypatch):
     assert [r["op"] for r in rep["rows"]] == [op.index for op in g.ops] and "host" not in page
     assert n["ops"] == n["in_the_bitstream"] + n["memory"] + n["missing"] + n["need_the_slot"]
     if model == "yolo26n":
-        assert n == {"ops": 440, "crossbars": 102, "in_the_bitstream": 310, "memory": 108, "need_the_slot": 4, "missing": 18}
-        assert sum(r["where"] == "fused" for r in rep["rows"]) == 174 and "| 137 | BATCH_MATMUL | **not yet** | waits for agent A2's circuit `matmul8` |" in page
-        assert {r["type"] for r in rep["rows"] if r["needs"]} == {"BATCH_MATMUL"}         # its 4 MULs have a fixed input: a table
+        assert n == {"ops": 440, "crossbars": 102, "in_the_bitstream": 317, "memory": 115, "need_the_slot": 8, "missing": 0}
+        assert sum(r["where"] == "fused" for r in rep["rows"]) == 178 and "| 137 | BATCH_MATMUL | **not yet** | waits for agent A2's circuit `matmul8` |" in page
+        assert {r["type"] for r in rep["rows"] if r["needs"]} == {"BATCH_MATMUL", "SOFTMAX", "TOPK_V2"}      # its 4 MULs have a fixed input: a table
     elif model == "op_mix":                                       # DEQUANTIZE -> ELU -> AVERAGE_POOL_2D on real numbers: no INT8 work
         floats = {op.index for op in g.ops if str(g.tensors[op.outputs[0]].dtype).startswith("float")}
-        assert len(floats) == 3 and all(r["where"] == "missing" and r["why"] == F.PICKING for r in rep["rows"] if r["op"] in floats)
+        assert len(floats) == 3 and {r["type"]: (r["where"], r["why"]) for r in rep["rows"] if r["op"] in floats} == {
+            "DEQUANTIZE": ("memory", None), "ELU": ("missing", F.PICKING), "AVERAGE_POOL_2D": ("missing", F.PICKING)}
     else:
-        assert n["crossbars"] == 53 and {r["type"] for r in rep["rows"] if r["where"] == "missing"} == {"MEAN", "SOFTMAX"}
+        assert n["crossbars"] == 53 and {r["type"] for r in rep["rows"] if r["where"] == "missing"} == {"MEAN"} and n["need_the_slot"] == 1        # its softmax
 
 
 # ---- add8_rescale: TFLite's INT8 ADD with different scales, as an eFPGA block (correct, not worth connecting: G102) ----

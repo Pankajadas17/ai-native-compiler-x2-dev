@@ -199,6 +199,12 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     readme, checks = ((tmp_path / "hardware" / f).read_text() for f in ("README.md", "CHECKS.md"))
     assert r["program"]["cell_bits"] == 1 and "2_crossbar_weights.bin" in readme and "0x30000004" in readme and "efpga_numbers.json" in readme
     assert "the team has given none for this model" in checks and "SOFTMAX" in checks                 # said, never counted as right
+    import hashlib
+    assert hashlib.sha256((tmp_path / "hardware" / "2_crossbar_weights.bin").read_bytes()).hexdigest() + "  2_crossbar_weights.bin" in readme
+    top = checks.splitlines()[2]                                                                      # START_HERE.md shows this line
+    assert not r["final"] and "NOT the final files" in readme and top.startswith("**NOT FINAL YET:**" if r["ok"] else "**NO:**")      # its softmax waits for A2's circuit
+    assert not r["ok"] or ("matmul8" in top) == (model == MNIST) and r["summary"].startswith("NOT FINAL YET")                          # MobileNet: a MEAN, too
+    assert H.verdict({**r, "ok": True, "missing": []})[0] and not H.verdict({**r, "ok": False, "missing": []})[0]
     assert ("wishbone_sample.bin" in readme) == (tmp_path / "hardware" / "wishbone_sample.bin").is_file() == ("error" not in r["bitstream"])
     if "error" in r["bitstream"]:                               # no chip tools here: said plainly, never a pass
         assert not r["ok"] and not (tmp_path / "hardware" / "1_efpga_bitstream.bit").exists() and "**NO**" in checks
@@ -206,7 +212,7 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     sim = r["replay"]
     assert r["ok"] and (tmp_path / "hardware" / "1_efpga_bitstream.bit").stat().st_size == r["bitstream"]["bytes"] and r["bitstream"]["mhz"] >= H.CLOCK_MHZ
     assert sim["reads_equal"] == sim["reads"] > 0 and sim["cells_read_back"] == sim["cells_read_back_right"] >= 1024
-    assert sim["finished"]["values"] > 0 and len(sim["operations"]) == len(r["operations"])
+    assert sim["finished"]["values"] > 0 and len(sim["operations"]) == sum(not x["needs"] for x in r["operations"])
     assert (sim["parts"]["values"] > 0) == (model == MOBILENET)          # MNIST's only split sum has 43 parts: too long to simulate
     assert "**NO**" not in checks and (tmp_path / "hardware" / "first_test.csv").read_text().count("\n") == sim["sums"]["values"] // 2 + 1
     if "bits" in r["loaded"]:                                    # with FABulous: every configuration latch of the chip was read
@@ -277,7 +283,7 @@ def test_yolo26n_on_the_simulated_design(tmp_path, monkeypatch, break_it):
         return
     assert r["ok"] and r["on"].startswith("the design's RTL") and [x["differ"] for x in rows] == [0, 0, 0]
     assert r["layers"] == [1, 3] and r["parts"] == {"values": 54, "right": 54} and r["finished"] == {"values": 162, "right": 162}
-    assert len(r["operations"]) == 34 and {o["type"] for o in r["operations"]} == {"ADD", "SUB", "MUL", "QUANTIZE", "LOGISTIC", "MAX_POOL_2D", "REDUCE_MAX"}
+    assert len(r["operations"]) == 37 and {o["type"] for o in r["operations"]} == {"ADD", "SUB", "MUL", "QUANTIZE", "LOGISTIC", "MAX_POOL_2D", "REDUCE_MAX"}
     _the_data_flow_is_there(r, tmp_path / "logs")
     _the_sample_is_right(r, tmp_path)
     assert r["sample"]["loads"] == 4                                                                      # both crossbars, twice
@@ -515,9 +521,9 @@ def test_yolo26n_s_circuits_for_a2_and_the_judge_equals_the_kernel():
     from x2c.verification import gap_circuits as G
     g = _yolo_or_skip()
     jobs, by_index = G.work_list(F.plan(g)), {o.index: o for o in g.ops}
-    assert {k: [s["op"] for s in v] for k, v in jobs.items()} == {"matmul8": [137, 141, 321, 325], "table8": [138, 159, 195, 322, 359, 360, 389, 417]}
+    assert {k: [s["op"] for s in v] for k, v in jobs.items()} == {"matmul8": [137, 139, 141, 321, 323, 325, 400, 413], "table8": [138, 159, 195, 322, 359, 360, 389, 417, 423]}
     r = np.random.default_rng(0)
-    for s in jobs["matmul8"]:                                    # one row times one column, through the golden function
+    for s in (s for s in jobs["matmul8"] if s["does"] == "MAC"):  # one row times one column, through the golden function
         op = by_index[s["op"]]
         a, b = (r.integers(-128, 128, g.tensors[i].shape).astype(np.int8) for i in op.inputs[:2])
         want = T.execute(g, op, [a, b])[0]
@@ -598,6 +604,7 @@ def test_products_that_are_nearly_right_are_refused():
 def test_a_real_agent_is_called_once_per_model_and_mapping_then_its_work_is_reused(tmp_path, monkeypatch):
     """A new model without a mapping file: A1 and A4 work in the first run; the second run calls no model."""
     import x2c.commands.flow as F
+    from x2c.agents import circuit_team as CT
     from x2c.agents import mapping_tests as MT
     from x2c.compiler import mapping_writer as MW
     asked = []
@@ -606,6 +613,7 @@ def test_a_real_agent_is_called_once_per_model_and_mapping_then_its_work_is_reus
         asked.append(agent)
         return {"A1": MW.MockMappingWriterLLM, "A4": MT.MockMappingTestLLM}[agent]() if agent != "A2" else None
     monkeypatch.setattr(F, "make_llm", fake)
+    monkeypatch.setattr(CT, "real_crew", lambda model=None: None)      # the design team has tests of its own (MNIST's softmax needs matmul8)
     one = F.flow(str(MNIST), llm="openrouter", out=tmp_path / "1")
     assert one["ok"] and asked == ["A1", "A4"] and one["agents"]["A1"]["used"] and one["agents"]["A4"]["used"]
     assert (tmp_path / "1" / "agent_store" / "a4").is_dir() and (tmp_path / "1" / "agent_store" / "a1").is_dir()
@@ -653,7 +661,7 @@ def test_a2_s_stored_circuits_are_right_for_yolo26n(tmp_path, monkeypatch):
     rows, use = G.provide(_yolo_or_skip(), tmp_path)
     for r in rows:
         stored = (paths.ROOT / "agent_store" / "a2" / f"{r['circuit']}.v").is_file()
-        assert r["ok"] == stored and not r["tries"] and all((i in use) == stored for i in r["ops"])
+        assert r["ok"] == stored and not r["tries"] and all((i in use) == stored for i in r["ops"] if i != 423)      # (423 makes an index: checked, not in the chain)
         assert stored or r["circuit"] == "matmul8"                # not written yet: the next run with a real model does it
 
 
@@ -723,6 +731,39 @@ def test_the_design_team_keeps_the_smallest_right_circuit(tmp_path, monkeypatch)
     assert "**(best)**" in page and "none broke it" in page and json.loads((tmp_path / "team.json").read_text())["best"] == r["best"]
 
 
+def test_the_design_team_through_the_real_client(tmp_path, monkeypatch):
+    """The paid run's own agents (real_crew: OpenAI's Agents SDK, each agent its model, a money limit) against an offline stand-in for
+    OpenRouter: an answer without the tool is sent back, a wrong version gets another try, wrong inputs are refused, the cost is counted."""
+    pytest.importorskip("agents")
+    import x2c.agents.llm as h
+    from tests.helpers import FakeModel, calls_so_far, texts_so_far
+    from x2c.agents import circuit_team as CT
+    g, ops, text, _ = _table_job()
+    monkeypatch.setattr(CT, "measure", lambda b, v, w: {"cells": 59, "ram": 16, "multipliers": 0, "pins": 34, "mhz": None})
+    cyc = [{"we": 1, "waddr": 5, "wdata": 9, "x": 5}, {"we": 0, "waddr": 0, "wdata": "0x0", "x": 5}]
+    says = {"chip_room": [("tool", "chip_room", {}), ("text", 'My plan: {"max_cells": 90, "max_pins": 36, "approach": "one memory"}')],
+            "get_spec": [("tool", "get_spec", {}), ("tool", "test_verilog", {"verilog": text.replace("mem[x]", "x")}),
+                         ("tool", "submit_verilog", {"verilog": text.replace("mem[x]", "x")}), ("tool", "submit_verilog", {"verilog": text}), ("text", "It passed.")],
+            "read_result": [("tool", "read_result", {}), ("text", '{"cause": "the memory", "advice": ["keep it"]}')],
+            "read_circuit": [("tool", "read_circuit", {}), ("tool", "try_inputs", {"inputs": [{"we": 1}]}), ("tool", "try_inputs", {"inputs": cyc}),
+                             ("text", '{"broken": false, "summary": "same address"}')]}
+
+    def script(messages, req):
+        tools = {t["function"]["name"] for t in req["tools"]}
+        mine, done = next(v for k, v in says.items() if k in tools), calls_so_far(messages)
+        return ("text", "About 90 cells.") if "chip_room" in tools and not done and not texts_so_far(messages) else mine[len(done)]
+    monkeypatch.setenv("OPENROUTER_API_KEY", "offline")
+    a2 = (h.AGENT_MODELS["A2"], h.AGENT_FALLBACKS["A2"][0])
+    with FakeModel(script, prices={m: (100.0, 100.0) for m in a2}) as fm:
+        monkeypatch.setattr(h, "OPENROUTER_URL", fm.url)
+        r = CT.design("table8", g, ops, CT.real_crew(), tmp_path, rounds=1)
+        asked = {q["model"] for q in fm.requests}
+    assert r["ok"] and r["verilog"] == text and r["best"] == "v1_r1_a2_1" and r["by"] == a2[0] and r["plan"]["max_cells"] == 90 and r["plan"]["by"] == "A1"
+    assert asked == {*a2, *(h.AGENT_MODELS[k] for k in ("A1", "A4"))} and not any(t["error"] for t in r["talk"]) and r["cost_usd"] > 0
+    assert [(t["agent"], t["model"]) for t in r["talk"]] == [("A1", h.AGENT_MODELS["A1"]), ("A2", a2[0]), ("A4", h.AGENT_MODELS["A4"]), ("A2", a2[1])]
+    assert r["attack_inputs"] == 2 and "submissions" in r["talk"][1] and r["talk"][1]["submissions"] == 2
+
+
 def test_an_input_that_a4_finds_rejects_a_version_the_checker_passed(tmp_path, monkeypatch):
     """The checkers are made blind here; a circuit wrong only at address 77 must fall to A4's input, and never be delivered."""
     from x2c.agents import circuit_team as CT
@@ -743,8 +784,9 @@ def test_an_input_that_a4_finds_rejects_a_version_the_checker_passed(tmp_path, m
     assert not alone["ok"] and alone["verilog"] is None and "no version is right" in (tmp_path / "new" / "TEAM.md").read_text()
 
 
-def test_a_circuit_that_is_right_but_too_slow_stays_out_and_is_work_again(tmp_path, monkeypatch):
-    """matmul8 at 12 MHz: not in the bitstream (the clock is 14), and the next run with real models gives it to the team again."""
+def test_a_stored_circuit_that_does_not_do_stays_out_and_is_work_again(tmp_path, monkeypatch):
+    """matmul8 at 12 MHz (the clock is 14), too big to build, or wrong for this model: not in the bitstream, and the next run with real
+    models gives it to the team again."""
     from x2c.agents import circuit_team as CT
     from x2c.agents import store
     from x2c.verification import gap_circuits as G
@@ -753,7 +795,8 @@ def test_a_circuit_that_is_right_but_too_slow_stays_out_and_is_work_again(tmp_pa
     calls = []
     monkeypatch.setattr(CT, "design", lambda block, g, ops, crew, folder, stored, **k: calls.append((block, bool(stored))) or
                         {"verilog": None, "stopped_because": "this test", "best": None, "by": None, "judge": None, "cost_usd": 0, "versions": []})
-    monkeypatch.setattr(G, "_judge", lambda block, text, g, steps: ([{"op": s["op"], "ok": True} for s in steps], {s["op"]: None for s in steps}))
+    right = {"matmul8": True, "table8": True}
+    monkeypatch.setattr(G, "_judge", lambda block, text, g, steps: ([{"op": s["op"], "ok": right[block], "why": "wrong here"} for s in steps], {s["op"]: None for s in steps}))
     g, path = _yolo_or_skip(), tmp_path / "circuits"
     for name, mhz in (("matmul8", 12.0), ("table8", None)):
         store.save("a2", f"{name}.v", f"module {name}; endmodule")
@@ -761,9 +804,14 @@ def test_a_circuit_that_is_right_but_too_slow_stays_out_and_is_work_again(tmp_pa
     rows, _ = G.provide(g, path, log_path=tmp_path, crew=lambda block, stored: {"A2": []})
     assert calls == [("matmul8", True)] and G.for_the_slot(rows, path) is None                      # the fast enough one is not touched
     rows, _ = G.provide(g, path)                                                                    # no real models: reused, and said
-    assert "12.0 MHz" in next(r for r in rows if r["circuit"] == "matmul8")["too_slow"] and G.for_the_slot(rows, path) is None
+    assert "12.0 MHz" in next(r for r in rows if r["circuit"] == "matmul8")["unfit"] and G.for_the_slot(rows, path) is None
+    team = lambda: calls.clear() or G.provide(g, path, log_path=tmp_path, crew=lambda block, stored: {"A2": []})[0]                    # noqa: E731
+    store.save("a2", "matmul8.json", {"size": {"error": "the chip build failed: 2300 of 2160 logic cells"}})
+    assert G.for_the_slot(team(), path) is None and calls == [("matmul8", True)]
     store.save("a2", "matmul8.json", {"size": {"cells": 1, "mhz": 14.5}})
-    assert G.for_the_slot(G.provide(g, path)[0], path) == path / "matmul8.v"
+    assert G.for_the_slot(team(), path) == path / "matmul8.v" and not calls
+    right["matmul8"] = False                                                                        # a model with other numbers finds a bug
+    assert G.for_the_slot(team(), path) is None and calls == [("matmul8", True)]
 
 
 def test_the_team_survives_dead_agents_and_stops_at_its_money(tmp_path, monkeypatch):

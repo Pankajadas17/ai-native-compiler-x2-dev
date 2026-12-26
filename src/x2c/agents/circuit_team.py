@@ -18,7 +18,6 @@ flow then builds the bitstream with the circuit in it (compiler/hardware_files);
 import json
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -40,7 +39,7 @@ def measure(block, verilog, work):
     than the chip, so it is built where it will be, in the slot of the whole design; what the design takes without it is taken off,
     and mhz is the whole design's speed."""
     from x2c import paths
-    from x2c.chip.fabric import _fmax
+    from x2c.compiler import efpga as F
     for tool in ("yosys", "nextpnr-generic"):
         if not shutil.which(tool):
             return {"error": f"not measured: {tool} is not on PATH (OSS CAD Suite)"}
@@ -51,20 +50,16 @@ def measure(block, verilog, work):
     (work / f"{block}.sv").write_text(verilog, encoding="utf-8")
     files, top = [work / f"{block}.sv"], block
     if inside := block == G.MATMUL:
-        from x2c.compiler import efpga as F
         files, top = F.sources(files[0], work / "pinned"), F.DESIGN
     try:
-        r = subprocess.run([sys.executable, "-m", "x2c", "build", "--name", "size", "--top", top, "--out", str(work), *map(str, files)],
-                           cwd=paths.ROOT, capture_output=True, text=True, timeout=900)
+        rep, mhz, tries = F.build("size", top, files, work, CLOCK_MHZ, timeout=900)
     except subprocess.TimeoutExpired:
         return {"error": "the chip build took more than 15 minutes"}
-    f = work / "size" / "flow_report.json"
-    rep = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
     if rep.get("status") != "ok":
-        return {"error": f"the chip build failed: {rep.get('failure') or (r.stderr or r.stdout)[-300:]}"}
+        return {"error": f"the chip build failed: {rep.get('failure')}"}
     u = {k: v["used"] for k, v in rep["utilisation"].items()}
-    out = {"cells": u["FABULOUS_LC"], "ram": u.get("RAM_32x4_2R_1W", 0), "multipliers": u.get("MACC_8x8_20", 0), "pins": u["IOBUF"], "mhz": _fmax(work / "size"),
-           "measured": "alone"}
+    out = {"cells": u["FABULOUS_LC"], "ram": u.get("RAM_32x4_2R_1W", 0), "multipliers": u.get("MACC_8x8_20", 0), "pins": u["IOBUF"],
+           "mhz": max((t["mhz"] for t in tries if t["mhz"]), default=mhz), "placements_tried": len(tries), "measured": "alone"}
     if inside:
         out.update({k: max(0, out[k] - DESIGN[k]) for k in DESIGN}, whole_design_cells=out["cells"], measured="in its slot of the whole design; mhz is the whole design's")
     shutil.rmtree(work / "size", ignore_errors=True)                     # 5 MB of tool files per version; the numbers are kept
@@ -351,11 +346,12 @@ def _size(s):
 def page(r):
     L = [f"# The team on `{r['circuit']}`", "",
          (f"**Result: `{r['best']}.v` by {r['by']}: {_size(r['judge']['size'])}**, right for all {r['judge']['inputs_tried']:,} inputs tried." if r["ok"]
-          else "**Result: no version is right.** The operations stay in software."), "",
+          else "**Result: no version is right.** The slot stays empty: the operations that need it are not in the bitstream."), "",
          f"Budget: {r['plan']['max_cells']} logic cells, set by {r['plan']['by']}: " + ("met." if r["in_budget"] else "not met."),
          f"Stopped by {r['stopped_because']}. Cost ${r['cost_usd']:.4f}, {r['seconds']:.0f} s.", ""]
     if r["ok"] and too_slow(r["judge"]["size"]):
-        L += [f"**Too slow for the bitstream as it is:** {r['judge']['size']['mhz']:.2f} MHz, the chip's clock is {CLOCK_MHZ}. The slot stays empty.", ""]
+        L += [f"**Too slow for the bitstream as it is:** {r['judge']['size']['mhz']:.2f} MHz in the best of {r['judge']['size'].get('placements_tried', 1)} placements, the chip's clock is {CLOCK_MHZ}. "
+              "The slot stays empty.", ""]
     if a := r["a2_alone"]:
         L += [f"A2 alone (its first version): {'right' if a['right'] else 'WRONG'}, {_size(a['size'])}. The team: {_size(r['judge']['size']) if r['ok'] else 'nothing right'}.", ""]
     L += ["## Versions", "", "| Version | Round | By | Right? | Size and speed (real chip build) | A4's attack |", "|---|---:|---|---|---|---|"]
