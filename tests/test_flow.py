@@ -199,6 +199,7 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     readme, checks = ((tmp_path / "hardware" / f).read_text() for f in ("README.md", "CHECKS.md"))
     assert r["program"]["cell_bits"] == 1 and "2_crossbar_weights.bin" in readme and "0x30000004" in readme and "efpga_numbers.json" in readme
     assert "the team has given none for this model" in checks and "SOFTMAX" in checks                 # said, never counted as right
+    assert checks.splitlines()[4] == "Do the weights give the team's embedding values? Not checked: the team has given none for net."     # START_HERE.md shows this line, too
     import hashlib
     assert hashlib.sha256((tmp_path / "hardware" / "2_crossbar_weights.bin").read_bytes()).hexdigest() + "  2_crossbar_weights.bin" in readme
     from x2c.paths import ROOT
@@ -440,12 +441,49 @@ def test_yolo26n_s_weights_file_meets_the_team_s_embedding_values(tmp_path):
     pm, cells = H.read(tmp_path, hw)
     H.write_numbers(g, tmp_path)
     steps = H.read_numbers(tmp_path)
-    e = H.against_embeddings(g, "yolo26n", pm, cells, steps, hw)[0][0]
+    (e, *_), it = H.against_embeddings(g, "yolo26n", pm, cells, steps, hw)
     assert e["layer"] == 1 and e["match"] and e["equal_to_tflite"] and e["values"] == 320 * 320 * 16 and e["max_diff_in_int8_steps"] < 0.6
     cells[0] = np.roll(cells[0], 1, axis=0)                      # the first load one row too low: right bits, wrong place
     bad = H.against_embeddings(g, "yolo26n", pm, cells, steps, hw)[0][0]
     assert not bad["match"] and not bad["equal_to_tflite"] and not H.fits(bad)
     assert H.fits({**e, "match": False, "layer": 9}) and not H.fits({**e, "match": False})      # deeper: TFLite's values decide
+    _the_proof_stands_alone(H, g, e, it, H.every_layer(g, *H.read(tmp_path, hw), steps, it, hw), tmp_path)
+
+
+def _the_proof_stands_alone(H, g, e, it, rows, folder):
+    """hardware/proof: the page, and the script that made it. It needs Python and numpy, not x2c, and one wrong cell of the file is too much."""
+    import re
+    import subprocess
+    import sys
+
+    from x2c.verification import weights_proof as WP
+    given = {**e, "op": next(op for op in g.ops if op.index == e["op"]), "team": e["_"]}
+    done = np.asarray(it.get_tensor(e["done"]))[0]
+    f = WP.write(folder, g, "yolo26n", [given], it, rows, "a test", "0" * 64)[1]
+    assert f["ok"] and f["every_cell"] and f["cells"] == 432 * 16 and f["exact"]["largest"] < 0.001 < f["one_wrong_cell"] / 5
+    assert abs(f["chip"]["largest_in_steps"] - e["max_diff_in_int8_steps"]) < 0.01                    # the same answer as x2c's own way
+    proof = folder / "proof"
+    assert {p.name for p in proof.iterdir()} == {"PROOF.html", "check_weights.py", "layer1_data.npz", "layer1_values.csv"}
+    page, script = (proof / "PROOF.html").read_text(), (proof / "check_weights.py").read_text()
+    assert "Proof: the weights file gives" in page and "all 1,638,400 of them" in page and "6,912 of 6,912" in page and "432 of the file's 432" in page
+    assert set(re.findall(r"^(?:import|from) (\w+)", script, re.M)) == {"json", "sys", "pathlib", "numpy"}
+    assert (proof / "layer1_values.csv").read_text().count("\n") == 1 + WP.PLACES * 16
+    z = np.load(proof / "layer1_data.npz")                       # what the chip gives, SiLU's table included = TFLite's INT8 values
+    assert (z["int8_on_the_chip"] == done).all() and np.abs(z["from_the_weights_file"] - z["team"]).max() < 0.001
+    step = float(z["finished_scale"])                            # and no more off than INT8 explains: the sum's rounding, sigmoid's largest value 255/256, the last rounding
+    off = np.abs((done.astype(np.int64) - int(z["finished_zero"])) * step - z["team"])
+    assert (off <= f["chip"]["largest"] + np.abs(z["team"]) / 256 + step / 2 + 0.001).all() and f["finished"]["largest"] == pytest.approx(off.max(), abs=1e-4)
+    run = lambda: subprocess.run([sys.executable, str(proof / "check_weights.py")], capture_output=True, text=True)                 # noqa: E731
+    good = run()
+    assert good.returncode == 0 and "RIGHT: the weights file gives the team's embedding values" in good.stdout, good.stderr
+    raw = bytearray((folder / H.WEIGHTS).read_bytes())
+    at = 4 * (1 + 3 + 32 * 13) + 3                               # load 0, row 13, column 0: a weight's smallest bit
+    raw[at] ^= 0xC0
+    (folder / H.WEIGHTS).write_bytes(bytes(raw))
+    bad = run()
+    assert bad.returncode == 1 and "WRONG" in bad.stdout and "= 0.71 of one INT8 step" in bad.stdout      # after the rounding it would hide
+    f = WP.write(folder, g, "yolo26n", [{**given, "team": e["_"] + 5}], it, rows, "a test", "0" * 64)[1]
+    assert not f["ok"] and "NOT proved" in (proof / "PROOF.html").read_text() and not H.fits({**e, "proof": f})
 
 
 def test_one_wrong_bit_in_the_bitstream_is_caught_when_the_chip_boots(tmp_path):
