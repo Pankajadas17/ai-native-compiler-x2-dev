@@ -3,7 +3,8 @@ step circuits). compiler/efpga.py says which operations of a model need them. Ea
 circuit that serves every model: a layer's own numbers are loaded or come in as inputs.
 
   table8    the 256-byte table: SiLU and every other operation with one input that changes
-  matmul8   the design's slot: adds up (a - za) x (b - zb): the matrix product (BATCH_MATMUL) and the MUL of two inputs
+  matmul8   the design's slot: adds up (a - za) x (b - zb): the matrix product (BATCH_MATMUL) and the MUL of two inputs. Softmax and
+            top-k use it, too, to add up and to count (compiler/efpga_programs.py)
 
 There is no reference Verilog for them anywhere in x2c: A2 writes it, code only judges it.
   1. check_bench (verification/rtl): Yosys against the golden function here, many made-up cycles
@@ -13,6 +14,7 @@ There is no reference Verilog for them anywhere in x2c: A2 writes it, code only 
 A circuit that passes is built into the bitstream (compiler/hardware_files), which must still fit and reach the clock.
 Evidence: RTL simulation here; the bitstream is checked there; NOT silicon.
 """
+import functools
 import re
 import shutil
 import subprocess
@@ -144,6 +146,7 @@ def run_cycles(block, verilog, cycles):
     return np.where((y < 1 << 40) & (y >> (width - 1) == 1) & signed, y - (1 << width), y)
 
 
+@functools.lru_cache(maxsize=16)
 def run_products(verilog, za, zb, seed=0):
     """The slot's circuit with a layer's zero points: (its product for every pair, [256, 256], index = value + 128; how many of the
     running sums of long rows of extreme and random values are wrong; how many were tried)."""
@@ -174,7 +177,8 @@ def run_table(verilog, table):
 
 def run_op(block, verilog, g, op, step):
     """The circuit on one real operation (its numbers: a step of compiler/efpga.plan), every possible input. Returns (row,
-    function(inputs) -> [output] or None): the operation computed with the circuit's own answers."""
+    function(inputs) -> [output] or None): the operation computed with the circuit's own answers (None also for an operation that has
+    more to it than the circuit: softmax, top-k, a table for an index; the simulated chip runs those with the circuit in the design)."""
     row = {"op": int(op.index), "type": op.type, "circuit": block}
     out = g.tensors[op.outputs[0]].shape
     if block == TABLE:
@@ -186,17 +190,20 @@ def run_op(block, verilog, g, op, step):
             k, x = wrong[0]
             row["why"] = f"{len(wrong)} of {256 * len(got)} inputs wrong, first at x = {x}: expected {int(step['tables'][k][x + 128])}, got {int(got[k][x + 128])}"
             return row, None
-        return row, lambda ins: [F.run({**step, "tables": got}, ins).reshape(out)]
-    P, bad, tried = run_products(verilog, step["za"], step["zb"])
-    want = np.subtract.outer(np.arange(-128, 128), step["za"]) [:, None] * (np.arange(-128, 128) - step["zb"])[None, :]
+        return row, None if step.get("kept") else lambda ins: [F.run({**step, "tables": got}, ins).reshape(out)]
+    za, zb = step.get("za", -128), step.get("zb", -128)              # (the programs' zero points)
+    P, bad, tried = run_products(verilog, za, zb)
+    want = np.subtract.outer(np.arange(-128, 128), za) [:, None] * (np.arange(-128, 128) - zb)[None, :]
     wrong = np.argwhere(P != want)
-    row.update(numbers={k: step[k] for k in ("za", "zb", "M", "e", "zo")}, inputs_tested=65536 + tried, wrong=len(wrong) + bad, ok=not len(wrong) and not bad)
+    row.update(numbers={"za": za, "zb": zb, **{k: step[k] for k in ("M", "e", "zo") if k in step}}, inputs_tested=65536 + tried, wrong=len(wrong) + bad, ok=not len(wrong) and not bad)
     if len(wrong):
         i, j = wrong[0]
         row["why"] = f"{len(wrong)} of 65536 products wrong, first a = {i - 128}, b = {j - 128}: expected {want[i, j]}, got {P[i, j] if P[i, j] < 1 << 40 else 'undefined'}"
         return row, None
     if bad:
         row["why"] = f"every single product is right, but {bad} of {tried} running sums of long rows are wrong"
+        return row, None
+    if step["does"] != "MAC":
         return row, None
 
     def compute(ins):
@@ -235,21 +242,24 @@ def _judge(block, text, g, steps):
     return rows, use
 
 
-def stored_too_slow(block):
-    """The MHz of a stored circuit that is right but slower than the chip's clock (measured by the design team), else None."""
+def stored_unfit(block):
+    """Why a stored circuit that is right cannot go into the bitstream, as the design team measured it: slower than the chip's clock, or
+    the chip build failed with it. Else None."""
     from x2c.agents import store
-    from x2c.agents.circuit_team import too_slow
+    from x2c.agents.circuit_team import CLOCK_MHZ, too_slow
     size = (store.load("a2", f"{block}.json") or {}).get("size") or {}
-    return size["mhz"] if too_slow(size) else None
+    if too_slow(size):
+        return f"too slow, {size['mhz']} MHz, the chip's clock is {CLOCK_MHZ}"
+    return size["error"][:200] if str(size.get("error")).startswith("the chip build") else None
 
 
 def for_the_slot(rows, folder):
     """The circuit for the design's slot: the one that this run judged right, else a stored one that passes the checker (then this
-    model does not need it, but the bitstream stays the same for every model). None: nobody has written it yet, or it is too slow."""
+    model does not need it, but the bitstream stays the same for every model). None: nobody has written it yet, or it is unfit."""
     from x2c.agents import store
     from x2c.verification.rtl import check_bench
     row = next((r for r in rows if r["circuit"] == MATMUL), None)
-    if stored_too_slow(MATMUL):
+    if stored_unfit(MATMUL):
         return None
     if row:
         return Path(folder) / f"{MATMUL}.v" if row["ok"] else None
@@ -262,8 +272,8 @@ def provide(g, out, models=(), log_path=None, crew=None, improve=False, say=lamb
     it now. models: functions that make a REAL model, tried in turn (none: not written). A circuit counts only when it is
     right for every possible input of the model's own operations. Returns (rows, {op index: function}).
     crew: function(circuit, stored text) -> the design team's agents (agents/circuit_team), used instead of `models` for a missing
-    circuit and for a stored one that is too slow for the chip's clock; improve=True: the team works on every stored one. A stored
-    circuit is replaced only by a right and better version."""
+    circuit and for a stored one that is unfit for the chip or not right for this model; improve=True: the team works on every stored
+    one. A stored circuit is replaced only by a right and better version."""
     from x2c.agents import store
     out, rows, use = Path(out), [], {}
     for block, ops in work_list(F.plan(g)).items():
@@ -274,14 +284,15 @@ def provide(g, out, models=(), log_path=None, crew=None, improve=False, say=lamb
         def accept(text, source):
             res, fns = _judge(block, text, g, ops)
             good = sum(r["ok"] for r in res)
-            if good and good > len(best.get("fns", {})):
-                best.update(text=text, fns=fns)
+            if good > best.get("good", 0):
+                best.update(text=text, fns=fns, good=good)
                 row.update(source=source, on_real_operations=res)
             row["ok"] = row["ok"] or good == len(ops)
             return None if good == len(ops) else f"right on {good} of {len(ops)} operations: " + next(r["why"] for r in res if not r["ok"])
 
         stored = store.load("a2", f"{block}.v")
-        team = crew(block, stored) if crew and (improve or not stored or stored_too_slow(block)) else None
+        again = crew and (improve or not stored or stored_unfit(block) or not all(r["ok"] for r in _judge(block, stored, g, ops)[0]))
+        team = crew(block, stored) if again else None
         if team:
             from x2c.agents import circuit_team as CT
             say(f"     the team works on {block}" + (" (improves the stored circuit)" if stored else ""))
@@ -330,8 +341,8 @@ def provide(g, out, models=(), log_path=None, crew=None, improve=False, say=lamb
                 row["why"] = row["tries"][-1]["why"] = f"A2's circuit is {why}"
         if row["ok"]:
             row.pop("why", None)
-            if mhz := stored_too_slow(block):
-                row["too_slow"] = f"{mhz} MHz, the chip's clock is 14: not in the bitstream"
+            if no := stored_unfit(block):
+                row["unfit"] = f"{no}: not in the bitstream"
         if best:
             out.mkdir(parents=True, exist_ok=True)
             (out / f"{block}.v").write_text(best["text"], encoding="utf-8")

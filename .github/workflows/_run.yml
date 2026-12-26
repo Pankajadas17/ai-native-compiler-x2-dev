@@ -336,13 +336,15 @@ jobs:
           # one page to start from, in the download and on the run page
           {
             echo '# What is in this download'; echo
+            # line 3 of CHECKS.md: FINAL, NOT FINAL YET or NO, and why
+            if [ -f results/flow/hardware/CHECKS.md ]; then echo "Can the two chip files go to the hardware team? $(sed -n 3p results/flow/hardware/CHECKS.md)"; echo; fi
             for row in "hardware/1_efpga_bitstream.bit|chip file 1, the bitstream for the eFPGA: everything after the crossbars (bias, requantize, SiLU, ADD, ...)" \
                        "hardware/2_crossbar_weights.bin|chip file 2, the weights for the crossbars: the input of the hardware team's Wishbone tool" \
-                       "hardware/CHECKS.md|are the two files right? every check and its answer, and which operations are not in the bitstream yet" \
+                       "hardware/CHECKS.md|can the two files go to the hardware team? FINAL or NOT FINAL YET, every check and its answer" \
                        "hardware/README.md|for the hardware team: what the two files are, word by word" \
                        "hardware/wishbone_sample.bin|for the hardware team: a small file in the same format as chip file 2, to build and test the Wishbone tool with" \
                        "hardware/wishbone_sample.csv|the same, word by word: what the tool must send, and what the simulated crossbar answered" \
-                       "hardware/efpga_numbers.json|for every operation of the model: what computes it, with which numbers" \
+                       "hardware/efpga_numbers.json|for every operation of the model: what computes it, with which numbers and commands" \
                        "output/result.png|the picture with the detections" "output/detections.json|the detections as data" \
                        "output/output.npy|the model's final output" "mapping|the mapping file that ran" \
                        "logs/run_log.txt|every step, in order" "logs/steps|every step in detail" \

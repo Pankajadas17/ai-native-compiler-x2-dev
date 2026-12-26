@@ -9,6 +9,7 @@ import pytest
 
 from x2c.compiler import add8_rescale as A
 from x2c.compiler import efpga as F
+from x2c.compiler import efpga_programs as P
 from x2c.paths import ROOT
 from x2c.verification import tflite as T
 
@@ -82,8 +83,10 @@ def test_what_the_unit_cannot_do_is_said():
     g = graph([("int8", S, 0.05, 3), ("int8", S, 1 / 256, -128), ("int8", S, 0.01, 0), ("float32", S, None, 0)],
               [("SOFTMAX", [0], [1], {}), ("MUL", [0, 0], [2], {}), ("DEQUANTIZE", [0], [3], {}), ("NEW_OP", [0], [1], {})])
     steps = F.plan(g)
-    assert [s["where"] for s in steps] == ["missing", "efpga", "missing", "missing"] and all("why" in s for s in steps if s["where"] == "missing")
-    assert F.count(steps)["in_the_bitstream"] == 0 and F.count(steps, slot=True)["in_the_bitstream"] == 1
+    assert [s["where"] for s in steps] == ["efpga", "efpga", "memory", "missing"] and "why" in steps[3] and [s.get("needs") for s in steps[:2]] == [F.SLOT] * 2
+    assert F.count(steps)["in_the_bitstream"] == 0 and F.count(steps, slot=True)["in_the_bitstream"] == 2
+    odd = graph([("int8", S, 0.05, 3), ("int8", S, 0.01, 0)], [("SOFTMAX", [0], [1], {})])
+    assert F.plan(odd)[0]["where"] == "missing" and "1/256" in F.plan(odd)[0]["why"]
     big = graph([("int8", S, 0.5, 0), ("int8", S, 0.5, 0), ("int8", S, 0.01, 0)], [("MUL", [0, 1], [2], {})])
     step, = F.plan(big)                                            # 0.5 x 0.5 / 0.01 = 25: a left shift
     assert step["where"] == "missing" and "right" in step["why"]
@@ -95,6 +98,105 @@ def test_numbers_survive_the_file():
     import json
     back = F.from_json(json.loads(json.dumps(F.to_json(steps))))
     assert (back[0]["table"] == steps[0]["table"]).all() and (back[1]["tables"][0] == steps[1]["tables"][0]).all() and back[0]["M"] == steps[0]["M"]
+
+
+# ---------------------------------------------------------------- operations that take many commands
+def signed(byte):
+    return [b - 256 if b > 127 else b for b in byte]
+
+
+def on_the_unit(program, *a):
+    """(what the program gives, its commands with the answers, the slot's sum after every product, the unit)."""
+    said, sums = [], []
+
+    class Unit(P.Unit):
+        def MAC(self, a, b, code=None):
+            super().MAC(a, b, code)
+            sums.append(self.total)
+    u = Unit(lambda word, answer: said.append((word, answer)))
+    P.setup(u)
+    return program(u, *a), said, sums, u
+
+
+@pytest.mark.parametrize("n,scale", [(2, 0.5), (10, 0.21), (400, 0.0986484), (511, 0.004), (512, 0.05), (1001, 0.08)])
+def test_softmax_in_whole_numbers_is_tflites(n, scale):
+    rng = np.random.default_rng(n)
+    g = graph([("int8", (6, n), scale, 3), ("int8", (6, n), 1 / 256, -128)], [("SOFTMAX", [0], [1], {"beta": 1.0})])
+    step, = F.from_json(F.to_json(F.plan(g)))
+    x = np.concatenate([rng.integers(-128, 128, (3, n)), np.clip(rng.normal(-60, 25, (2, n)), -128, 127).round(), np.full((1, n), 7)]).astype(np.int8)
+    y, theirs = F.run(step, [x]), T.execute(g, g.ops[0], [x])[0]
+    assert T.rounding_edges(g, g.ops[0], [x], y, theirs)[0] and (y != theirs).mean() < 1e-3                # equal, but for exact halves in float32
+    for row in (0, 3, 5):
+        assert signed(on_the_unit(P.softmax, (x[row].astype(int) & 255).tolist(), step)[0]) == y[row].tolist()
+
+
+def test_top_k_and_a_byte_from_an_index():
+    rng = np.random.default_rng(4)
+    x = rng.integers(-4, 3, (2, 30)).astype(np.int8)                    # many equal values: the first one comes first
+    values, places = P.topk_run(x, 12)
+    want = T._topk(None, None, x, 12)
+    assert (values == want[0]).all() and (places == want[1]).all()
+    assert on_the_unit(P.topk, (x[1].astype(int) & 255).tolist())[0][:12] == places[1].tolist()
+    answers = rng.integers(-128, 128, 700).astype(np.int8)
+    step, i = P.lookup_numbers(answers), np.array([0, 255, 256, 511, 699, 3])
+    assert len(step["pages"]) == 3 and (P.lookup_run(i, step) == answers[i]).all()
+    assert signed(on_the_unit(P.lookup, i.tolist(), step)[0]) == answers[i].tolist()
+
+
+# DEQUANTIZE -> TOPK_V2 -> index arithmetic -> GATHER, and QUANTIZE of boxes, scores and a class number: how a detection model ends
+END = [("int8", (1, 300), 0.1, -128), ("float32", (1, 300), None, 0), ("int32", (), None, 0), ("float32", (1, 5), None, 0), ("int32", (1, 5), None, 0),
+       ("int64", (), None, 0), ("int64", (1, 5), None, 0), ("int64", (1, 5), None, 0), ("int8", (300, 4), 0.1, -128), ("int8", (1, 5, 4), 0.1, -128),
+       ("float32", (1, 5, 4), None, 0), ("int64", (), None, 0), ("int64", (1, 5), None, 0), ("float32", (1, 5), None, 0), ("float32", (1, 5, 1), None, 0),
+       ("float32", (1, 5, 5), None, 0), ("int8", (1, 5, 5), 0.1, -128), ("float32", (1, 5), None, 0), ("float32", (1, 5), None, 0)]
+END_OPS = [("DEQUANTIZE", [0], [1], {}), ("TOPK_V2", [1, 2], [3, 4], {}), ("ADD", [4, 5], [6], {}), ("FLOOR_MOD", [6, 5], [7], {}), ("GATHER", [8, 7], [9], {"axis": 0}),
+           ("DEQUANTIZE", [9], [10], {}), ("FLOOR_MOD", [4, 11], [12], {}), ("CAST", [12], [13], {}), ("RESHAPE", [13], [14], {}),
+           ("CONCATENATION", [10, 14], [15], {"axis": 2}), ("QUANTIZE", [15], [16], {}), ("ADD", [4, 1], [17], {}), ("MEAN", [3], [18], {})]
+
+
+def test_the_end_of_a_detection_model():
+    rng = np.random.default_rng(8)
+    g = graph(END, END_OPS, {2: np.int32(5), 5: np.int64(300), 11: np.int64(80)})
+    steps = F.from_json(F.to_json(F.plan(g)))
+    assert [s["where"] for s in steps] == ["memory", "efpga", "memory", "memory", "memory", "memory", "fused", "memory", "memory", "memory", "efpga", "missing", "missing"]
+    assert steps[1]["does"] == "TOPK" and steps[6]["into"] == 10 and [p["does"] for p in steps[10]["parts"]] == ["SAME", "LOOKUP"] and "note" in steps[3]
+    t = {0: rng.integers(-128, 128, (1, 300)).astype(np.int8), 8: rng.integers(-128, 128, (300, 4)).astype(np.int8)}
+    for op in g.ops[:11]:                                              # the model, with x2c's exact kernels
+        for i, y in zip(op.outputs, T.execute(g, op, [np.asarray(g.data(i)) if g.tensors[i].constant else t[i] for i in op.inputs])):
+            t[i] = np.asarray(y).reshape(g.tensors[i].shape)
+    kept = F.held(g, steps[:11] + [{"op": 11}, {"op": 12}], lambda i: t.get(i, np.zeros(g.tensors[i].shape)))
+    assert (kept[1] == t[0]).all() and (kept[15][0, :, 4] == t[4][0]).all()                                # bytes, and the index itself
+    assert (F.run(steps[1], [kept[1]])[1] == t[4]).all() and (F.run(steps[10], [kept[15]]) == t[16]).all()
+
+
+def test_numbers_that_are_not_what_went_in_are_not_followed():
+    """DEQUANTIZE -> MUL -> QUANTIZE is one table; behind a PAD, a SHAPE or a TRANSPOSEd copy of itself the plan says that it cannot."""
+    f, i8 = ("float32", (4, 4), None, 0), ("int8", (4, 4), 0.1, 0)
+    end = lambda t: [("MUL", [t, 2], [3], {}), ("QUANTIZE", [3], [4], {})]                                 # noqa: E731
+    fixed = {2: np.float32(0.5), 5: np.array([[1, 1], [0, 0]])}
+    whole = [i8, f, ("float32", (), None, 0), f, i8, ("int32", (2, 2), None, 0), f]
+    g = graph(whole, [("DEQUANTIZE", [0], [1], {}), *end(1)], fixed)
+    steps = F.plan(g)
+    assert [s["where"] for s in steps] == ["memory", "fused", "efpga"] and steps[2]["does"] == "LUT" and steps[2]["kept"]
+    x = np.arange(-8, 8, dtype=np.int8).reshape(4, 4)
+    assert (F.run(steps[2], [F.held(g, steps, lambda i: x)[3]]) == np.asarray(T.execute(g, g.ops[2], [x * np.float32(0.1) * np.float32(0.5)])[0])).all()
+    for op in (("PAD", [1, 5], [6], {}), ("SHAPE", [1], [6], {})):
+        assert [s["where"] for s in F.plan(graph(whole, [("DEQUANTIZE", [0], [1], {}), op, *end(6)], fixed))][2:] == ["missing", "missing"]
+    mixed = graph(whole, [("DEQUANTIZE", [0], [1], {}), ("TRANSPOSE", [1, 5], [6], {}), ("ADD", [1, 6], [3], {}), ("QUANTIZE", [3], [4], {})], fixed)
+    assert [s["where"] for s in F.plan(mixed)] == ["memory", "memory", "missing", "missing"]              # two different places of the tensor
+
+
+def test_the_hardware_team_gets_programs_that_run():
+    """efpga_numbers.json has the programs as text: they must be complete."""
+    from x2c.compiler import hardware_files as H
+    g = graph([("int8", (2, 9), 0.3, 3), ("int8", (2, 9), 1 / 256, -128)], [("SOFTMAX", [0], [1], {})])
+    steps = F.plan(g)
+    text = H.programs(steps)
+    assert H.programs([]) == {} and set(text) == {"how_to_read", "ZERO", "ONE", "SAME", "FITS", "setup", "softmax"}
+    names = {"four": P.four, "SAME": P.SAME, "FITS": P.FITS, "ZERO": P.ZERO, "ONE": P.ONE, "F": F}
+    exec("\n".join(text["setup"] + text["softmax"]), names)
+    u, x = P.Unit(), [5, 250, 17, 128, 127, 0, 0, 255, 90]
+    names["setup"](u)
+    assert names["softmax"](u, x, steps[0]) == on_the_unit(P.softmax, x, steps[0])[0]
 
 
 # ---------------------------------------------------------------- the Verilog against the model
@@ -189,6 +291,20 @@ def test_table_maximum_and_the_slot(tmp_path):
 
 
 @needs_icarus
+def test_the_programs_on_the_verilog(tmp_path):
+    """Every command of a softmax row, a top-k and an index table, with every answer in between; the slot plays back the right sums."""
+    rng = np.random.default_rng(12)
+    x = (rng.integers(-128, 128, 20) & 255).tolist()
+    jobs = [(P.softmax, x, P.softmax_numbers(0.07, 20)), (P.topk, [3, 250, 3, 7, 250, 128], (135, 131, 122, 0)), (P.lookup, [5, 300, 299], P.lookup_numbers(rng.integers(-128, 128, 400)))]
+    for i, (program, *a) in enumerate(jobs):
+        _, said, sums, u = on_the_unit(program, *a)
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        got = simulate(folder, [(w, 0) for w, _ in said], sums)
+        assert [v for v, _ in got] == [a for _, a in said if a is not None] and len(got) > 5, program.__name__
+
+
+@needs_icarus
 @pytest.mark.parametrize("right,wrong", [("34'sd1 : r_r;", "34'sd0 : r_r;"), ("(t + 34'sd1) >>> 1", "t >>> 1"), ("(op == MAX) ? larger", "(op == MAX) ? arg"),
                                          ("tb ^ {8{sub}}", "tb"), ("zt_r[34] ? -8'sd128 : 8'sd127", "zt_r[34] ? 8'sd127 : -8'sd128")])
 def test_a_bug_in_the_verilog_is_seen(tmp_path, right, wrong):
@@ -213,3 +329,35 @@ def test_the_design_has_36_pins():
     import re
     ports = re.search(r"module x2_engine3 #\(.*?\) \((.*?)\);", (RTL / "x2_engine3.v").read_text(), re.S).group(1)
     assert sum(int(w or 0) + 1 for w in re.findall(r"(?:input|output)\s+wire\s*(?:\[(\d+):0\])?", ports)) == 36
+
+
+def test_the_chip_build_tries_other_placements(tmp_path, monkeypatch):
+    """The same design reaches 13.6 or 15.2 MHz: a right circuit must not be thrown away because of one unlucky placement."""
+    import json
+    import x2c.chip.fabric as fabric
+    tries, now = [], []
+
+    def fake(results):
+        tries.clear()
+        todo = iter(results)
+
+        def run(cmd, env, **k):
+            tries.append(env.get("CORNER"))
+            (tmp_path / "d").mkdir(exist_ok=True)
+            now[:] = [next(todo)]
+            rep = {"status": "ok"} if isinstance(now[0], float) else {"status": "failed", "failure": {"stage": now[0][0], "details": {"over": now[0][1]}}}
+            (tmp_path / "d" / "flow_report.json").write_text(json.dumps(rep))
+            return NS(stdout="what the tools said\n")
+        monkeypatch.setattr(subprocess, "run", run)
+        return F.build("d", "d", ["a.v"], tmp_path, 14, tmp_path / "log.txt")
+    monkeypatch.setattr(fabric, "_fmax", lambda d: now[0])
+    monkeypatch.delenv("CORNER", raising=False)
+    rep, mhz, seen = fake([13.6, ("pnr", None), 14.4, 15.0])
+    assert rep["status"] == "ok" and mhz == 14.4 and tries == [None, " --seed 2", " --seed 3"] and [t["mhz"] for t in seen] == [13.6, None, 14.4]
+    assert (tmp_path / "log.txt").read_text().count("==== placement") == 3
+    rep, mhz, seen = fake([("pnr", {"FABULOUS_LC": 2200})])                   # too big: another placement cannot help
+    assert rep["status"] == "failed" and mhz is None and len(seen) == 1
+    assert fake([("synth", None)])[2] == [{"seed": 1, "mhz": None}]
+    rep, mhz, seen = fake([13.1 + i / 100 for i in range(F.PLACEMENTS)])       # never fast enough: said, not hidden
+    assert len(seen) == F.PLACEMENTS and mhz < 14
+    assert len(fake([12.4, 12.5, 12.3])[2]) == 3                               # far away: no use to go on

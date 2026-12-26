@@ -5,8 +5,8 @@ the crossbars' Wishbone ports. Then real values go in through the engine's pins 
   sums         the crossbars' sums of layer 1, and of one filter pair of a later layer whose sum is split over several loads
   parts        SUM: a split sum put together in the eFPGA, part by part
   finished     FIN: bias, requantization and activation in the eFPGA, compared with TFLite and the team's embedding values
-  operations   every operation without crossbars (ADD, SUB, tables, maximum, with agent A2's matmul8 also the matrix products), a
-               few real values each, compared with TFLite
+  operations   every operation without crossbars (ADD, SUB, tables, maximum, with agent A2's matmul8 also the matrix products,
+               softmax and top-k), a few real values each, compared with TFLite
 Written: first_test.csv (the same test for the board), wishbone_sample.bin and .csv (to test the Wishbone tool with),
 values_on_the_simulated_chip.csv (every answer), dataflow/. Simulation with the chip repository's own Verilog; NOT silicon."""
 import os
@@ -17,11 +17,12 @@ from pathlib import Path
 import numpy as np
 
 import x2c.compiler.efpga as F
+import x2c.compiler.efpga_programs as P
 import x2c.compiler.hardware_files as HF
 import x2c.compiler.program as cp
 import x2c.compiler.x2 as xp
 
-SHOW = 8                                     # real values of every operation without crossbars
+SHOW, TOPK_SHOW = 8, 40                      # real values of every operation without crossbars; of a list that is sorted
 
 
 class Bench:
@@ -165,15 +166,39 @@ def some(ref, n=SHOW, among=None):
     return at[pick]
 
 
+def program(bench, s, run, ref):
+    """An operation that takes many commands (compiler/efpga_programs): run(unit) computes a part of it on the exact model, and every
+    command goes to the chip with the answer it must give. ref: {number of the answer (-1: the last one): (TFLite's value, its place,
+    what went in)}; the other answers are steps in between."""
+    said = []
+    unit = P.Unit(lambda word, answer: said.append((word, answer)))
+    if "needs" in s:
+        bench.add([cp.op_clear(0)])                                                           # FIN adds a crossbar's sum: 0 from here on
+        P.setup(unit)
+    run(unit)
+    answers = sum(a is not None for _, a in said)
+    ref, n = {k % answers: v for k, v in ref.items()}, 0
+    for word, answer in said:
+        if answer is None:
+            bench.add([word])
+            continue
+        want, place, went_in = ref.get(n, (answer, [], []))
+        bench.read(word, want, kind="op" if n in ref else "step", op=s["op"], type=s["type"], place=[int(v) for v in place], went_in=[int(v) for v in went_in])
+        n += 1
+    bench.table = bench.out = None                                                            # another table and zero point are in now
+
+
 def operations(bench, g, steps, it, slot):
     """A few real values of every operation that the eFPGA does without the crossbars."""
     from x2c.verification import tflite as T
-    by_index = {op.index: op for op in g.ops}
+    by_index, kept = {op.index: op for op in g.ops}, F.held(g, steps, it.get_tensor)
     for s in steps:
         if s["where"] != "efpga" or ("needs" in s and not slot):
             continue
         ref = np.asarray(it.get_tensor(s["out"]))
-        ins = [np.asarray(v) for v in T._inputs(g, by_index[s["op"]], it.get_tensor)]
+        ins = [None if v is None else np.asarray(kept.get(i, v)) for i, v in zip(by_index[s["op"]].inputs, T._inputs(g, by_index[s["op"]], it.get_tensor))]
+        if s.get("gives") == "indexes":
+            ref = ref.astype(np.uint8).astype(np.int8)                                        # they come out as bytes
         flat, shape = ref.ravel(), ref.shape
 
         def read(word, i, went_in, s=s, flat=flat, shape=shape):
@@ -207,6 +232,33 @@ def operations(bench, g, steps, it, slot):
                     v = np.array([np.broadcast_to(q, shape)[at] for q in ins[:2]])
                 bench.add([F.word(F.MAX if j else F.MAX1, int(q)) for j, q in enumerate(v[:-1])])
                 read(F.word(F.MAX if len(v) > 1 else F.MAX1, int(v[-1]), read=F.ONE_BYTE), i, v)
+        elif s["does"] == "SOFTMAX":                                                          # one whole row
+            n, start = shape[-1], len(flat) // shape[-1] // 3
+            whole = (F.run(s, ins).reshape(-1, n) == ref.reshape(-1, n)).all(-1)              # (not a row with a value on TFLite's rounding edge)
+            row = (start + int(np.argmax(np.roll(whole, -start)))) % len(whole)
+            x, y = ins[0].reshape(-1, n)[row], ref.reshape(-1, n)[row]
+            program(bench, s, lambda u: P.softmax(u, [int(v) & 255 for v in x], s), {i - n: (y[i], (row, i), (x[i],)) for i in range(n)})
+        elif s["does"] == "TOPK":                                                             # a piece of the list, around its first entry
+            x = ins[0].reshape(-1, ins[0].shape[-1])[0]
+            at = max(0, min(int(it.get_tensor(s["places"]).ravel()[0]) - 12, len(x) - TOPK_SHOW))
+            x = x[at:at + TOPK_SHOW]
+            order, levels = P.topk_run(x, len(x))[1].tolist(), sorted({int(v) + 128 for v in x} | {255}, reverse=True)
+            found = {i: (order.index(i) + 1, (at + i,), (x[i],)) for i in range(len(x))}          # after a value is found the count is its place + 1
+            program(bench, s, lambda u: P.topk(u, [int(v) & 255 for v in x], levels),
+                    {2 * (len(x) * k + i) + 1: found[i] for k, v in enumerate(levels) for i in range(len(x)) if int(x[i]) + 128 == v})
+        elif s["does"] in ("LOOKUP", "PARTS"):
+            for cut, p in F.pieces(s):
+                if p["does"] == "LOOKUP":                                                     # the tables of up to 4 high bytes
+                    i, y = ins[0][cut].ravel().astype(np.int64), ref[cut].ravel()
+                    pages = sorted({int(v) >> 8 for v in i})[:: max(1, len({int(v) >> 8 for v in i}) // 4)][:4]
+                    show = [int(np.flatnonzero(i >> 8 == h)[0]) for h in pages]
+                    program(bench, s, lambda u, p=p, i=i, show=show, pages=pages: P.lookup(u, [n << 8 | int(i[k]) & 255 for n, k in enumerate(show)], {"pages": [p["pages"][h] for h in pages]}),
+                            {n * len(show) + n: (y[k], (k,), (i[k],)) for n, k in enumerate(show)})
+                elif p["does"] == "LUT":
+                    bench.settings(p, p["tables"][0])
+                    x, y = ins[0][cut].ravel(), ref[cut].ravel()
+                    for i in some(y):
+                        bench.read(F.word(F.LUT, int(x[i]), read=F.ONE_BYTE), y[i], kind="op", op=s["op"], type=s["type"], place=[int(i)], went_in=[int(x[i])])
         else:                                                                                 # MAC: agent A2's circuit in the slot, then FIN
             bench.settings(s)
             bench.add([F.word(F.E, F.ZA, s["za"]), F.word(F.E, F.ZB, s["zb"]), *F.load_filter(0, 0, s["M"][0], s["e"][0])])
@@ -264,7 +316,7 @@ def run(folder, pm, cells, steps, g, it, hw, cfg, work, embeddings=(), slot=None
             o["values"] += 1
             o["right"] += w == v
     out = {"on": on, "dataflow": flow, "loads": len({t[1] for t in test}), "last_load": max(t[1] for t in test), "layers": sorted(refs), "clocks": clocks, "reads": len(bench.want), "reads_equal": sum(w == v for _, w, v in rows),
-           "sums": tally("sum"), "parts": tally("part"), "finished": tally("final"), "operations": list(per_op.values()),
+           "sums": tally("sum"), "parts": tally("part"), "finished": tally("final"), "steps": tally("step"), "operations": list(per_op.values()),
            "places": len({(t[0], t[3], t[4]) for t in test}), "cells_read_back": flow.get("cells_read_back"), "cells_read_back_right": flow.get("cells_read_back_right"),
            "sample": sample, "stopped": bad, "wrong": [{**q, "expected": w, "got": v} for q, w, v in rows if w != v][:20]}
     out["ok"] = (got == bench.want and not bad and r.settings_ok is not False and "error" not in flow and flow["cells_read_back"] == flow["cells_read_back_right"] > 0
@@ -283,8 +335,8 @@ def run(folder, pm, cells, steps, g, it, hw, cfg, work, embeddings=(), slot=None
                 e = float(values.reshape(-1, values.shape[-1])[q["position"], q["filter"]])
                 off = abs(real - e) / unit
                 worst, compared, tail = max(worst, off), compared + 1, f"{real:.4f},{e:.4f},{off:.2f}"
-        name = {"sum": "crossbar sum", "part": f"SUM part {q.get('part')} of {q.get('parts')}", "final": "FIN: finished value"}.get(q["kind"], q.get("type"))
-        went = " ".join(map(str, q["went_in"][:80])) if q["kind"] == "op" else f"load {q['load']}" if q["kind"] == "sum" else f"sum {q['sum']} + {q['c']}"
+        name = {"sum": "crossbar sum", "part": f"SUM part {q.get('part')} of {q.get('parts')}", "final": "FIN: finished value", "step": f"a step of {q.get('type')}"}.get(q["kind"], q.get("type"))
+        went = " ".join(map(str, q["went_in"][:80])) if q["kind"] in ("op", "step") else f"load {q['load']}" if q["kind"] == "sum" else f"sum {q['sum']} + {q['c']}"
         lines.append(f"{'layer ' + str(layer) if layer else 'operation ' + str(q['op'])},{name},{' '.join(map(str, q['place']))},{'' if q.get('filter') is None else q['filter']},{went},"
                      f"{'nothing' if v is None else v},{w},{'yes' if v == w else 'NO'},{tail}")
     (work.parent / "values_on_the_simulated_chip.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")

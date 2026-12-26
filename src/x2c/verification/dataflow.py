@@ -141,7 +141,7 @@ def write(rows, g, get, out):
     for r in rows:
         v = Path(out) / f"{r['circuit']}.v"
         if r["source"] and v.is_file():
-            todo = [(v, by_index[i], None) for i in r["ops"]]
+            todo = [(v, by_index[i], None) for i in r["ops"] if steps[i]["does"] in ("LUT", "MAC") and "kept" not in steps[i]]      # the others: CHIP_DATA_FLOW.md
         else:
             todo = [(Path(x["failed_attempt_path"]), by_index[r["ops"][0]], x.get("why") or "refused") for x in r["tries"] if x.get("failed_attempt_path")][-1:]
         for path, op, refused in todo:
@@ -272,13 +272,14 @@ def chip_page(trace_file, wave, bench, steps, pm, on, folder):
     sums_ok = sum(sum(part(c, n) for _, c, n in r["cols"] if c // 16 == a) == v for r in runs for _, a, v, *_ in r["reads"])
     done = [(v, q, want) for r in runs for _, v, q, want in r["done"]]
     same = lambda ok: "yes" if ok else "**NO**"                                                       # noqa: E731
+    runs = [r for r in runs if r["host"] or r["reads"]]                                               # (a CLEAR before a softmax is no input position)
     r0, first = runs[0], [w for w in writes if w[0] < runs[0]["clear"]]
     b0 = r0["bank"]
     L = ["# How data moves on the simulated chip", "",
          f"Ran on: **{on}**. The start of `{WEIGHTS}` goes in through the crossbars' Wishbone ports, then real input values follow.", "",
          f"- {len(runs)} input positions: {sum(a == b for a, b in sums)} of {len(sums)} crossbar sums as expected ({sums_ok} are exactly what the column results below add up to)",
          f"- {sum(v == w for v, q, w in done if q['kind'] == 'final')} of {sum(q['kind'] == 'final' for _, q, _ in done)} values finished in the eFPGA equal TFLite's",
-         f"- {sum(v == w for _, v, _, w in other)} of {len(other)} values of the operations without crossbars equal TFLite's", "",
+         f"- {sum(v == w for _, v, q, w in other if q['kind'] == 'op')} of {sum(q['kind'] == 'op' for _, _, q, _ in other)} values of the operations without crossbars equal TFLite's", "",
          "```text", "weights --(Wishbone, once per load)---------------------------------------> CROSSBARS",
          "inputs ---> eFPGA --(row by row)------------------------------------------> CROSSBARS: multiply and add",
          "            eFPGA <--(32 column counts)------------------------------------ CROSSBARS",
@@ -331,12 +332,14 @@ def chip_page(trace_file, wave, bench, steps, pm, on, folder):
         if chain[-1][2]["kind"] == "final":
             L += ["", "The last line in detail:", "", *finishing(chain[-1:])]
     if other:
-        L += ["", "## The operations without crossbars", "", "| Operation | One example: in | Out of the eFPGA | TFLite | Values tried | Right |", "|---|---|---:|---:|---:|---:|"]
+        L += ["", "## The operations without crossbars", "",
+              "Softmax and top-k take many commands per value: the answers in between are steps (every one is in events.csv).", "",
+              "| Operation | One example: in | Out of the eFPGA | TFLite | Values tried | Right | Steps in between | Right |", "|---|---|---:|---:|---:|---:|---:|---:|"]
         for op in dict.fromkeys(q["op"] for _, _, q, _ in other):
-            mine = [(v, q, want) for _, v, q, want in other if q["op"] == op]
+            mine, steps_of = ([(v, q, want) for _, v, q, want in other if q["op"] == op and q["kind"] == kind] for kind in ("op", "step"))
             v, q, want = next((x for x in mine if x[0] != x[2]), mine[len(mine) // 2])
             went = ", ".join(map(str, q["went_in"][:6])) + (f", ... ({len(q['went_in'])} values)" if len(q["went_in"]) > 6 else "")
-            L.append(f"| {op} {q['type']} | {went} | {v} | {want} | {len(mine)} | {sum(x[0] == x[2] for x in mine)} |")
+            L.append(f"| {op} {q['type']} | {went} | {v} | {want} | {len(mine)} | {sum(x[0] == x[2] for x in mine)} | {len(steps_of) or '-'} | {sum(x[0] == x[2] for x in steps_of) if steps_of else '-'} |")
     L += ["", "## Every input position", "", "| # | Layer | Load | Crossbar | Cell writes before | Inputs sent | Columns back | Sums | Out of the eFPGA | Expected | Same? |",
           "|---:|---:|---:|---:|---:|---:|---:|---|---|---|---|"]
     for i, r in enumerate(runs):

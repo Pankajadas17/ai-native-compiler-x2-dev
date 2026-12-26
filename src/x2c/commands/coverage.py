@@ -7,7 +7,7 @@ The crossbars multiply and add. Everything else that computes is the eFPGA's (ha
 plans it; the report shows that plan and what is still missing:
   crossbars  the layers: the crossbars give the sums, the eFPGA adds the parts of a split sum, bias, requantizes, applies the
              activation that follows (fused: the SiLU of the layer before, already in its table)
-  efpga      the eFPGA alone: ADD, SUB, tables, maximum; with agent A2's circuit matmul8 also the matrix product
+  efpga      the eFPGA alone: ADD, SUB, tables, maximum; with agent A2's circuit matmul8 also the matrix product, softmax, top-k
   memory     only moves or re-labels bytes: they wait in a memory outside the chip
   missing    no circuit computes it yet
 No model calls, free. Report: reports/coverage/<model>/coverage.json and COVERAGE.md.
@@ -25,7 +25,7 @@ def analyse(g, slot=False):
     """slot: agent A2's matmul8 is there."""
     steps = F.plan(g)
     rows = [{"op": s["op"], "type": s["type"], "where": s["where"], "does": s.get("does"), "needs": s.get("needs"), "into": s.get("into"),
-             "activation": s.get("activation"), "why": s.get("why")} for s in steps]
+             "activation": s.get("activation"), "why": s.get("why"), "note": s.get("note")} for s in steps]
     return {"ops": len(rows), "design": F.DESIGN, "slot": bool(slot), "where": F.count(steps, slot), "rows": rows}
 
 
@@ -33,12 +33,14 @@ def _what(r, slot):
     if r["where"] == "crossbars":
         return "crossbars, then eFPGA" if not r["why"] else "crossbars only", (f"sums, then bias, requantization, activation: {r['activation']}" if not r["why"] else r["why"])
     if r["where"] == "fused":
-        return "eFPGA", f"in the table of operation {r['into']}: nothing left to do"
+        return "eFPGA", f"in the step of operation {r['into']}: nothing left to do"
     if r["where"] == "efpga":
         if r["needs"] and not slot:
             return "**not yet**", f"waits for agent A2's circuit `{r['needs']}`"
-        return "eFPGA", {"LUT": "a 256-byte table", "MAX": "a comparison, value by value", "MAC": "adds up products, then requantizes"}.get(r["does"], "with rescaling, as TFLite")
-    return ("memory", "only moves or re-labels bytes") if r["where"] == "memory" else ("**not yet**", r["why"])
+        return "eFPGA", {"LUT": "a 256-byte table", "MAX": "a comparison, value by value", "MAC": "adds up products, then requantizes", "SOFTMAX": "a program: maximum, tables, sums, a division",
+                         "TOPK": "a program: one round for every value a byte can have", "LOOKUP": "a table for every high byte of the index",
+                         "PARTS": "a table for one part, the others are the same bytes"}.get(r["does"], "with rescaling, as TFLite")
+    return ("memory", r.get("note") or "only moves or re-labels bytes") if r["where"] == "memory" else ("**not yet**", r["why"])
 
 
 def _markdown(name, rep):
@@ -51,7 +53,7 @@ def _markdown(name, rep):
          f"{rep['ops']} operations on the design `{rep['design']}`. The crossbars multiply and add; everything else that computes is the eFPGA's.", "",
          "| Where | Operations | Which |", "|---|---:|---|",
          f"| crossbars, then eFPGA | {n['crossbars']} | the layers: the eFPGA adds bias, requantizes and applies the activation |",
-         f"| eFPGA, in a layer's table | {len(pick('fused'))} | {kinds(pick('fused')) or '-'}: the activation after a layer |",
+         f"| eFPGA, in another step | {len(pick('fused'))} | {kinds(pick('fused')) or '-'}: the activation after a layer, what a table does along with the next operation |",
          f"| eFPGA alone | {len(alone)} | {kinds(alone) or '-'} |",
          f"| memory outside the chip | {n['memory']} | {kinds(pick('memory')) or '-'}: bytes that only move |"]
     if waits:
