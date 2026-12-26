@@ -342,7 +342,7 @@ jobs:
                        "hardware/2_crossbar_weights.bin|chip file 2, the weights for the crossbars: the input of the hardware team's Wishbone tool" \
                        "hardware/CHECKS.md|can the two files go to the hardware team? FINAL or NOT FINAL YET, every check and its answer" \
                        "hardware/proof/PROOF.html|the proof that the weights file gives the team's embedding values: open it in a browser" \
-                       "hardware/proof|beside it: the values side by side for Excel, all of them, and the small script that repeats the check" \
+                       "hardware/proof|in the same folder: a table for Excel with the values side by side, a file with all of them, and the small script that repeats the check" \
                        "hardware/README.md|for the hardware team: what the two files are, word by word" \
                        "hardware/wishbone_sample.bin|for the hardware team: a small file in the same format as chip file 2, to build and test the Wishbone tool with" \
                        "hardware/wishbone_sample.csv|the same, word by word: what the tool must send, and what the simulated crossbar answered" \
