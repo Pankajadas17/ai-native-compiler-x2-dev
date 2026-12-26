@@ -731,6 +731,39 @@ def test_the_design_team_keeps_the_smallest_right_circuit(tmp_path, monkeypatch)
     assert "**(best)**" in page and "none broke it" in page and json.loads((tmp_path / "team.json").read_text())["best"] == r["best"]
 
 
+def test_the_design_team_through_the_real_client(tmp_path, monkeypatch):
+    """The paid run's own agents (real_crew: OpenAI's Agents SDK, each agent its model, a money limit) against an offline stand-in for
+    OpenRouter: an answer without the tool is sent back, a wrong version gets another try, wrong inputs are refused, the cost is counted."""
+    pytest.importorskip("agents")
+    import x2c.agents.llm as h
+    from tests.helpers import FakeModel, calls_so_far, texts_so_far
+    from x2c.agents import circuit_team as CT
+    g, ops, text, _ = _table_job()
+    monkeypatch.setattr(CT, "measure", lambda b, v, w: {"cells": 59, "ram": 16, "multipliers": 0, "pins": 34, "mhz": None})
+    cyc = [{"we": 1, "waddr": 5, "wdata": 9, "x": 5}, {"we": 0, "waddr": 0, "wdata": "0x0", "x": 5}]
+    says = {"chip_room": [("tool", "chip_room", {}), ("text", 'My plan: {"max_cells": 90, "max_pins": 36, "approach": "one memory"}')],
+            "get_spec": [("tool", "get_spec", {}), ("tool", "test_verilog", {"verilog": text.replace("mem[x]", "x")}),
+                         ("tool", "submit_verilog", {"verilog": text.replace("mem[x]", "x")}), ("tool", "submit_verilog", {"verilog": text}), ("text", "It passed.")],
+            "read_result": [("tool", "read_result", {}), ("text", '{"cause": "the memory", "advice": ["keep it"]}')],
+            "read_circuit": [("tool", "read_circuit", {}), ("tool", "try_inputs", {"inputs": [{"we": 1}]}), ("tool", "try_inputs", {"inputs": cyc}),
+                             ("text", '{"broken": false, "summary": "same address"}')]}
+
+    def script(messages, req):
+        tools = {t["function"]["name"] for t in req["tools"]}
+        mine, done = next(v for k, v in says.items() if k in tools), calls_so_far(messages)
+        return ("text", "About 90 cells.") if "chip_room" in tools and not done and not texts_so_far(messages) else mine[len(done)]
+    monkeypatch.setenv("OPENROUTER_API_KEY", "offline")
+    a2 = (h.AGENT_MODELS["A2"], h.AGENT_FALLBACKS["A2"][0])
+    with FakeModel(script, prices={m: (100.0, 100.0) for m in a2}) as fm:
+        monkeypatch.setattr(h, "OPENROUTER_URL", fm.url)
+        r = CT.design("table8", g, ops, CT.real_crew(), tmp_path, rounds=1)
+        asked = {q["model"] for q in fm.requests}
+    assert r["ok"] and r["verilog"] == text and r["best"] == "v1_r1_a2_1" and r["by"] == a2[0] and r["plan"]["max_cells"] == 90 and r["plan"]["by"] == "A1"
+    assert asked == {*a2, *(h.AGENT_MODELS[k] for k in ("A1", "A4"))} and not any(t["error"] for t in r["talk"]) and r["cost_usd"] > 0
+    assert [(t["agent"], t["model"]) for t in r["talk"]] == [("A1", h.AGENT_MODELS["A1"]), ("A2", a2[0]), ("A4", h.AGENT_MODELS["A4"]), ("A2", a2[1])]
+    assert r["attack_inputs"] == 2 and "submissions" in r["talk"][1] and r["talk"][1]["submissions"] == 2
+
+
 def test_an_input_that_a4_finds_rejects_a_version_the_checker_passed(tmp_path, monkeypatch):
     """The checkers are made blind here; a circuit wrong only at address 77 must fall to A4's input, and never be delivered."""
     from x2c.agents import circuit_team as CT
