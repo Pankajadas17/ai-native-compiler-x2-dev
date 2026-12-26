@@ -1,16 +1,17 @@
-"""The circuits a model still needs: what A2 is asked to write, and how its answer is checked (x2c flow, step circuits).
+"""The circuits that agent A2 writes for the eFPGA design (hardware/rtl/x2_engine3.v), and how its answer is checked (x2c flow,
+step circuits). compiler/efpga.py says which operations of a model need them. Each entry of GAPS is the job description of ONE
+circuit that serves every model: a layer's own numbers are loaded or come in as inputs.
 
-x2c coverage finds the INT8 operations on the host that an eFPGA circuit could compute. Each entry of GAPS is the job description of ONE circuit
-that serves every such operation of every model: the layer's own numbers are inputs (mul8_rescale) or loaded (table8).
+  table8    the 256-byte table: SiLU and every other operation with one input that changes
+  matmul8   the design's slot: adds up (a - za) x (b - zb): the matrix product (BATCH_MATMUL) and the MUL of two inputs
+
 There is no reference Verilog for them anywhere in x2c: A2 writes it, code only judges it.
-
-  1. check_rtl / check_bench (verification/rtl): Yosys against the golden function here, many made-up layers
-  2. run_mul / run_table: Icarus Verilog, with a REAL operation's numbers, for every possible input (65,536 pairs / 256).
-     The result is the circuit's full answer table; the flow computes the operation from it, so that operation's values
+  1. check_bench (verification/rtl): Yosys against the golden function here, many made-up cycles
+  2. run_table / run_products: Icarus Verilog, with a REAL operation's numbers, for every possible input (256 bytes / 65,536
+     pairs). The result is the circuit's full answer table; the flow computes the operation from it, so that operation's values
      come from the simulated circuit, and are compared with TFLite like all others.
-Evidence: RTL simulation; NOT a chip build (pins, timing, room beside the engine), NOT silicon.
-What they are for: they show that A2 can write a circuit nobody has written, judged on every input. They do not make a
-model faster on this chip: the inputs are on the host, and moving them costs more than computing there (docs/guide.md).
+A circuit that passes is built into the bitstream (compiler/hardware_files), which must still fit and reach the clock.
+Evidence: RTL simulation here; the bitstream is checked there; NOT silicon.
 """
 import re
 import shutil
@@ -20,48 +21,9 @@ from pathlib import Path
 
 import numpy as np
 
-MUL, TABLE = "mul8_rescale", "table8"
+from x2c.compiler import efpga as F
 
-
-# ---------------------------------------------------------------- mul8_rescale: TFLite's INT8 MUL
-def golden_mul(v):
-    """TFLite's integer arithmetic, the same helpers as x2c's kernel. za..hi may differ per element."""
-    from x2c.verification.tflite import _rounding_divide_by_pot, _srdhm
-    v = {k: np.asarray(x, dtype=np.int64) for k, x in v.items()}
-    prod = (v["a"] - v["za"]) * (v["b"] - v["zb"])
-    return np.clip(v["zo"] + _rounding_divide_by_pot(_srdhm(prod, v["m"]), v["rs"]), v["lo"], v["hi"])
-
-
-def mul_vectors(seed=0, n=700):
-    """Made-up layers: corners, random numbers, and small shifts with small products, where the two roundings decide."""
-    r = np.random.default_rng(seed + 11)
-    i8 = lambda k: r.integers(-128, 128, k)                                                      # noqa: E731
-    v = {"a": i8(n), "b": i8(n), "za": i8(n), "zb": i8(n), "zo": i8(n), "m": r.integers(1 << 30, 1 << 31, n),
-         "rs": r.integers(0, 13, n), "lo": np.full(n, -128), "hi": np.full(n, 127)}
-    e = n // 4
-    for k in ("a", "b", "za", "zb"):
-        v[k][:e] = r.choice([-128, -127, -1, 0, 1, 126, 127], e)
-    v["m"][:e] = r.choice([1 << 30, (1 << 30) + 1, (1 << 31) - 1], e)
-    v["rs"][e:2 * e] = r.integers(6, 32, e)
-    t = slice(2 * e, 3 * e)                                          # exact halves: a multiplier of one half, and ties of rs
-    v["m"][t], v["rs"][t], v["zo"][t] = 1 << 30, r.integers(0, 6, e), r.integers(-20, 21, e)
-    v["za"][t], v["zb"][t] = r.integers(-4, 5, e), r.integers(-4, 5, e)
-    v["a"][t], v["b"][t] = r.integers(-14, 15, e), r.integers(-14, 15, e)
-    u = slice(3 * e, 3 * e + e // 3)                                 # an activation's range instead of -128..127
-    v["lo"][u], v["hi"][u] = r.integers(-128, 0, e // 3), r.integers(0, 128, e // 3)
-    return {k: np.asarray(x, dtype=np.int64) for k, x in v.items()}
-
-
-MUL_TEXT = (
-    "The INT8 multiply of TensorFlow Lite. All ports are signed 8-bit except m (unsigned 31-bit, 2^30 <= m < 2^31) and rs "
-    "(unsigned 5-bit). Exact integers, in this order: "
-    "(1) p = (a - za) * (b - zb), a signed 18-bit product. "
-    "(2) n = p*m + 2^30 if p*m >= 0, else p*m + 1 - 2^30. "
-    "(3) h = n / 2^31 rounded TOWARD ZERO (as C integer division does, not an arithmetic shift, which rounds down). "
-    "(4) q = floor(h / 2^rs), plus 1 if the remainder (h modulo 2^rs, always 0 .. 2^rs - 1) is greater than "
-    "floor((2^rs - 1) / 2) + (1 if h < 0 else 0). For rs = 0, q = h. "
-    "(5) y = zo + q, limited to lo at the bottom and hi at the top. "
-    "a, b are the data; za, zb, zo, m, rs, lo, hi are one layer's numbers and stay constant while the layer runs.")
+TABLE, MATMUL = "table8", F.SLOT
 
 
 # ---------------------------------------------------------------- table8: y = table[x], the table is loaded
@@ -96,43 +58,57 @@ TABLE_TEXT = (
 TABLE_TIMING = ("Test protocol, every cycle: the inputs are applied, the clock rises, then y is compared (the inputs still "
                 "applied): y is a register, so x of a cycle shows its table value right after that cycle's edge.")
 
-_I8 = ("a", "b", "za", "zb", "zo", "lo", "hi")
-GAPS = {                                      # the job descriptions, in the format of verification.rtl's OPS / BENCH_OPS
-    MUL: {"kind": "fabric", "top": MUL, "inputs": {**{k: 8 for k in _I8}, "m": 31, "rs": 5}, "output": ("y", 8),
-          "unsigned": ("m", "rs"), "text": MUL_TEXT, "golden": golden_mul, "vectors": mul_vectors},
+
+# ---------------------------------------------------------------- matmul8: adds up products, two clocks deep
+def golden_products(i):
+    cyc, lanes = i["en"].shape
+    total, known = np.zeros(lanes, dtype=np.int64), np.zeros(lanes, dtype=bool)
+    late = None                                                      # what the edge before took: (en, first, product)
+    out, care = np.zeros((cyc, lanes), dtype=np.int64), np.zeros((cyc, lanes), dtype=bool)
+    for t in range(cyc):
+        if late is not None:
+            en, first, p = late
+            total = np.where(en, F.wrap32(np.where(first, 0, total) + p), total)
+            known = known | (en & first)
+        out[t], care[t] = total, known
+        late = (i["en"][t] == 1, i["first"][t] == 1, (i["a"][t] - i["za"][t]) * (i["b"][t] - i["zb"][t]))
+    return {"sum": out}, {"sum": care}
+
+
+def stim_products(rng, cycles=64, lanes=96):
+    byte = lambda: np.where(rng.random((cycles, lanes)) < 0.4, rng.choice([-128, -127, -1, 0, 1, 126, 127], (cycles, lanes)), rng.integers(-128, 128, (cycles, lanes)))   # noqa: E731
+    v = {"a": byte(), "b": byte(), "za": byte()[:1].repeat(cycles, 0), "zb": byte()[:1].repeat(cycles, 0),
+         "en": (rng.random((cycles, lanes)) < 0.75).astype(np.int64), "first": (rng.random((cycles, lanes)) < 0.12).astype(np.int64)}
+    v["en"][0] = v["first"][0] = 1
+    far = slice(0, lanes // 4)                                       # the largest products, all of one sign: the sum needs its high bits
+    v["a"][:, far], v["za"][:, far], v["zb"][:, far], v["first"][1:, far] = 127, -128, -128, 0
+    v["b"][:, far] = np.where(np.arange(lanes // 4) % 2, 127, v["b"][:, far])
+    return v
+
+
+MATMUL_TEXT = (
+    "It adds up products of INT8 numbers, one product per clock: one row times one column of a matrix product. a, b, za, zb are signed "
+    "8-bit, sum is signed 32-bit. On a rising edge of clk with en = 1 the circuit takes a, b, za, zb and first, and p = (a - za) * (b - zb), "
+    "exactly: each difference is a signed 9-bit number (-255 .. 255), p is a signed 18-bit number. ONE rising edge later, always exactly one, "
+    "sum becomes p if the taken first was 1 (a new sum starts), else sum + p (32 bits, it wraps). An edge with en = 0 takes nothing, and one edge "
+    "later sum stays as it is. A new product may come on every clock, so the circuit has two stages: the first edge stores p, en and first in "
+    "registers; the second edge adds. There is no reset; sum is not checked before the first sum has started. The clock is 14 MHz on a slow "
+    "FPGA: the multiplication and the 32-bit addition must be in different stages. The chip has multiplier blocks of 8 x 8 bits.")
+MATMUL_TIMING = ("Test protocol, every cycle: the inputs are applied, the clock rises, then sum is compared (the inputs still applied). So the product "
+                 "of cycle t is in the sum that is compared in cycle t + 1, not in cycle t.")
+
+GAPS = {                                      # the job descriptions, in the format of verification.rtl's BENCH_OPS
     TABLE: {"kind": "bench", "top": TABLE, "clocked": True, "timing": TABLE_TIMING,
             "inputs": {"clk": (1, False), "we": (1, False), "waddr": (8, False), "wdata": (8, False), "x": (8, False)},
             "outputs": {"y": (8, False)}, "text": TABLE_TEXT, "golden": golden_table, "stimulus": stim_table},
+    MATMUL: {"kind": "bench", "top": MATMUL, "clocked": True, "timing": MATMUL_TIMING,
+             "inputs": {"clk": (1, False), "en": (1, False), "first": (1, False), **{k: (8, True) for k in ("a", "b", "za", "zb")}},
+             "outputs": {"sum": (32, True)}, "text": MATMUL_TEXT, "golden": golden_products, "stimulus": stim_products},
 }
 
 
 # ---------------------------------------------------------------- a real operation of the model
-def mul_numbers(g, op):
-    """One INT8 MUL's numbers for the circuit, or a string: why the circuit cannot take it."""
-    from x2c.verification import tflite as T
-    o = op.outputs[0]
-    (sa, za), (sb, zb), (so, zo) = T._q(g, op.inputs[0]), T._q(g, op.inputs[1]), T._q(g, o)
-    m, s = T.quantize_multiplier(np.float64(sa) * np.float64(sb) / np.float64(so))
-    lo, hi = T._act_range(g, o, op.options.get("activation"))
-    if not -31 <= s <= 0 or not 1 << 30 <= m < 1 << 31:
-        return f"its scale factor (multiplier {m}, shift {s}) is outside the circuit's range"
-    return {"za": int(za), "zb": int(zb), "zo": int(zo), "m": int(m), "rs": -int(s), "lo": int(lo), "hi": int(hi)}
-
-
-def table_numbers(g, op):
-    """The 256 output bytes of a one-input INT8 operation, from x2c's exact kernel: entry [x as unsigned byte]."""
-    from x2c.verification import tflite as T
-    shape = g.tensors[op.inputs[0]].shape
-    n = int(np.prod(shape)) or 1
-    vals, out = np.arange(-128, 128), []
-    for i in range(0, 256, n):
-        part = np.resize(vals[i:i + n], n).astype(np.int8).reshape(shape)
-        out.append(np.asarray(T.execute(g, op, [part])[0]).ravel()[:min(n, 256 - i)])
-    t = np.concatenate(out).astype(np.int8)
-    return np.roll(t, -128)                                          # index 0..255 = bytes 0..127, then -128..-1
-
-
-def _icarus(verilog, tb, files):
+def _icarus(verilog, tb, files, undefined=1 << 20):
     if not (shutil.which("iverilog") and shutil.which("vvp")):
         raise RuntimeError("needs Icarus Verilog (iverilog, vvp): the OSS CAD Suite has it")
     with tempfile.TemporaryDirectory() as d:
@@ -146,20 +122,41 @@ def _icarus(verilog, tb, files):
             raise RuntimeError("Icarus cannot read the circuit: " + r.stderr.strip()[:300])
         r = subprocess.run(["vvp", "-n", "s.vvp"], cwd=d, capture_output=True, text=True, timeout=600)
     got = re.findall(r"^R ([0-9a-fxzXZ]+)$", r.stdout, re.M)
-    return np.array([int(v, 16) if re.fullmatch("[0-9a-f]+", v) else 1 << 20 for v in got], dtype=np.int64)   # x/z: never equal
+    return np.array([int(v, 16) if re.fullmatch("[0-9a-f]+", v) else undefined for v in got], dtype=np.int64)   # x/z: never equal
 
 
-def run_mul(verilog, p):
-    """The circuit's answer for every (a, b) with this layer's numbers: int array [256, 256], index = value + 128."""
-    lit = lambda w, v: f"{w}'h{v & ((1 << w) - 1):x}"                                             # noqa: E731
-    ports = ", ".join(f".{k}({lit(GAPS[MUL]['inputs'][k], p[k])})" for k in ("za", "zb", "zo", "m", "rs", "lo", "hi"))
-    tb = (f"module tb; reg signed [7:0] a, b; wire signed [7:0] y; integer i, j;\n  {MUL} dut(.a(a), .b(b), .y(y), {ports});\n"
-          "  initial begin for (i = -128; i < 128; i = i + 1) for (j = -128; j < 128; j = j + 1) begin\n"
-          "    a = i; b = j; #1; $display(\"R %h\", y); end $finish; end\nendmodule\n")
-    y = _icarus(verilog, tb, {})
-    if len(y) != 65536:
-        raise RuntimeError(f"the simulation gave {len(y)} of 65536 results")
-    return np.where(y > 255, y, np.where(y > 127, y - 256, y)).reshape(256, 256)
+def run_cycles(block, verilog, cycles):
+    """Any circuit of GAPS, clock by clock: cycles = {input: values, one per clock}; the output after every rising edge (1 << 40: undefined)."""
+    spec = GAPS[block]
+    ins, (out, (width, signed)) = {k: v for k, v in spec["inputs"].items() if k != "clk"}, next(iter(spec["outputs"].items()))
+    n, pack, rows = len(next(iter(cycles.values()))), sum(w for w, _ in ins.values()), None
+    for k, (w, _) in ins.items():
+        v = np.asarray(cycles[k], dtype=np.int64) & ((1 << w) - 1)
+        rows = v if rows is None else rows << w | v
+    regs = " ".join(f"reg {'signed ' if sg else ''}[{w - 1}:0] {k} = 0;" for k, (w, sg) in ins.items())
+    tb = (f"module tb; reg clk = 0; {regs} wire {'signed ' if signed else ''}[{width - 1}:0] {out}; reg [{pack - 1}:0] v [0:{n - 1}]; integer i;\n"
+          f"  {spec['top']} dut(.clk(clk), {', '.join(f'.{k}({k})' for k in [*ins, out])});\n"
+          f"  initial begin $readmemh(\"v.hex\", v);\n    for (i = 0; i < {n}; i = i + 1) begin {{{', '.join(ins)}}} = v[i]; #1 clk = 1; #1 $display(\"R %h\", {out}); clk = 0; end\n"
+          "    $finish; end\nendmodule\n")
+    y = _icarus(verilog, tb, {"v.hex": [f"{int(r):x}" for r in rows]}, undefined=1 << 40)
+    if len(y) != n:
+        raise RuntimeError(f"the simulation gave {len(y)} of {n} results")
+    return np.where((y < 1 << 40) & (y >> (width - 1) == 1) & signed, y - (1 << width), y)
+
+
+def run_products(verilog, za, zb, seed=0):
+    """The slot's circuit with a layer's zero points: (its product for every pair, [256, 256], index = value + 128; how many of the
+    running sums of long rows of extreme and random values are wrong; how many were tried)."""
+    A, B = (v.ravel() for v in np.meshgrid(np.arange(-128, 128), np.arange(-128, 128), indexing="ij"))
+    r = np.random.default_rng(seed)
+    long = r.integers(-128, 128, (2, 4096))
+    long[:, :1024] = np.array([[-128 if za > 0 else 127], [-128 if zb > 0 else 127]])                         # as far from zero as it gets
+    n = len(A)
+    c = {"a": np.r_[A, long[0], 0], "b": np.r_[B, long[1], 0], "za": np.full(n + 4097, za), "zb": np.full(n + 4097, zb),
+         "en": np.r_[np.ones(n + 4096, np.int64), 0], "first": np.r_[np.ones(n, np.int64), (np.arange(4096) % 2048 == 0).astype(np.int64), 0]}
+    y = run_cycles(MATMUL, verilog, c)
+    want = golden_products({k: v[:, None] for k, v in c.items()})[0]["sum"][:, 0]
+    return y[1:n + 1].reshape(256, 256), int((y[n + 1:] != want[n + 1:]).sum()), 4096
 
 
 def run_table(verilog, table):
@@ -175,56 +172,61 @@ def run_table(verilog, table):
     return np.where(y > 255, y, np.where(y > 127, y - 256, y))
 
 
-def run_op(block, verilog, g, op):
-    """The circuit on one real operation, every possible input. Returns (row, function(inputs) -> [output] or None)."""
+def run_op(block, verilog, g, op, step):
+    """The circuit on one real operation (its numbers: a step of compiler/efpga.plan), every possible input. Returns (row,
+    function(inputs) -> [output] or None): the operation computed with the circuit's own answers."""
     row = {"op": int(op.index), "type": op.type, "circuit": block}
     out = g.tensors[op.outputs[0]].shape
-    if block == MUL:
-        p = mul_numbers(g, op)
-        if isinstance(p, str):
-            return {**row, "ok": False, "why": p}, None
-        A, B = np.meshgrid(np.arange(-128, 128), np.arange(-128, 128), indexing="ij")
-        want, got = golden_mul({"a": A, "b": B, **p}), run_mul(verilog, p)
-        fn = lambda ins: [got[np.asarray(ins[0], np.int64) + 128, np.asarray(ins[1], np.int64) + 128].astype(np.int8).reshape(out)]  # noqa: E731
-    else:
-        want = table_numbers(g, op).astype(np.int64)
-        got = run_table(verilog, want)
-        fn = lambda ins: [got[np.asarray(ins[0], np.int64) & 0xFF].astype(np.int8).reshape(out)]                                     # noqa: E731
-        p = {"table_bytes": 256}
-    bad = int((want != got).sum())
-    row.update(numbers=p, inputs_tested=int(want.size), wrong=bad, ok=bad == 0)
+    if block == TABLE:
+        at = np.arange(256) - 128                                    # the circuit is addressed by the byte itself: 0..127, then -128..-1
+        got = [np.roll(run_table(verilog, np.roll(np.asarray(t, dtype=np.int64), -128)), 128) for t in step["tables"]]
+        wrong = [(k, int(x)) for k, (y, t) in enumerate(zip(got, step["tables"])) for x in at[y != np.asarray(t, dtype=np.int64)]]
+        row.update(numbers={"table_bytes": 256 * len(got), "fixed_input": step["fixed"]}, inputs_tested=256 * len(got), wrong=len(wrong), ok=not wrong)
+        if wrong:
+            k, x = wrong[0]
+            row["why"] = f"{len(wrong)} of {256 * len(got)} inputs wrong, first at x = {x}: expected {int(step['tables'][k][x + 128])}, got {int(got[k][x + 128])}"
+            return row, None
+        return row, lambda ins: [F.run({**step, "tables": got}, ins).reshape(out)]
+    P, bad, tried = run_products(verilog, step["za"], step["zb"])
+    want = np.subtract.outer(np.arange(-128, 128), step["za"]) [:, None] * (np.arange(-128, 128) - step["zb"])[None, :]
+    wrong = np.argwhere(P != want)
+    row.update(numbers={k: step[k] for k in ("za", "zb", "M", "e", "zo")}, inputs_tested=65536 + tried, wrong=len(wrong) + bad, ok=not len(wrong) and not bad)
+    if len(wrong):
+        i, j = wrong[0]
+        row["why"] = f"{len(wrong)} of 65536 products wrong, first a = {i - 128}, b = {j - 128}: expected {want[i, j]}, got {P[i, j] if P[i, j] < 1 << 40 else 'undefined'}"
+        return row, None
     if bad:
-        at = tuple(int(v[0]) for v in np.nonzero(want != got))
-        row["why"] = f"{bad} of {want.size} inputs wrong, first at index {at}: expected {int(want[at])}, got {int(got[at])}"
-    return row, (fn if bad == 0 else None)
+        row["why"] = f"every single product is right, but {bad} of {tried} running sums of long rows are wrong"
+        return row, None
+
+    def compute(ins):
+        a, b = (np.asarray(v, dtype=np.int64) + 128 for v in ins[:2])
+        if op.type == "MUL":
+            total = P[tuple(np.broadcast_arrays(a, b))]
+        else:
+            a, b = np.swapaxes(a, -1, -2) if step["adj_x"] else a, np.swapaxes(b, -1, -2) if step["adj_y"] else b
+            total = sum(P[a[..., :, k, None], b[..., None, k, :]] for k in range(a.shape[-1]))
+        return [F.output(F.one_pass(total, step["c"], step["M"], step["e"]), step).reshape(out)]
+    return row, compute
 
 
-def work_list(g):
-    """{circuit: [ops of the model it could compute]}, from x2c coverage, for the circuits described in GAPS."""
-    from x2c.commands.coverage import analyse
-    by_index, jobs = {op.index: op for op in g.ops}, {}
-    for r in analyse(g)["rows"]:
-        if r["could"] in GAPS and not cannot_judge(r["could"], g, by_index[r["op"]]):
-            jobs.setdefault(r["could"], []).append(by_index[r["op"]])
+def work_list(steps):
+    """{circuit: [steps of compiler/efpga.plan that it computes]}."""
+    jobs = {}
+    for s in steps:
+        block = TABLE if s.get("does") == "LUT" else s.get("needs")
+        if block:
+            jobs.setdefault(block, []).append(s)
     return jobs
 
 
-def cannot_judge(block, g, op):
-    """Why code cannot say what the right answers of this operation are (then it is no work for A2: it stays in software
-    and no model is paid for it), or None."""
-    try:
-        n = mul_numbers(g, op) if block == MUL else table_numbers(g, op)
-    except (NotImplementedError, KeyError, ValueError, IndexError) as e:
-        return str(e) or type(e).__name__
-    return n if isinstance(n, str) else None
-
-
-def _judge(block, text, g, ops):
+def _judge(block, text, g, steps):
     """The circuit on each of the model's real operations: (rows, {op index: function})."""
-    rows, use = [], {}
-    for op in ops:
+    rows, use, by_index = [], {}, {op.index: op for op in g.ops}
+    for s in steps:
+        op = by_index[s["op"]]
         try:
-            r, fn = run_op(block, text, g, op)
+            r, fn = run_op(block, text, g, op, s)
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             r, fn = {"op": int(op.index), "ok": False, "why": str(e)[:400]}, None
         rows.append(r)
@@ -233,11 +235,26 @@ def _judge(block, text, g, ops):
     return rows, use
 
 
-def not_described(g):
-    """{circuit: ops} the model could use but that have no job description here (they run in software)."""
-    from x2c.commands.coverage import analyse
-    from x2c.verification.rtl import OPS
-    return {b["block"]: b["ops"] for b in analyse(g)["blocks"] if b["block"] not in GAPS and b["block"] not in OPS}
+def stored_too_slow(block):
+    """The MHz of a stored circuit that is right but slower than the chip's clock (measured by the design team), else None."""
+    from x2c.agents import store
+    from x2c.agents.circuit_team import too_slow
+    size = (store.load("a2", f"{block}.json") or {}).get("size") or {}
+    return size["mhz"] if too_slow(size) else None
+
+
+def for_the_slot(rows, folder):
+    """The circuit for the design's slot: the one that this run judged right, else a stored one that passes the checker (then this
+    model does not need it, but the bitstream stays the same for every model). None: nobody has written it yet, or it is too slow."""
+    from x2c.agents import store
+    from x2c.verification.rtl import check_bench
+    row = next((r for r in rows if r["circuit"] == MATMUL), None)
+    if stored_too_slow(MATMUL):
+        return None
+    if row:
+        return Path(folder) / f"{MATMUL}.v" if row["ok"] else None
+    text = store.load("a2", f"{MATMUL}.v")
+    return store.file("a2", f"{MATMUL}.v") if text and check_bench(MATMUL, text)["status"] == "pass" else None
 
 
 def provide(g, out, models=(), log_path=None, crew=None, improve=False, say=lambda s: None):
@@ -245,11 +262,12 @@ def provide(g, out, models=(), log_path=None, crew=None, improve=False, say=lamb
     it now. models: functions that make a REAL model, tried in turn (none: not written). A circuit counts only when it is
     right for every possible input of the model's own operations. Returns (rows, {op index: function}).
     crew: function(circuit, stored text) -> the design team's agents (agents/circuit_team), used instead of `models` for a missing
-    circuit; improve=True: the team also works on a stored one, which is replaced only by a right and smaller version."""
+    circuit and for a stored one that is too slow for the chip's clock; improve=True: the team works on every stored one. A stored
+    circuit is replaced only by a right and better version."""
     from x2c.agents import store
     out, rows, use = Path(out), [], {}
-    for block, ops in work_list(g).items():
-        row = {"circuit": block, "ops": [int(o.index) for o in ops], "source": None, "ok": False, "tries": []}
+    for block, ops in work_list(F.plan(g)).items():
+        row = {"circuit": block, "ops": [s["op"] for s in ops], "source": None, "ok": False, "tries": []}
         rows.append(row)
         best = {}
 
@@ -263,7 +281,7 @@ def provide(g, out, models=(), log_path=None, crew=None, improve=False, say=lamb
             return None if good == len(ops) else f"right on {good} of {len(ops)} operations: " + next(r["why"] for r in res if not r["ok"])
 
         stored = store.load("a2", f"{block}.v")
-        team = crew(block, stored) if crew and (improve or not stored) else None
+        team = crew(block, stored) if crew and (improve or not stored or stored_too_slow(block)) else None
         if team:
             from x2c.agents import circuit_team as CT
             say(f"     the team works on {block}" + (" (improves the stored circuit)" if stored else ""))
@@ -312,6 +330,8 @@ def provide(g, out, models=(), log_path=None, crew=None, improve=False, say=lamb
                 row["why"] = row["tries"][-1]["why"] = f"A2's circuit is {why}"
         if row["ok"]:
             row.pop("why", None)
+            if mhz := stored_too_slow(block):
+                row["too_slow"] = f"{mhz} MHz, the chip's clock is 14: not in the bitstream"
         if best:
             out.mkdir(parents=True, exist_ok=True)
             (out / f"{block}.v").write_text(best["text"], encoding="utf-8")

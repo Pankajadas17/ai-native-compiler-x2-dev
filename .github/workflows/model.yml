@@ -1,11 +1,11 @@
 # 3 · Run a model: one model, one task. Free unless agents = openrouter.
 #   flow     the model + its mapping file -> every layer on the X2 crossbars -> the final output, every op compared
-#            with TFLite; the two chip files (eFPGA bitstream + crossbar weights). The agents work here, each
+#            with TFLite; the two chip files (eFPGA bitstream + crossbar weights), checked. The agents work here, each
 #            only when needed: A1 no mapping file, A2 a circuit is missing, A3 + fix a check failed, A4 a new mapping file
 #   mapped   every layer on the X2 crossbars exactly as the mapping file says, value by value against TFLite
 #   compare  one layer on the X2 crossbars against the team's float embedding values (needs: embedding)
 #   deploy   deploy and run the model on its sample picture (any team model, or your file)
-#   coverage where every op of the model runs (X2 crossbars or host) and what could move to the eFPGA
+#   coverage where every operation of the model runs: crossbars, eFPGA, memory, or no circuit yet
 # Fields a task does not use are ignored. mapped, compare and flow need a mapping file: yolo26n has the team's;
 # for "my file", put <name>.m next to the .tflite.
 # Download: results-<task>-<n>  (flow: START_HERE.md first)
@@ -41,16 +41,12 @@ on:
         type: string
         default: config/embeddings/yolo26n_layer0.npy
       agents:
-        description: "flow only: openrouter = the real agents (PAID, cents; each called only when its work is missing) / mock (free stand-ins) / none"
+        description: "flow only: mock (free stand-ins) / none / openrouter = the real agents, each only when its work is missing (PAID: at most $1.50 for a missing circuit) / the same, and they also try to make the stored circuits smaller (PAID, at most $3)"
         type: choice
-        options: [mock, none, openrouter]
+        options: [mock, none, openrouter, openrouter + improve circuits]
         default: mock
-      improve_circuits:
-        description: "flow only: the design team (A1-A4) tries to make the stored circuits smaller (with openrouter: PAID, at most $3; about 15-30 minutes more)"
-        type: boolean
-        default: false
       chip_files:
-        description: "flow only: also build the two chip files (about 5 minutes more)"
+        description: "flow only: also build and check the two chip files (about 8 minutes more)"
         type: boolean
         default: true
 
@@ -58,7 +54,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.agents == 'openrouter' && inputs.task == 'flow' && 'llm-paid' || format('model-{0}', github.run_id) }}
+  group: ${{ startsWith(inputs.agents, 'openrouter') && inputs.task == 'flow' && 'llm-paid' || format('model-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -72,9 +68,9 @@ jobs:
       input: ${{ inputs.input }}
       layers: ${{ inputs.layers }}
       embedding: ${{ inputs.embedding }}
-      llm: ${{ inputs.agents }}
+      llm: ${{ startsWith(inputs.agents, 'openrouter') && 'openrouter' || inputs.agents }}
       flow_opts: >-
         --x2 auto
         ${{ inputs.chip_files && '--hardware' || '' }}
-        ${{ inputs.improve_circuits && '--team' || '' }}
+        ${{ inputs.agents == 'openrouter + improve circuits' && '--team' || '' }}
         --repair 2 --a4

@@ -707,7 +707,7 @@ steps themselves live once, in `.github/workflows/_run.yml`, which the others ca
 |:--|:--|:--|
 | **1 · Quick check (tests)** | After any change: the whole test suite, free, about 10 minutes | none |
 | **2 · Full check (before merging)** | Before merging into main: the pipeline (13 stages), the demos, every team model end to end, and the whole test suite in four parts, all at the same time on separate machines. Free | agents (also prove the agents on planted bugs: no / mock / openrouter, paid), bmsemi (pinned / latest) |
-| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run), `coverage` (where every op runs: crossbars or host, and what could move to the eFPGA). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
+| **3 · Run a model** | One model, one task: `flow` (model + mapping file → every layer on the X2 crossbars → final output and the two chip files; agents only on a failure), `mapped` (every layer vs TFLite), `compare` (one layer vs the team's float values), `deploy` (deploy and run), `coverage` (where every operation runs: crossbars, eFPGA, memory, or no circuit yet). Free unless agents = openrouter | task, model, model_file (only for "my file"), input, layers, embedding (compare), agents (flow), chip_files (flow) |
 | **4 · Agents proof (planted bugs)** | Measure A1-A4 on planted bugs, separate from every normal run | llm (mock free / openrouter paid), repeat |
 | **5 · Compare LLMs (benchmark)** | The same A1-A4 tasks for several hosted models, to choose a model per agent (see `benchmarks/README.md`) | mode, from_run (logs), confirm (paid), model, agents, repeat, max_usd |
 
@@ -836,103 +836,108 @@ Evidence level: the report's numbers from the Python X2 model; NOT RTL, NOT sili
 `x2c flow --hardware` (workflow **3 · Run a model**, `chip_files`) writes them into `hardware/`
 (`src/x2c/compiler/hardware_files.py`):
 
-| File | Goes into | How |
+| File | Goes into | What it does |
 |---|---|---|
-| `1_efpga_bitstream.bit` | the eFPGA (digital): the engine that sends inputs to the crossbars and adds up their columns; the same for every model | the chip's SPI pins, first: the crossbars get their clock from the eFPGA |
-| `2_crossbar_weights.bin` | the 32 x 32 crossbars' cells (analog): the model's weights as 0 and 1 | each crossbar's Wishbone port (`interface_sel` = 1), as the words that port takes |
+| `1_efpga_bitstream.bit` | the eFPGA (digital), over the chip's SPI pins, first: the crossbars get their clock from the eFPGA | sends the inputs to the crossbars, adds up their columns and computes **everything that comes after them**: parts of a split sum, bias, requantization, SiLU, ADD, SUB, tables, maximum. The same for every model |
+| `2_crossbar_weights.bin` | the 32 x 32 crossbars' cells (analog), with the hardware team's Wishbone tool | the model's weights as 0 and 1, as the words that the crossbar's port takes |
 
-`hardware/README.md` explains both to the hardware team, word by word. Every run reads both files back from disk and answers
-these questions in `hardware/CHECKS.md`:
+The crossbars multiply and add; every other calculation is the eFPGA's. The design is `hardware/rtl/x2_engine3.v`: the engine
+for the two crossbars and one **operations unit**. A layer's own numbers (bias, multipliers, shifts, tables) are data that the unit
+loads: `efpga_numbers.json` has them for every operation of the model ([how it works](internals.md#the-design-that-goes-to-the-chip-x2_engine3)).
+
+`hardware/README.md` explains the files to the hardware team. Nobody had a format for the weights file, so it sets one: the words of the
+crossbar's own Wishbone port, load by load, and the steps the tool does with them. `wishbone_sample.bin` is a small file in this format, to
+build and test the tool with; `wishbone_sample.csv` says word by word what the tool must send and what the simulated crossbar answered.
+
+Every run reads the two files back from disk and answers these questions in `hardware/CHECKS.md`:
 
 | About | Question | How it is answered |
 |---|---|---|
-| weights | Is every weight in it? | the file's cells put together to INT8 weights again, compared with the model |
-| weights | Does every layer compute the right output? | computed with the file's cells, requantized, compared with TFLite |
-| weights | Does it meet the team's embedding values? | requantized, back to real numbers, activation, compared with `config/embeddings/<model>_layer<N>.npy` or `.csv` (N from 0); a new file there is checked by itself |
+| bitstream | What does it compute, and what is missing? | every operation of the model is looked up: in the bitstream, only moves bytes, or no circuit yet |
+| bitstream | Does its arithmetic equal TFLite's? | every value of every operation without crossbars, computed the way the circuit does it |
+| bitstream | Does it fit, is it fast enough? | the chip's own build tools: cells, pins, MHz (the clock is 14) |
+| bitstream | Does each block sit on its own crossbar? | read from the placed design; the placer once swapped the two, and the simulated chip caught it |
 | bitstream | Is every bit right? | every bit decoded and compared with the placed design (`x2c audit`) |
 | bitstream | Does the chip accept this very file? | it is put into an SPI flash and the chip boots from it, with the chip repository's own boot logic, SPI, loader and flash Verilog; then every tile's configuration latches are read (`load_like_the_chip` in `verification/fabric_sim.py`) |
-| both | Do they work together? | the configured chip gets the weights through the crossbars' Wishbone ports, every cell is read back, then real pixels go in; the sums are requantized and compared with TFLite and the embedding values |
+| weights | Is every weight in it? | the file's cells put together to INT8 weights again, compared with the model |
+| weights | Does every layer compute the right output? | computed with the file's cells, then bias, requantization and activation as the eFPGA does them, compared with TFLite |
+| weights | Does it meet the team's embedding values? | requantized, back to real numbers, activation, compared with `config/embeddings/<model>_layer<N>.npy` or `.csv` (N from 0); a new file there is checked by itself |
+| both | Do they work together? | the chip configured by file 1 gets file 2 through the crossbars' ports and every cell is read back; then real pixels go in and finished INT8 values come out (`verification/chip_run.py`): layer 1, a sum in parts, and a few real values of every other operation, all compared with TFLite |
 
-YOLO26n, 24 December 2026: 2,400,160 weights, 102 of 102 layers and 17,505,600 output values right; layer 1 meets the team's
-1,638,400 embedding values (largest difference 0.55 of an INT8 step, what rounding alone gives); 18,220 bitstream bits and
-199,391 configuration bits right; 3,587 cells written and read back, 400 of 400 sums right on the simulated chip.
+YOLO26n, 24 December 2026: 310 of 440 operations are in the bitstream, 108 only move bytes, 22 are missing (4 matrix products, 2
+softmax, 16 of the final picking of the boxes). 1,521 of 2,160 cells, 36 of 36 pins, 16.9 MHz. 2,400,160 weights, 102 of 102 layers
+(17,505,600 values) and 34 of 34 other operations (4,159,100 values) right; layer 1 meets the team's 1,638,400 embedding values
+(largest difference 0.55 of an INT8 step, what rounding alone gives). On the simulated chip: 4,003 cells written and read back,
+680 of 680 answers right, 162 of them finished values.
 
 A check is worth what it catches, so the tests damage the files: one wrong cell, one wrong bit in the `.bit`, a cut file, a
-missing pulse, weights in the wrong row (`tests/test_flow.py`); `x2c sim fabric --faults K --controls` runs wrong bitstreams.
+missing pulse, weights in the wrong row, a wrong multiplier, bias or table (`tests/test_flow.py`), five bugs in the unit's Verilog
+(`tests/test_efpga.py`); `x2c sim fabric --faults K --controls` runs wrong bitstreams.
 
-On the board, `hardware/first_test.csv` repeats the last check: the inputs and right sums of layer 1. What no simulation here
-says: whether the analog cells take the pulses, and the timing on silicon.
+On the board, `hardware/first_test.csv` repeats the last check. What no simulation here says: whether the analog cells take the
+pulses, and the timing on silicon.
+
+**What the eFPGA cannot do: keep the data.** It has 576 bytes of memory. The picture and the values between two layers (up to 1.7 MB)
+wait in a memory outside the chip; something there must hand them in through the 36 pins and take the results.
 
 ## Where a model runs: x2c coverage
 
-With the engine x2c deploys (`x2_engine2`), the chip does one thing: the crossbars' sums. Everything after that runs on
-the host computer.
+| Where | What goes there | YOLO26n |
+|---|---|---:|
+| crossbars, then eFPGA | the layers (CONV_2D, DEPTHWISE_CONV_2D, FULLY_CONNECTED, TRANSPOSE_CONV): the crossbars add up, the eFPGA adds bias, requantizes and applies the activation | 102 |
+| eFPGA, in a layer's table | SiLU (LOGISTIC and MUL) or RELU right after a layer | 174 |
+| eFPGA alone | ADD, SUB, QUANTIZE, LOGISTIC, a MUL by a fixed number, MAX_POOL, REDUCE_MAX | 34 |
+| memory outside the chip | reshape, concat, pad, slice, ...: bytes that only move | 108 |
+| not yet: agent A2 writes the circuit | the matrix product of two changing inputs (BATCH_MATMUL), a MUL of two changing inputs | 4 |
+| not yet | softmax (2); sorting and index arithmetic of the final picking of the boxes (16) | 18 |
 
-| Runs on | What goes there |
-|---|---|
-| X2 crossbars | the matrix ops: CONV_2D, DEPTHWISE_CONV_2D, FULLY_CONNECTED, TRANSPOSE_CONV |
-| host computer | adding the parts of a split sum, requantization, SiLU, ADD, pooling, softmax, ... |
-| host computer, data only | reshape, concat, pad, slice, ...: no arithmetic |
-
-    x2c coverage yolo26n                 # 440 ops: X2 crossbars 102, host 230, host (data only) 108
+    x2c coverage yolo26n
     x2c coverage path/to/model.tflite
 
-On GitHub: **3 · Run a model**, task = `coverage`. Report: `reports/coverage/<model>/COVERAGE.md` and `coverage.json`. It
-also says what could move to the eFPGA, and what that would cost:
-
-- **The optional epilogue engine** (`x2_engine2_epi1`, not deployed) can finish a conv on the chip only where one tile
-  holds the whole sum. YOLO26n: 16 of 102 convs, and the 22 ops (11 SiLUs) after them. It would save 3.8 % of the
-  read-back ([measured](internals.md#the-conv-epilogue-on-the-chip-x2_engine2_epi)).
-- **A new block for any other op** has its inputs on the host, because the chip's RAM holds only 576 bytes. Every input
-  byte must be sent and every result returned. The report gives the time for those bytes alone.
-
-Until G101 this command put 174 of YOLO26n's ops under "eFPGA epilogue". That was wrong: it ignored that a split sum
-exists only on the host, and that the deployed engine has no epilogue.
+On GitHub: **3 · Run a model**, task = `coverage`. Report: `reports/coverage/<model>/COVERAGE.md`, one line per operation. The plan
+behind it is `src/x2c/compiler/efpga.py`; what the bitstream really computes is checked by `x2c flow --hardware`.
 
 
-## The rescaling ADD as an eFPGA block: correct, but slower than the host (G99 to G102)
+## The rescaling ADD (G99 to G102)
 
-An INT8 ADD's two inputs usually have different scales, so TFLite brings both to a common scale, adds, and rescales. This
-was built as an eFPGA block, first one per layer (`src/x2c/compiler/add8_rescale.py`), then one shared block with each
-layer's numbers loaded as 21 bytes (`hardware/rtl/add8_rescale_shared.v`).
-
-| | measured |
-|---|---|
-| correct | all 21 rescaling ADD / SUB ops of YOLO26n, every one of the 65,536 input pairs, against TFLite's arithmetic |
-| size (chip build) | 768 of 2,160 logic cells, 27 pins, 2 RAM, 4 multipliers, 16.81 MHz, audit exact. Beside the deployed engine (710 cells) it would fit |
-| time on the chip | at most 90 clocks per value, 1,467,200 values per image: about **9 s** at 14 MHz |
-| moving its bytes | 4.4 MB per image: at least 0.31 s at one byte per clock, even for a block that computes in no time |
-| time on the host | **under 0.1 s** per image (x2c's NumPy kernel, one core) |
-
-A2's own circuits (`agent_store/a2`, written by nemotron-3-ultra and gpt-oss-120b on 2026-12-23; right for every input of
-YOLO26n's 8 operations) were built alone, too: `table8` 59 logic cells and 16 RAM; `mul8_rescale` with a small settings
-loader 1,015 logic cells and 9 multipliers, but only **2.17 MHz** (one long path without a register; the engine runs at 14).
-
-So the ADD stays on the host and the block is not connected to the engine. The same holds for the other candidates
-(`mul8_rescale`, `table8`): their inputs are on the host too. The code stays as a verified reference:
+An INT8 ADD's two inputs usually have different scales, so TFLite brings both to a common scale, adds, and rescales. It was first
+built as a block of its own, one per layer (`src/x2c/compiler/add8_rescale.py`) and one shared by all layers
+(`hardware/rtl/add8_rescale_shared.v`: 768 cells, 90 clocks per value, right for all 65,536 input pairs of YOLO26n's 21 ops). Beside
+the engine that block left no room for the rest, so the design that goes to the chip does the ADD with the operations unit's own
+multiplier, in three passes (about 60 clocks per value). The separate blocks stay as a verified reference:
 
     x2c block yolo26n                  # the per-layer Verilog: reports/blocks/yolo26n/
     x2c block yolo26n --verify         # each on all 65,536 input pairs with Yosys (about 1 min each)
     x2c block yolo26n --shared         # the shared block with each layer's numbers, in Icarus Verilog
 
-What does take the time: x2c's estimate for YOLO26n's chip program on the 2 crossbars is 1,459 s per image, 91 % multiply
-passes and 9 % writing cells (behavioural-model timings, not silicon). Only more crossbars or a faster multiply change that.
+**Time.** x2c's estimate for one YOLO26n picture on the 2 crossbars at 14 MHz: 1,459 s in the crossbars and 201 s in the eFPGA, 157 s
+of them adding the parts of split sums (the longest case: nothing overlaps). Only more crossbars or a faster multiply change that.
 
 
 ## The circuit design team (A1-A4 on one circuit)
 
 `src/x2c/agents/circuit_team.py`. It works when a model needs a circuit that nobody has written (`--llm openrouter`), and
-with `--team` (workflow "3 · Run a model": `improve_circuits`) it also tries to make the stored circuits smaller.
+with `--team` (workflow "3 · Run a model": agents = `openrouter + improve circuits`) it also tries to make the stored circuits smaller.
 
 | Step | Who | What |
 |---|---|---|
-| 1 | A1 | sets a budget of logic cells; code keeps it inside the chip's free room (1,450 cells beside the engine) |
+| 1 | A1 | sets a budget of logic cells; code keeps it inside the chip's free room (639 cells beside the design) |
 | 2 | A2 | two designers, nemotron-3-ultra and gpt-oss-120b, each write a version |
-| 3 | code | right for every input of the model's own operations and 3,000 random ones (MUL)? Then the real chip build gives cells, RAM and speed |
+| 3 | code | right for every input of the model's own operations and for thousands of made-up clock cycles? Then the real chip build gives cells, RAM and speed |
 | 4 | A4 | looks for inputs that break a right version; code runs them, and every later version must stand them, too |
 | 5 | A3 | says what is wrong or what takes the room |
 | 6 | A2 | improves the best version with that advice; steps 3 to 6 repeat |
-| 7 | code | keeps the smallest right version in `agent_store/a2`; a wrong or bigger one never replaces it |
+| 7 | code | keeps the smallest right version that is fast enough in `agent_store/a2`; a wrong or bigger one never replaces it |
+
+The circuits (`src/x2c/verification/gap_circuits.py`), both part of the design that goes to the chip:
+
+| Circuit | What it does | State |
+|---|---|---|
+| `table8` | the 256-byte table: SiLU and every operation with one changing input | written by A2 on 2026-12-23; in the bitstream |
+| `matmul8` | adds up (a - za) x (b - zb): the matrix product, and the MUL of two changing inputs | **not written yet**: the next run with `agents = openrouter` gives the team this job. Its slot in the design is ready and was tried with a throw-away circuit: all 38 operations right on the simulated chip |
+
+`matmul8` is measured in its slot of the whole design, because its speed there decides: a design below 14 MHz is not delivered, and
+the slot stays empty (CHECKS.md says so).
 
 Limits: 2 rounds and $1.50 per circuit; it stops early when a round saves less than 3 %. An agent that is down is replaced by
 a default. Logs: `logs/agents/team/<circuit>/TEAM.md`, every version (`.v`) and every full talk (`.jsonl`). With a new circuit
@@ -941,7 +946,7 @@ TEAM.md also compares A2's first version alone with what the team delivered.
     x2c flow yolo26n --llm mock --team          # free rehearsal: stand-ins hand in the stored circuit, so nothing improves
     x2c flow yolo26n --llm openrouter --team    # the real agents (paid)
 
-Evidence: RTL simulation and a chip build of the circuit alone. The circuits are not in the bitstream.
+Evidence: RTL simulation and a real chip build. Whether a circuit is in the bitstream: `hardware/CHECKS.md`.
 
 ## Example chip builds are reused while nothing in them changed (G102)
 
@@ -968,7 +973,7 @@ do not need each other's files, so each now has its own machine, and the longest
 |---|---|
 | Pipeline and models | the 13 stages, the demos, the 5 team models |
 | Tests (chip) | `test_chip.py`: the chip flow, with the 17 example chips and the configured fabric |
-| Tests (flow) | `test_flow.py`: whole models on the crossbars, both chip files |
+| Tests (flow) | `test_flow.py`, `test_efpga.py`: whole models on the crossbars, both chip files, the eFPGA's operations |
 | Tests (x2) | `test_x2.py`, `test_tflite.py`, `test_compare.py` |
 | Tests (agents) | `test_agents.py`, `test_bmsemi.py`, `test_deploy.py` |
 

@@ -722,7 +722,8 @@ def layer_inputs(net, x, gold):
 class Replay:
     """The engine RTL + the chip repo's behavioral X2, compiled once, replaying one program file per run."""
 
-    def __init__(self, out, cfg, engine="rtl", say=print, fabric_sources=None, listen=False, wishbone=False):
+    def __init__(self, out, cfg, engine="rtl", say=print, fabric_sources=None, listen=False, wishbone=False, unit=None):
+        """unit: the Verilog files of x2_engine3 (compiler/efpga.sources): that design instead of the engine alone."""
         from x2c.chip.flow import INPUT_FILES, ChipRepo
         for tool in ("iverilog", "vvp"):
             if not shutil.which(tool):
@@ -733,19 +734,22 @@ class Replay:
         params = [f"-Px2_engine2_replay_tb.{n}={v}" for n, v in zip(X2_PARAMS, cfg.as_list())]
         if engine == "fabric":          # the engine's real bitstream on the chip's real fabric RTL
             from x2c.verification import fabric_sim
-            design = fabric_sources or fabric_sim.prepare(cp.ENGINE_DESIGN, say=say)
+            from x2c.compiler.efpga import DESIGN
+            design = fabric_sources or fabric_sim.prepare(DESIGN if unit else cp.ENGINE_DESIGN, say=say)
             sources = [*design, SOURCES[-1]]
         else:
-            sources = SOURCES
+            sources = [SOURCES[0], *unit, SOURCES[-1]] if unit else SOURCES
+        if unit:
+            params = ["-DUNIT", "-Px2_engine2_replay_tb.READ_REG=1", *params]
         self.listen = listen = listen or wishbone
         if wishbone:                   # op 6 of the program: weights written through the crossbars' own Wishbone port
             from x2c.verification.fabric_sim import wishbone_host
-            (out / "wishbone.v").write_text(wishbone_host(engine), encoding="utf-8")
+            (out / "wishbone.v").write_text(wishbone_host(engine, bool(unit)), encoding="utf-8")
             sources = [*sources, out / "wishbone.v"]
             params = ["-DWISHBONE", *params]
         if listen:                     # also record every value that moves: host <-> engine <-> crossbars (verification/dataflow)
             from x2c.verification.dataflow import listener
-            (out / "listener.v").write_text(listener(engine), encoding="utf-8")
+            (out / "listener.v").write_text(listener(engine, bool(unit)), encoding="utf-8")
             sources = [*sources, out / "listener.v"]
         r = subprocess.run(["iverilog", "-g2012", "-o", str(self.vvp), *params,
                             str(ChipRepo().path(INPUT_FILES["x2_behavioral"])), *map(str, sources)],

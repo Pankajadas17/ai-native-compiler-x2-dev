@@ -158,10 +158,32 @@ def test_the_team_s_model_given_as_a_file_uses_the_team_s_mapping():
     assert M.mapping_for("some/folder/" + TEAM_TFLITE["yolo26n"].split("/")[-1]) == M.mapping_for("yolo26n") != None  # noqa: E711
 
 
+@pytest.fixture
+def one_build(monkeypatch):
+    """The bitstream is the same for every model: built once for all tests of this file."""
+    import shutil
+    from x2c.compiler import hardware_files as H
+    real = H.bitstream
+
+    def once(folder, log, slot=None):
+        if not _BUILT:
+            _BUILT.update(real(folder, log, slot))
+            if "error" not in _BUILT:
+                _BUILT["_"] = [(f, (folder / f).read_bytes()) for f in (H.BITSTREAM, "pins.pcf")]
+        for f, data in _BUILT.get("_", []):
+            (folder / f).write_bytes(data)
+        return {k: v for k, v in _BUILT.items() if k != "_"}
+    monkeypatch.setattr(H, "bitstream", once)
+    return shutil.which("iverilog")
+
+
+_BUILT = {}
+
+
 @pytest.mark.parametrize("model", [MNIST, MOBILENET])
-def test_the_weights_file_alone_gives_back_every_weight_and_layer(model, tmp_path):
-    """2_crossbar_weights.bin read back from disk: its cells are the model's INT8 weights and give TFLite's values in every
-    layer. With the chip tools: also written through the crossbars' Wishbone ports, on a chip that booted from the .bit file."""
+def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
+    """The files read back from disk: the cells are the model's INT8 weights; with the eFPGA's numbers they give TFLite's values in
+    every layer and operation. With the chip tools: also on the simulated chip, booted from the .bit file."""
     import x2c.compiler.maestro as M
     import x2c.frontend.sources as S
     import x2c.verification.tflite as T
@@ -172,25 +194,109 @@ def test_the_weights_file_alone_gives_back_every_weight_and_layer(model, tmp_pat
     it = T.interpreter(str(model))
     T.run_model(it, T.model_input(it, seed=3))
     r = H.make(g, m, "net", it, hw, tmp_path / "hardware", tmp_path / "logs")
-    assert all(x["differ"] == 0 and x["weights_wrong"] == 0 for x in r["layers"]) and len(r["layers"]) == len(m["layers"])
+    assert all(x["differ"] == 0 and x["weights_wrong"] == 0 and x["in_the_efpga"] for x in r["layers"]) and len(r["layers"]) == len(m["layers"])
+    assert all(x["differ"] == 0 for x in r["operations"]) and (len(r["operations"]) >= 10) == (model == MOBILENET)          # its residual ADDs
     readme, checks = ((tmp_path / "hardware" / f).read_text() for f in ("README.md", "CHECKS.md"))
-    assert r["program"]["cell_bits"] == 1 and "2_crossbar_weights.bin" in readme and "0x30000004" in readme
-    assert "the team has given none for this model" in checks          # no embedding values: said, never counted as right
+    assert r["program"]["cell_bits"] == 1 and "2_crossbar_weights.bin" in readme and "0x30000004" in readme and "efpga_numbers.json" in readme
+    assert "the team has given none for this model" in checks and "SOFTMAX" in checks                 # said, never counted as right
+    assert ("wishbone_sample.bin" in readme) == (tmp_path / "hardware" / "wishbone_sample.bin").is_file() == ("error" not in r["bitstream"])
     if "error" in r["bitstream"]:                               # no chip tools here: said plainly, never a pass
         assert not r["ok"] and not (tmp_path / "hardware" / "1_efpga_bitstream.bit").exists() and "**NO**" in checks
         return
     sim = r["replay"]
-    assert r["ok"] and (tmp_path / "hardware" / "1_efpga_bitstream.bit").stat().st_size == r["bitstream"]["bytes"]
+    assert r["ok"] and (tmp_path / "hardware" / "1_efpga_bitstream.bit").stat().st_size == r["bitstream"]["bytes"] and r["bitstream"]["mhz"] >= H.CLOCK_MHZ
     assert sim["reads_equal"] == sim["reads"] > 0 and sim["cells_read_back"] == sim["cells_read_back_right"] >= 1024
-    assert "**NO**" not in checks and (tmp_path / "hardware" / "first_test.csv").read_text().count("\n") == sim["reads"] // 2 + 1
+    assert sim["finished"]["values"] > 0 and len(sim["operations"]) == len(r["operations"])
+    assert (sim["parts"]["values"] > 0) == (model == MOBILENET)          # MNIST's only split sum has 43 parts: too long to simulate
+    assert "**NO**" not in checks and (tmp_path / "hardware" / "first_test.csv").read_text().count("\n") == sim["sums"]["values"] // 2 + 1
     if "bits" in r["loaded"]:                                    # with FABulous: every configuration latch of the chip was read
         assert r["loaded"]["configured"] and r["loaded"]["differ"] == 0 and r["loaded"]["bits"] > 190_000
-    moved = sim["dataflow"]                                      # how data moved on the simulated chip, every value
-    assert moved["sums_equal_columns"] == moved["sums"] == sim["reads"] and moved["events"] > 1000
-    d = tmp_path / "logs" / "dataflow"
+    _the_data_flow_is_there(sim, tmp_path / "logs")
+    _the_sample_is_right(sim, tmp_path / "hardware")
+
+
+def _the_data_flow_is_there(sim, logs):
+    moved, d = sim["dataflow"], logs / "dataflow"               # how data moved on the simulated chip, every value
+    assert moved["sums_equal_columns"] == moved["sums"] == sim["sums"]["values"] and moved["events"] > 1000
     page = (d / "CHIP_DATA_FLOW.md").read_text()
-    assert "**NO**" not in page and "The weights go in through Wishbone" in page and "$var" in (d / "first_position.vcd").read_text()
+    assert "**NO**" not in page and "The weights go in through Wishbone" in page and "The eFPGA finishes the values" in page and "$var" in (d / "first_position.vcd").read_text()
     assert (d / "events.csv").read_text().count("\n") == moved["events"] + 1
+    rows = (logs / "values_on_the_simulated_chip.csv").read_text().splitlines()
+    assert len(rows) == sim["reads"] + 1 and not any(",NO," in x for x in rows)
+
+
+def _the_sample_is_right(sim, folder):
+    """What the hardware team tests its Wishbone tool with: the first loads of the file, and the simulated crossbar's answer to every cell."""
+    import csv
+    from x2c.compiler import hardware_files as H
+    w, whole = (np.frombuffer((folder / f).read_bytes(), dtype="<u4") for f in (H.SAMPLE, H.WEIGHTS))
+    with open(folder / H.SAMPLE_LIST, encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert 1 <= sim["sample"]["loads"] <= 4 and len(rows) == len(w) == sim["sample"]["words"] and w[-1] == H.END and (w[:-1] == whole[:len(w) - 1]).all()
+    assert [int(r["word"], 16) for r in rows] == w.tolist() and [int(r["word_number"]) for r in rows] == list(range(len(w)))
+    cells = [(int(r["answer"], 16), 3 * int(r["cell_becomes"]), int(r["column"])) for r in rows if r["what_it_is"] == "cell"]
+    assert len(cells) == sim["sample"]["cells"] >= 1024 and all((a >> 19, a >> 14 & 31) == (mode, col) for a, mode, col in cells)
+
+
+@pytest.mark.parametrize("break_it", [None, "M", "table", "bias"])
+def test_yolo26n_on_the_simulated_design(tmp_path, monkeypatch, break_it):
+    """Both files on the design's Verilog (no chip build): crossbar sums, a sum in parts, finished values and all 34 operations
+    without crossbars equal TFLite. One wrong number for the eFPGA, and the values are wrong: on paper and on the chip."""
+    import shutil
+    import x2c.compiler.maestro as M
+    import x2c.verification.tflite as T
+    from x2c.commands.deploy import engine_x2_config
+    from x2c.compiler import hardware_files as H
+    from x2c.verification import chip_run
+    monkeypatch.delenv("X2C_FABULOUS_PYTHON", raising=False)
+    g, hw = _yolo_or_skip(), _hw()
+    if not shutil.which("iverilog"):
+        pytest.skip("needs Icarus Verilog")
+    hw["x2"]["cell_bits"] = 1
+    m = M.load(M.mapping_for("yolo26n"))
+    it = T.interpreter(g.path)
+    T.run_model(it, T.model_input(it, seed=3))
+    H.write(g, {"layers": m["layers"][:3]}, hw, tmp_path, 63)
+    H.write_numbers(g, tmp_path)
+    if break_it:
+        f = tmp_path / H.NUMBERS
+        d = json.loads(f.read_text())
+        op = next(o for o in d["operations"] if o["where"] == "crossbars")
+        if break_it == "table":
+            op["table"] = "00" + op["table"][2:] if op["table"][:2] != "00" else "01" + op["table"][2:]
+            op["table"] = op["table"][::-1]
+        else:
+            op["M" if break_it == "M" else "c"][0] += 1 << 28 if break_it == "M" else 5000
+        f.write_text(json.dumps(d))
+    (pm, cells), steps = H.read(tmp_path, hw), H.read_numbers(tmp_path)
+    rows = H.every_layer(g, pm, cells, steps, it, hw)
+    r = chip_run.run(tmp_path, pm, cells, steps, g, it, hw, engine_x2_config(), tmp_path / "logs" / "replay")
+    assert r["sums"]["right"] == r["sums"]["values"] and r["cells_read_back"] == r["cells_read_back_right"] > 3000
+    if break_it:
+        assert rows[0]["differ"] > 0 and not r["ok"] and r["finished"]["right"] < r["finished"]["values"] and r["wrong"][0]["layer"] == 1
+        return
+    assert r["ok"] and r["on"].startswith("the design's RTL") and [x["differ"] for x in rows] == [0, 0, 0]
+    assert r["layers"] == [1, 3] and r["parts"] == {"values": 54, "right": 54} and r["finished"] == {"values": 162, "right": 162}
+    assert len(r["operations"]) == 34 and {o["type"] for o in r["operations"]} == {"ADD", "SUB", "MUL", "QUANTIZE", "LOGISTIC", "MAX_POOL_2D", "REDUCE_MAX"}
+    _the_data_flow_is_there(r, tmp_path / "logs")
+    _the_sample_is_right(r, tmp_path)
+    assert r["sample"]["loads"] == 4                                                                      # both crossbars, twice
+    assert "A sum in parts: layer 3, filter 0" in (tmp_path / "logs" / "dataflow" / "CHIP_DATA_FLOW.md").read_text()
+
+
+def test_crossbars_the_wrong_way_round_are_noticed(tmp_path):
+    """Seen on 2026-12-24: the placer put the design's crossbar 0 on the chip's crossbar 1, so the weights were on the wrong one."""
+    from x2c.compiler import hardware_files as H
+    d = tmp_path / "x2_engine3"
+    d.mkdir()
+
+    def placed(a, b):
+        cells = {f"engine.x2_{k}": {"type": "RERAM_CIM_32x32", "attributes": {"NEXTPNR_BEL": f"{site}/A"}} for k, site in ((0, a), (1, b))}
+        (d / "x2_engine3_out.json").write_text(json.dumps({"modules": {"x2_engine3": {"cells": cells}}}))
+        return H.swapped(d)
+    assert placed("X20Y6", "X20Y14") is False and placed("X20Y14", "X20Y6") is True
+    (d / "x2_engine3_out.json").write_text("{")
+    assert H.swapped(d) is None
 
 
 def test_the_weights_file_speaks_the_chip_team_s_wishbone_words():
@@ -220,6 +326,40 @@ def _mnist_weights_file(folder):
     m = M.parse(MW.write(g, "net", hw)["text"])
     H.write(g, m, {**hw, "x2": {**hw["x2"], "cell_bits": 1}}, folder, 63)
     return g, m, hw
+
+
+def test_a_tool_written_from_the_readme_fills_both_crossbars(tmp_path):
+    """There was no format and no tool: the README's steps must be enough. A tool that does only those, on two pretend crossbars, puts
+    the right cells in. A load that the simulation did not send word for word is not in the sample."""
+    from x2c.compiler import hardware_files as H
+    _, _, hw = _mnist_weights_file(tmp_path)
+    cells = H.read(tmp_path, hw)[1]
+
+    def tool(raw):
+        w, i, settings, held, sent = [int.from_bytes(raw[k:k + 4], "little") for k in range(0, len(raw), 4)], 0, [0, 0], ({}, {}), []
+        while w[i] != 0xFFFFFFFF:
+            crossbar, count = w[i] >> 24, w[i] & 0xFFFFFF
+            for word in w[i + 1:i + 1 + count]:
+                answer = 0xA0000000
+                if settings[crossbar] < 3:
+                    settings[crossbar] += 1
+                else:
+                    one, row, column = word >> 30 == 3, word >> 25 & 31, word >> 20 & 31
+                    held[crossbar][row, column] = one
+                    answer = (3 if one else 0) << 19 | column << 14 | (13000 if one else 9000)
+                sent.append((crossbar, word, answer))
+            i += 1 + count
+        return sent, held
+    sent, _ = tool((tmp_path / H.WEIGHTS).read_bytes())
+    r = H.write_sample(tmp_path, sent)
+    again, held = tool((tmp_path / H.SAMPLE).read_bytes())
+    assert r["loads"] == 4 and again == sent[:len(again)] and r["words"] == len(again) + 4 + 1 and r["cells"] == len(again) - 6
+    for b in (0, 1):
+        assert all(held[b][y, x] == cells[2 + b][y, x] for y in range(32) for x in range(32))
+    _the_sample_is_right({"sample": r}, tmp_path)
+    second = int(np.frombuffer((tmp_path / H.WEIGHTS).read_bytes()[:4], dtype="<u4")[0]) & 0xFFFFFF              # load 1 starts here
+    assert H.write_sample(tmp_path, [*sent[:second + 9], (1, sent[second + 9][1] ^ 3 << 30, 0), *sent[second + 10:]])["loads"] == 1
+    assert H.write_sample(tmp_path, []) == {"loads": 0, "words": 0, "cells": 0} and not (tmp_path / H.SAMPLE).exists() and not (tmp_path / H.SAMPLE_LIST).exists()
 
 
 def test_a_damaged_weights_file_is_caught(tmp_path):
@@ -290,10 +430,12 @@ def test_yolo26n_s_weights_file_meets_the_team_s_embedding_values(tmp_path):
     m = M.load(M.mapping_for("yolo26n"))
     H.write(g, {"layers": m["layers"][:1]}, hw, tmp_path, 63)
     pm, cells = H.read(tmp_path, hw)
-    e = H.against_embeddings(g, "yolo26n", pm, cells, hw)[0]
+    H.write_numbers(g, tmp_path)
+    steps = H.read_numbers(tmp_path)
+    e = H.against_embeddings(g, "yolo26n", pm, cells, steps, hw)[0][0]
     assert e["layer"] == 1 and e["match"] and e["equal_to_tflite"] and e["values"] == 320 * 320 * 16 and e["max_diff_in_int8_steps"] < 0.6
     cells[0] = np.roll(cells[0], 1, axis=0)                      # the first load one row too low: right bits, wrong place
-    bad = H.against_embeddings(g, "yolo26n", pm, cells, hw)[0]
+    bad = H.against_embeddings(g, "yolo26n", pm, cells, steps, hw)[0][0]
     assert not bad["match"] and not bad["equal_to_tflite"] and not H.fits(bad)
     assert H.fits({**e, "match": False, "layer": 9}) and not H.fits({**e, "match": False})      # deeper: TFLite's values decide
 
@@ -304,14 +446,14 @@ def test_one_wrong_bit_in_the_bitstream_is_caught_when_the_chip_boots(tmp_path):
 
     from x2c import paths
     from x2c.verification import fabric_sim as FS
-    bit = paths.ROOT / "chip_build" / "x2_engine2" / "x2_engine2.bit"
+    bit = paths.ROOT / "chip_build" / "x2_engine3" / "x2_engine3.bit"
     if not (os.environ.get("X2C_FABULOUS_PYTHON") and shutil.which("iverilog") and bit.is_file()):
-        pytest.skip("needs the engine's bitstream, Icarus and FABulous")
+        pytest.skip("needs the built bitstream, Icarus and FABulous")
     data = bytearray(bit.read_bytes())
     k = next(i for i in range(len(data) // 2, len(data)) if data[i] and (i - 20) % 84 >= 4)      # in a frame's data, not its header
     data[k] ^= data[k] & -data[k]
     (tmp_path / "bad.bit").write_bytes(bytes(data))
-    r = FS.load_like_the_chip(tmp_path / "bad.bit", tmp_path / "boot")
+    r = FS.load_like_the_chip(tmp_path / "bad.bit", tmp_path / "boot", FS.emulation_header(bit.parent))
     assert r["configured"] and not r["ok"] and r["differ"] == 1 and "wanted 1" in r["first_wrong"][0]
 
 
@@ -366,28 +508,39 @@ def _yolo_or_skip():
     return S.load(f)
 
 
-def test_yolo26n_s_missing_circuits_are_a2_s_work_and_the_judge_equals_the_kernel():
+def test_yolo26n_s_circuits_for_a2_and_the_judge_equals_the_kernel():
     """No Verilog for these is in x2c: the golden function that judges A2 must itself equal x2c's exact kernel."""
     import x2c.verification.tflite as T
+    from x2c.compiler import efpga as F
     from x2c.verification import gap_circuits as G
     g = _yolo_or_skip()
-    jobs = G.work_list(g)
-    assert {k: [o.index for o in v] for k, v in jobs.items()} == {"mul8_rescale": [138, 322, 389, 417], "table8": [159, 195, 359, 360]}
-    assert G.not_described(g) == {"add8_rescale": 21}
+    jobs, by_index = G.work_list(F.plan(g)), {o.index: o for o in g.ops}
+    assert {k: [s["op"] for s in v] for k, v in jobs.items()} == {"matmul8": [137, 141, 321, 325], "table8": [138, 159, 195, 322, 359, 360, 389, 417]}
     r = np.random.default_rng(0)
-    for op in jobs["mul8_rescale"]:
+    for s in jobs["matmul8"]:                                    # one row times one column, through the golden function
+        op = by_index[s["op"]]
         a, b = (r.integers(-128, 128, g.tensors[i].shape).astype(np.int8) for i in op.inputs[:2])
-        A, B = np.broadcast_arrays(a, b)
-        assert (T.execute(g, op, [a, b])[0] == G.golden_mul({"a": A, "b": B, **G.mul_numbers(g, op)}).reshape(g.tensors[op.outputs[0]].shape)).all()
-    for op in jobs["table8"]:
-        x = r.integers(-128, 128, g.tensors[op.inputs[0]].shape).astype(np.int8)
-        assert (T.execute(g, op, [x])[0] == G.table_numbers(g, op)[x.astype(int) & 0xFF].reshape(g.tensors[op.outputs[0]].shape)).all()
+        want = T.execute(g, op, [a, b])[0]
+        assert (F.run(s, [a, b]) == want).all()
+        A, B = np.swapaxes(a, -1, -2) if s["adj_x"] else a, np.swapaxes(b, -1, -2) if s["adj_y"] else b
+        row, col = A[0, 1, 3], B[0, 1, :, 5]
+        n = len(row) + 1
+        i = {"a": np.r_[row, 0], "b": np.r_[col, 0], "za": np.full(n, s["za"]), "zb": np.full(n, s["zb"]), "en": np.r_[np.ones(n - 1, int), 0], "first": np.eye(1, n, dtype=int)[0]}
+        total = G.golden_products({k: v[:, None] for k, v in i.items()})[0]["sum"][-1, 0]
+        assert F.output(F.one_pass(total, 0, s["M"][0], s["e"][0]), s) == want[0, 1, 3, 5]
 
 
 def test_without_a_real_model_a_missing_circuit_is_not_written(tmp_path):
     from x2c.verification import gap_circuits as G
     rows, use = G.provide(_yolo_or_skip(), tmp_path)
     assert not use and all(r["source"] is None and "only A2" in r["why"] for r in rows) and not list(tmp_path.glob("*.v"))
+    assert G.for_the_slot(rows, tmp_path) is None and G.for_the_slot([], tmp_path) is None
+
+
+PORTS = "input clk, input en, input first, input signed [7:0] a, input signed [7:0] b, input signed [7:0] za, input signed [7:0] zb, output reg signed [31:0] sum"
+WRONG = {"matmul8": f"module matmul8({PORTS}); always @(posedge clk) if (en) sum <= first ? a * b : sum + a * b; endmodule",          # no zero points, a clock early
+         "table8": "module table8(input clk, input we, input [7:0] waddr, input [7:0] wdata, input [7:0] x, output reg [7:0] y);"
+                   " always @(posedge clk) y <= x; endmodule"}
 
 
 def test_a_wrong_a2_circuit_is_refused_and_logged(tmp_path):
@@ -396,20 +549,16 @@ def test_a_wrong_a2_circuit_is_refused_and_logged(tmp_path):
     import shutil
     if not (shutil.which("yosys") or shutil.which("yowasp-yosys")):
         pytest.skip("needs Yosys")
-    ports = "".join(f"input signed [7:0] {k}, " for k in ("a", "b", "za", "zb", "zo", "lo", "hi"))
-    wrong = {"mul8_rescale": f"module mul8_rescale({ports}input [30:0] m, input [4:0] rs, output signed [7:0] y); assign y = a; endmodule",
-             "table8": "module table8(input clk, input we, input [7:0] waddr, input [7:0] wdata, input [7:0] x, output reg [7:0] y);"
-                       " always @(posedge clk) y <= x; endmodule"}
 
     class Bad:                                                   # always submits a wrong circuit and says it is right
         def start(self, goal, tool_schemas, system_prompt=None):
-            self.v = next(v for k, v in wrong.items() if k in goal)
+            self.v = next(v for k, v in WRONG.items() if k in goal)
             return Action("tool_calls", calls=[("submit_verilog", {"verilog": self.v})])
 
         def send_tool_results(self, results, force_final=False):
             return Action("final", text="verified!") if force_final else Action("tool_calls", calls=[("submit_verilog", {"verilog": self.v})])
     rows, use = G.provide(_yolo_or_skip(), tmp_path / "circuits", [Bad], tmp_path / "logs")
-    assert not use and all(not r["ok"] and "refused by the checker" in r["why"] for r in rows)
+    assert not use and all(not r["ok"] and "refused by the checker" in r["why"] for r in rows) and G.for_the_slot(rows, tmp_path / "circuits") is None
     assert not list((tmp_path / "circuits").glob("*.v")) and len(list((tmp_path / "logs" / "a2_failed").glob("*.v"))) == 2
     if shutil.which("iverilog"):                                 # the data of a refused circuit is shown too: where it goes wrong
         from x2c.verification import dataflow as DF
@@ -417,7 +566,7 @@ def test_a_wrong_a2_circuit_is_refused_and_logged(tmp_path):
         r = np.random.default_rng(0)
         vals = {i: r.integers(-128, 128, g.tensors[i].shape).astype(np.int8) for x in rows for o in g.ops if o.index in x["ops"] for i in (*o.inputs, *o.outputs)}
         done = DF.write(rows, g, vals.__getitem__, tmp_path / "circuits")
-        assert len(done) == 2 and all(d["refused"] and d["right"] < d["values"] for d in done)
+        assert len(done) == 2 and all(d["refused"] and d["right"] < d["values"] for d in done), done
         d = tmp_path / "circuits" / "dataflow"
         page = (d / done[0]["file"]).read_text()
         assert "REFUSED" in page and "**NO**" in page and "a (in)" in page and "$var" in (d / done[0]["wave"]).read_text()
@@ -425,6 +574,25 @@ def test_a_wrong_a2_circuit_is_refused_and_logged(tmp_path):
     for r in rows:
         log = (tmp_path / "logs" / f"a2_{r['circuit']}.jsonl").read_text()
         assert '"kind": "tool_call"' in log and "module" in log and r["tries"][0]["last_mismatches"]
+
+
+def test_products_that_are_nearly_right_are_refused():
+    """Each is wrong in one way only; the judge on a real operation's numbers, and A4's cycles, must see it."""
+    import shutil
+    from x2c.agents import circuit_team as CT
+    from x2c.verification import gap_circuits as G
+    if not shutil.which("iverilog"):
+        pytest.skip("needs Icarus Verilog")
+    stages = "reg signed [{w}:0] p; reg e, f; always @(posedge clk) begin e <= en; f <= first; p <= {p}; if ({when}) sum <= {add}; end"
+    whole = dict(w=17, p="{1'b0, 1'b0}", when="e", add="(f ? 0 : sum) + p")          # the product itself is A2's work: not written here
+    P, bad, tried = G.run_products(f"module matmul8({PORTS}); {stages.format(**whole)} endmodule", 20, -128)
+    assert (P == 0).all() and bad > 0 and tried == 4096                               # a product that is always 0
+    early = [{"en": 1, "first": 1, "a": 5, "b": 7, "za": 0, "zb": 0}, {"en": 1, "first": 0, "a": 1, "b": 1, "za": 0, "zb": 0}, {"en": 0, "first": 0, "a": 9, "b": 9, "za": 0, "zb": 0}]
+    n, broke = CT.attack("matmul8", WRONG["matmul8"], early)
+    assert n == 3 and broke[0]["cycle"] == 1 and (broke[0]["expected"], broke[0]["got"]) == (35, 36)      # the sum came one clock early
+    for cycles in ([{"en": 1}], [{**early[0], "a": 128}], [{**early[0], "en": 2}]):
+        with pytest.raises(ValueError):
+            CT.attack("matmul8", WRONG["matmul8"], cycles)
 
 
 def test_a_real_agent_is_called_once_per_model_and_mapping_then_its_work_is_reused(tmp_path, monkeypatch):
@@ -456,11 +624,12 @@ def test_a_stand_in_s_work_is_never_stored(tmp_path):
 def test_an_operation_code_cannot_judge_is_no_work_for_a2():
     """op_mix has an ELU that x2c has no exact kernel for: A2 must not be asked (and paid) for it again and again."""
     import x2c.frontend.sources as S
+    from x2c.compiler import efpga as F
     from x2c.verification import gap_circuits as G
     g = S.load(FIXTURES / "tflite" / "op_mix.tflite")
     elu = next(o for o in g.ops if o.type == "ELU")
-    assert "no kernel" in G.cannot_judge("table8", g, elu)
-    assert elu.index not in [o.index for o in G.work_list(g)["table8"]] and len(G.work_list(g)["table8"]) == 2
+    jobs = G.work_list(F.plan(g))
+    assert elu.index not in [s["op"] for v in jobs.values() for s in v] and len(jobs["table8"]) >= 2
 
 
 def test_a_reserved_word_is_told_to_a2_not_found_later():
@@ -474,7 +643,7 @@ def test_a_reserved_word_is_told_to_a2_not_found_later():
 
 
 def test_a2_s_stored_circuits_are_right_for_yolo26n(tmp_path, monkeypatch):
-    """The circuits in agent_store/a2 are A2's (run 3 of 3 - Run a model, 2026-12-23): every input of YOLO26n's own operations."""
+    """The circuits in agent_store/a2 are A2's (table8: run 3 of 3 - Run a model, 2026-12-23): every input of YOLO26n's own operations."""
     import shutil
     from x2c import paths
     from x2c.verification import gap_circuits as G
@@ -482,7 +651,10 @@ def test_a2_s_stored_circuits_are_right_for_yolo26n(tmp_path, monkeypatch):
         pytest.skip("needs Icarus Verilog")
     monkeypatch.setenv("X2C_AGENT_STORE", str(paths.ROOT / "agent_store"))
     rows, use = G.provide(_yolo_or_skip(), tmp_path)
-    assert [r["ok"] for r in rows] == [True, True] and len(use) == 8 and not any(r["tries"] for r in rows)
+    for r in rows:
+        stored = (paths.ROOT / "agent_store" / "a2" / f"{r['circuit']}.v").is_file()
+        assert r["ok"] == stored and not r["tries"] and all((i in use) == stored for i in r["ops"])
+        assert stored or r["circuit"] == "matmul8"                # not written yet: the next run with a real model does it
 
 
 class _Says:
@@ -504,6 +676,7 @@ def _table_job():
     import shutil
 
     from x2c import paths
+    from x2c.compiler import efpga as F
     from x2c.verification import gap_circuits as G
     if not (shutil.which("iverilog") and shutil.which("yosys")):
         pytest.skip("needs Yosys and Icarus")
@@ -513,7 +686,7 @@ def _table_job():
         pytest.skip("A2's table8 is not in agent_store")
     text = f.read_text(encoding="utf-8")
     fat = text.replace("endmodule", "  (* keep *) reg [63:0] unused; always @(posedge clk) unused <= {unused[55:0], x ^ wdata};\nendmodule")
-    return g, G.work_list(g)["table8"], text, fat
+    return g, G.work_list(F.plan(g))["table8"], text, fat
 
 
 def _crew(designs, attack, seen):
@@ -559,6 +732,7 @@ def test_an_input_that_a4_finds_rejects_a_version_the_checker_passed(tmp_path, m
     monkeypatch.setattr(CT, "measure", lambda b, v, w: {"cells": 59 if "77" in v else 200, "ram": 16, "multipliers": 0, "pins": 34, "mhz": None})
     monkeypatch.setattr(RA, "check", lambda op, v: {"status": "pass", "vectors": 1})
     monkeypatch.setattr(G, "_judge", lambda *a: ([{"op": 1, "ok": True, "inputs_tested": 256}], {}))
+    monkeypatch.setattr("x2c.verification.rtl.check_bench", lambda *a, **k: {"status": "pass", "vectors": 1})
     bad = text.replace("mem[x]", "(x == 8'd77) ? 8'd0 : mem[x]")
     cyc = [{"we": 1, "waddr": 77, "wdata": 9, "x": 1}, {"we": 0, "waddr": 0, "wdata": 0, "x": 77}]
     r = CT.design("table8", g, ops, _crew({"one": [bad] * 2}, cyc, []), tmp_path, stored=fat, rounds=2)
@@ -567,6 +741,29 @@ def test_an_input_that_a4_finds_rejects_a_version_the_checker_passed(tmp_path, m
     assert not v["judge"]["right"] and "A4 found" in v["judge"]["wrong"][0] and v["attack"]["broken"][0]["expected"] == 9
     alone = CT.design("table8", g, ops, _crew({"one": [bad] * 2}, cyc, []), tmp_path / "new", rounds=2)
     assert not alone["ok"] and alone["verilog"] is None and "no version is right" in (tmp_path / "new" / "TEAM.md").read_text()
+
+
+def test_a_circuit_that_is_right_but_too_slow_stays_out_and_is_work_again(tmp_path, monkeypatch):
+    """matmul8 at 12 MHz: not in the bitstream (the clock is 14), and the next run with real models gives it to the team again."""
+    from x2c.agents import circuit_team as CT
+    from x2c.agents import store
+    from x2c.verification import gap_circuits as G
+    fast, slow, none = ({"judge": {"right": True, "size": {"cells": c, "mhz": mhz}}} for c, mhz in ((200, 14.5), (150, 12.0), (9, None)))
+    assert CT.better(fast, slow) and not CT.better(slow, fast) and CT.better(none, fast)
+    calls = []
+    monkeypatch.setattr(CT, "design", lambda block, g, ops, crew, folder, stored, **k: calls.append((block, bool(stored))) or
+                        {"verilog": None, "stopped_because": "this test", "best": None, "by": None, "judge": None, "cost_usd": 0, "versions": []})
+    monkeypatch.setattr(G, "_judge", lambda block, text, g, steps: ([{"op": s["op"], "ok": True} for s in steps], {s["op"]: None for s in steps}))
+    g, path = _yolo_or_skip(), tmp_path / "circuits"
+    for name, mhz in (("matmul8", 12.0), ("table8", None)):
+        store.save("a2", f"{name}.v", f"module {name}; endmodule")
+        store.save("a2", f"{name}.json", {"size": {"cells": 1, "mhz": mhz}})
+    rows, _ = G.provide(g, path, log_path=tmp_path, crew=lambda block, stored: {"A2": []})
+    assert calls == [("matmul8", True)] and G.for_the_slot(rows, path) is None                      # the fast enough one is not touched
+    rows, _ = G.provide(g, path)                                                                    # no real models: reused, and said
+    assert "12.0 MHz" in next(r for r in rows if r["circuit"] == "matmul8")["too_slow"] and G.for_the_slot(rows, path) is None
+    store.save("a2", "matmul8.json", {"size": {"cells": 1, "mhz": 14.5}})
+    assert G.for_the_slot(G.provide(g, path)[0], path) == path / "matmul8.v"
 
 
 def test_the_team_survives_dead_agents_and_stops_at_its_money(tmp_path, monkeypatch):

@@ -12,7 +12,8 @@
 Order and decisions are code; agents only propose. An agent that fails or answers nonsense is replaced by a default and
 logged, so the loop always ends. Everything is kept: logs/agents/team/<circuit>/ (TEAM.md, every version, every talk).
 A2 alone = the first designer's first version: TEAM.md compares it with what the team delivered.
-Evidence: RTL simulation (Yosys, Icarus) and a chip build of the circuit alone; NOT in the bitstream, NOT silicon.
+Evidence: RTL simulation (Yosys, Icarus) and a real chip build: table8 alone, matmul8 in its slot of the whole eFPGA design. The
+flow then builds the bitstream with the circuit in it (compiler/hardware_files); NOT silicon.
 """
 import json
 import shutil
@@ -26,31 +27,18 @@ import numpy as np
 from x2c.verification import gap_circuits as G
 
 CHIP = {"cells": 2160, "pins": 36, "ram": 36, "multipliers": 18}      # classic_fabric_reram, the pinned chip
-ENGINE_CELLS = 710                                                    # x2_engine2, the deployed engine (measured)
-FREE = CHIP["cells"] - ENGINE_CELLS
+DESIGN = {"cells": 1521, "ram": 26, "multipliers": 4}                 # x2_engine3 with the slot empty (measured; the circuits here come on top)
+FREE = CHIP["cells"] - DESIGN["cells"]
 CLOCK_MHZ = 14
 ROUNDS, TEAM_USD, MAX_ATTACKS = 2, 1.50, 64
 WORTH = 0.03                                                          # a round must save 3 % of the cells to go on
 
-# The circuit has more pins than the chip: for the size it is built inside a small loader (code's own, the same for every version).
-LOADER = """module mul_loader(input clk, input we, input [2:0] addr, input signed [7:0] a, input signed [7:0] b, output reg signed [7:0] y);
-  reg signed [7:0] za, zb, zo, lo, hi, ar, br; reg [30:0] m; reg [4:0] rs; wire signed [7:0] yw;
-  always @(posedge clk) begin
-    if (we) case (addr)
-      0: {zb, za} <= {b, a};  1: {lo, zo} <= {b, a};  2: {rs, hi} <= {b[4:0], a};
-      3: m[15:0] <= {b, a};   4: m[30:16] <= {b[6:0], a};  default: ;
-    endcase
-    else begin ar <= a; br <= b; end
-    y <= yw;
-  end
-  mul8_rescale u(.a(ar), .b(br), .za(za), .zb(zb), .zo(zo), .lo(lo), .hi(hi), .m(m), .rs(rs), .y(yw));
-endmodule
-"""
-
 
 # ---------------------------------------------------------------- code: the judge
 def measure(block, verilog, work):
-    """The real chip build of the circuit alone: {"cells", "ram", "multipliers", "pins", "mhz"} or {"error"}."""
+    """What the circuit takes, from a real chip build: {"cells", "ram", "multipliers", "pins", "mhz"} or {"error"}. matmul8 has more pins
+    than the chip, so it is built where it will be, in the slot of the whole design; what the design takes without it is taken off,
+    and mhz is the whole design's speed."""
     from x2c import paths
     from x2c.chip.fabric import _fmax
     for tool in ("yosys", "nextpnr-generic"):
@@ -62,9 +50,9 @@ def measure(block, verilog, work):
     work.mkdir(parents=True, exist_ok=True)
     (work / f"{block}.sv").write_text(verilog, encoding="utf-8")
     files, top = [work / f"{block}.sv"], block
-    if block == G.MUL:
-        (work / "mul_loader.v").write_text(LOADER, encoding="utf-8")
-        files, top = [work / "mul_loader.v", *files], "mul_loader"
+    if inside := block == G.MATMUL:
+        from x2c.compiler import efpga as F
+        files, top = F.sources(files[0], work / "pinned"), F.DESIGN
     try:
         r = subprocess.run([sys.executable, "-m", "x2c", "build", "--name", "size", "--top", top, "--out", str(work), *map(str, files)],
                            cwd=paths.ROOT, capture_output=True, text=True, timeout=900)
@@ -75,40 +63,38 @@ def measure(block, verilog, work):
     if rep.get("status") != "ok":
         return {"error": f"the chip build failed: {rep.get('failure') or (r.stderr or r.stdout)[-300:]}"}
     u = {k: v["used"] for k, v in rep["utilisation"].items()}
-    out = {"cells": u["FABULOUS_LC"], "ram": u.get("RAM_32x4_2R_1W", 0), "multipliers": u.get("MACC_8x8_20", 0), "pins": u["IOBUF"],
-           "mhz": _fmax(work / "size"), "includes": "the settings loader" if block == G.MUL else "nothing else"}
+    out = {"cells": u["FABULOUS_LC"], "ram": u.get("RAM_32x4_2R_1W", 0), "multipliers": u.get("MACC_8x8_20", 0), "pins": u["IOBUF"], "mhz": _fmax(work / "size"),
+           "measured": "alone"}
+    if inside:
+        out.update({k: max(0, out[k] - DESIGN[k]) for k in DESIGN}, whole_design_cells=out["cells"], measured="in its slot of the whole design; mhz is the whole design's")
     shutil.rmtree(work / "size", ignore_errors=True)                     # 5 MB of tool files per version; the numbers are kept
     return out
 
 
 def attack(block, verilog, inputs):
-    """Run A4's inputs on the circuit: (rows run, [mismatches]). MUL: [{port: value}]. Table: one sequence of
-    [{"we", "waddr", "wdata", "x"}] clock cycles, from an empty table."""
-    if block == G.MUL:
-        from x2c.verification.rtl import check_rtl, try_vectors
-        r = check_rtl(block, verilog, vectors=try_vectors(block, inputs))
-        if r["status"] == "pass":
-            return len(inputs), []
-        return len(inputs), r.get("mismatches") or [{"error": "; ".join(map(str, r.get("errors") or ["failed"]))}]
-    seq = []
+    """Run A4's inputs on the circuit: (cycles run, [mismatches]). inputs: one sequence of clock cycles from power-up, each cycle all
+    input ports except clk."""
+    spec = G.GAPS[block]
+    ports, seq = {k: v for k, v in spec["inputs"].items() if k != "clk"}, []
     for i in inputs:
-        if not isinstance(i, dict) or set(i) != {"we", "waddr", "wdata", "x"}:
-            raise ValueError("each cycle must give exactly we, waddr, wdata, x")
+        if not isinstance(i, dict) or set(i) != set(ports):
+            raise ValueError(f"each cycle must give exactly {', '.join(ports)}")
         v = {k: int(i[k], 0) if isinstance(i[k], str) else int(i[k]) for k in i}
-        if not (v["we"] in (0, 1) and all(0 <= v[k] <= 255 for k in ("waddr", "wdata", "x"))):
-            raise ValueError("we is 0 or 1; waddr, wdata and x are 0..255")
+        for k, (w, signed) in ports.items():
+            lo, hi = (-(1 << w - 1), (1 << w - 1) - 1) if signed else (0, (1 << w) - 1)
+            if not lo <= v[k] <= hi:
+                raise ValueError(f"{k} must be {lo}..{hi}")
         seq.append(v)
-    want, care = G.golden_table({k: np.array([[s[k]] for s in seq]) for k in ("we", "waddr", "wdata", "x")})
-    drive = "\n".join(f"    we = {s['we']}; waddr = {s['waddr']}; wdata = {s['wdata']}; x = {s['x']}; #1 clk = 1; #1 $display(\"R %h\", y); clk = 0;" for s in seq)
-    got = G._icarus(verilog, "module tb; reg clk = 0, we = 0; reg [7:0] waddr = 0, wdata = 0, x = 0; wire [7:0] y;\n"
-                    f"  {block} dut(.clk(clk), .we(we), .waddr(waddr), .wdata(wdata), .x(x), .y(y));\n  initial begin\n{drive}\n    $finish; end\nendmodule\n", {})
-    return len(seq), [{"cycle": t, "inputs": seq[t], "expected": int(want["y"][t, 0]), "got": int(got[t]) if got[t] < 256 else "undefined"}
-                      for t in range(len(seq)) if care["y"][t, 0] and (t >= len(got) or got[t] != want["y"][t, 0])]
+    out = next(iter(spec["outputs"]))
+    want, care = (x[out][:, 0] for x in spec["golden"]({k: np.array([[c[k]] for c in seq]) for k in ports}))
+    got = G.run_cycles(block, verilog, {k: [c[k] for c in seq] for k in ports})
+    return len(seq), [{"cycle": t, "inputs": seq[t], "expected": int(want[t]), "got": int(got[t]) if got[t] < 1 << 40 else "undefined"}
+                      for t in range(len(seq)) if care[t] and got[t] != want[t]]
 
 
 def judge(block, verilog, g, ops, attacks, work):
     """Everything code can say about one version. right = every input of the model's operations, A4's inputs, random ones."""
-    from x2c.verification.rtl import check_rtl
+    from x2c.verification.rtl import check_bench
     rows, _ = G._judge(block, verilog, g, ops)
     wrong = [f"operation {r['op']}: {r.get('why')}" for r in rows if not r["ok"]]
     broke = []
@@ -120,19 +106,24 @@ def judge(block, verilog, g, ops, attacks, work):
     if broke:
         wrong.append(f"A4 found {len(broke)} input(s) with a wrong answer, first: {json.dumps(broke[0])}")
     tried = sum(r.get("inputs_tested", 0) for r in rows) + sum(map(len, attacks))
-    if block == G.MUL and not wrong:
-        r = check_rtl(block, verilog, vectors=G.mul_vectors(seed=4321, n=3000))        # other made-up layers than A2's checker
-        tried += 3000
+    for seed in () if wrong else (4321, 4322):                                         # other made-up cycles than A2's checker
+        r = check_bench(block, verilog, seed=seed)
+        tried += r.get("vectors") or 0
         if r["status"] != "pass":
-            wrong.append("other made-up layers: " + "; ".join(map(str, r.get("errors") or [])) + f", first: {json.dumps((r.get('mismatches') or [None])[0], default=str)}")
+            wrong.append("other made-up cycles: " + "; ".join(map(str, r.get("errors") or [])) + f", first: {json.dumps((r.get('mismatches') or [None])[0], default=str)}")
+            break
     out = {"right": not wrong, "wrong": wrong[:4], "inputs_tried": tried}
     out["size"] = measure(block, verilog, work) if not wrong else {"error": "not measured: the circuit is wrong"}
     return out
 
 
+def too_slow(size):
+    return bool(size.get("mhz")) and size["mhz"] < CLOCK_MHZ
+
+
 def better(a, b):
-    """Is version a better than b? Right first, then measured, then fewer cells, then faster."""
-    key = lambda v: (not v["judge"]["right"], "error" in v["judge"]["size"], v["judge"]["size"].get("cells", 1 << 30),          # noqa: E731
+    """Is version a better than b? Right first, then measured, then fast enough for the chip's clock, then fewer cells, then faster."""
+    key = lambda v: (not v["judge"]["right"], "error" in v["judge"]["size"], too_slow(v["judge"]["size"]), v["judge"]["size"].get("cells", 1 << 30),          # noqa: E731
                      -(v["judge"]["size"].get("mhz") or 0))
     return b is None or key(a) < key(b)
 
@@ -146,8 +137,8 @@ room, and below the present size if there is one."""
 
 A4_PROMPT = """You are the test agent (A4) of a team that designs one small circuit. Your job is to BREAK it: find inputs for which its
 answer is wrong. Call read_circuit first: it gives the exact behaviour that is wanted and the Verilog. Think about where
-THIS Verilog could go wrong: too few bits, signed against unsigned, rounding of negative values and exact halves, the
-largest shift, limits, reading while writing. Then call try_inputs with a list of inputs (up to 64 per call, up to 4
+THIS Verilog could go wrong: too few bits, signed against unsigned, the largest and smallest values, long sums that need
+the high bits, an enable that is off in between, one clock too early or too late, reading while writing. Then call try_inputs with a list of inputs (up to 64 per call, up to 4
 calls). Code runs them against the exact answer and shows what broke. When you are done, answer with ONLY a JSON object:
 {"broken": true or false, "summary": "one sentence"}. Only what try_inputs shows counts."""
 
@@ -184,7 +175,7 @@ def a1_plan(llm, block, before, log):
     """The budget. Code keeps it inside the chip's free room, whatever A1 says."""
     now = (before or {}).get("cells")
     room = {"job": _spec(block)["behaviour"], "free_logic_cells": FREE, "free_pins": CHIP["pins"], "ram_blocks": CHIP["ram"], "multipliers_8x8": CHIP["multipliers"],
-            "clock_mhz_wanted": CLOCK_MHZ, "size_so_far": before or "no version yet"}
+            "clock_mhz_needed": CLOCK_MHZ, "size_so_far": before or "no version yet"}
     ans, who = _ask(llm, A1_PROMPT, f"Set the budget for the circuit '{block}'.",
                     [{"name": "chip_room", "description": "The circuit's job, the chip's free room, the size so far.", "input_schema": NO_ARGS}],
                     lambda n, a: room if n == "chip_room" else {"error": f"unknown tool {n}"}, log, "chip_room")
@@ -198,8 +189,7 @@ def a1_plan(llm, block, before, log):
 def a4_attack(llm, block, verilog, log):
     """A4 tries to break one version. Returns {"inputs": [lists that ran], "broken": [...], ...}."""
     ran, broken = [], []
-    shape = ("a list of {port: integer or hex string} with every input port" if block == G.MUL
-             else "one sequence of clock cycles from an empty table: a list of {we, waddr, wdata, x}")
+    shape = f"one sequence of clock cycles from power-up: a list of {{{', '.join(k for k in G.GAPS[block]['inputs'] if k != 'clk')}}}"
 
     def call(name, args):
         if name == "read_circuit":
@@ -338,7 +328,7 @@ def design(block, g, ops, crew, folder, stored=None, rounds=ROUNDS, max_usd=TEAM
     alone = next((v for v in versions if v["round"] == 1 and v["name"].endswith("_a2_1")), None)
     if alone and stored:
         alone = None                                                     # it had the stored version and A3's advice: not alone
-    rec = {"circuit": block, "ops": [int(o.index) for o in ops], "ok": best is not None, "best": best and best["name"], "by": best and best["by"],
+    rec = {"circuit": block, "ops": [s["op"] for s in ops], "ok": best is not None, "best": best and best["name"], "by": best and best["by"],
            "judge": best and best["judge"], "plan": {k: plan[k] for k in ("max_cells", "approach", "by")}, "in_budget": bool(best) and best["judge"]["size"].get("cells", 1 << 30) <= plan["max_cells"],
            "stopped_because": why_stop, "cost_usd": round(spent, 4), "seconds": round(time.time() - t0, 1), "talk": talk,
            "attack_inputs": sum(map(len, attacks)), "improved_stored": bool(stored and best and best["name"] != "v0_stored"),
@@ -354,7 +344,8 @@ def design(block, g, ops, crew, folder, stored=None, rounds=ROUNDS, max_usd=TEAM
 def _size(s):
     if "error" in s:
         return s["error"]
-    return f"{s['cells']} cells, {s['ram']} RAM, {s['multipliers']} multipliers" + (f", {s['mhz']:.2f} MHz" if s["mhz"] else "")
+    return (f"{s['cells']} cells, {s['ram']} RAM, {s['multipliers']} multipliers" + (f", {s['mhz']:.2f} MHz" if s["mhz"] else "")
+            + (f" (the whole design with it: {s['whole_design_cells']} of {CHIP['cells']} cells)" if "whole_design_cells" in s else ""))
 
 
 def page(r):
@@ -363,8 +354,8 @@ def page(r):
           else "**Result: no version is right.** The operations stay in software."), "",
          f"Budget: {r['plan']['max_cells']} logic cells, set by {r['plan']['by']}: " + ("met." if r["in_budget"] else "not met."),
          f"Stopped by {r['stopped_because']}. Cost ${r['cost_usd']:.4f}, {r['seconds']:.0f} s.", ""]
-    if r["ok"] and (mhz := r["judge"]["size"].get("mhz")) and mhz < CLOCK_MHZ:
-        L += [f"**Too slow to use with the engine as it is:** {mhz:.2f} MHz, the engine runs at {CLOCK_MHZ}.", ""]
+    if r["ok"] and too_slow(r["judge"]["size"]):
+        L += [f"**Too slow for the bitstream as it is:** {r['judge']['size']['mhz']:.2f} MHz, the chip's clock is {CLOCK_MHZ}. The slot stays empty.", ""]
     if a := r["a2_alone"]:
         L += [f"A2 alone (its first version): {'right' if a['right'] else 'WRONG'}, {_size(a['size'])}. The team: {_size(r['judge']['size']) if r['ok'] else 'nothing right'}.", ""]
     L += ["## Versions", "", "| Version | Round | By | Right? | Size and speed (real chip build) | A4's attack |", "|---|---:|---|---|---|---|"]
@@ -376,7 +367,7 @@ def page(r):
     for i, t in enumerate(r["talk"], 1):
         L.append(f"| {i} | {t['agent']} | {t['model'] or '-'} | {t['did']}{' (error: ' + str(t['error'])[:120] + ')' if t['error'] else ''} | ${t['cost_usd']:.4f} | {t['seconds']} s | `{t['log']}` |".replace("\n", " "))
     return "\n".join([*L, "", "Every version is a .v file here. Code decided right or wrong and the size; agents only proposed.",
-                      "Simulation and a chip build of the circuit alone. Not in the bitstream, not silicon."]) + "\n"
+                      "Simulation and a real chip build. hardware/CHECKS.md says whether it is in the bitstream. Not silicon."]) + "\n"
 
 
 def agents_page_entry(rows, decided):
@@ -405,13 +396,13 @@ class _StandIn:
 
 def stand_ins(block, stored):
     """A2's stand-in hands in the stored circuit again: x2c has no Verilog of its own for these, so nothing can improve."""
-    corner = [{"a": a, "b": b, "za": z, "zb": z, "zo": 0, "lo": -128, "hi": 127, "m": m, "rs": rs} for a in (-128, 127) for b in (-128, 127)
-              for z in (-128, 127) for m in ("0x40000000", "0x7FFFFFFF") for rs in (0, 31)]
-    cycles = [{"we": 1, "waddr": i, "wdata": 255 - i, "x": i} for i in (0, 255, 0, 255)] + [{"we": 0, "waddr": 0, "wdata": 1, "x": i} for i in (0, 255)]
+    cycles = ([{"we": 1, "waddr": i, "wdata": 255 - i, "x": i} for i in (0, 255, 0, 255)] + [{"we": 0, "waddr": 0, "wdata": 1, "x": i} for i in (0, 255)]
+              if block == G.TABLE else [{"en": int(t % 3 != 2), "first": int(t % 8 == 0), "a": a, "b": b, "za": -128, "zb": 127}
+                                        for t, (a, b) in enumerate([(127, -128), (-128, 127), (127, 127), (-128, -128)] * 6)])
     return {"A1": lambda usd: _StandIn([("chip_room", {})], json.dumps({"max_cells": FREE, "max_pins": 36, "approach": ""})),
             "A2": [("stand-in", lambda usd: _StandIn([("get_spec", {}), ("submit_verilog", {"verilog": stored})], "[stand-in] handed in the stored circuit"))],
             "A3": lambda usd: _StandIn([("read_result", {})], json.dumps({"cause": "[stand-in] no analysis", "advice": []})),
-            "A4": lambda usd: _StandIn([("read_circuit", {}), ("try_inputs", {"inputs": corner if block == G.MUL else cycles})],
+            "A4": lambda usd: _StandIn([("read_circuit", {}), ("try_inputs", {"inputs": cycles})],
                                        json.dumps({"broken": False, "summary": "[stand-in] corner values"}))}
 
 

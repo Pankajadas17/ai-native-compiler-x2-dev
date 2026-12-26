@@ -45,7 +45,7 @@ jobs:
           - part: chip
             files: tests/test_chip.py
           - part: flow
-            files: tests/test_flow.py
+            files: tests/test_flow.py tests/test_efpga.py
           - part: x2
             files: tests/test_x2.py tests/test_tflite.py tests/test_compare.py
           - part: agents

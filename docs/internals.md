@@ -266,7 +266,49 @@ so the old `slice` pin is gone.
 The first version failed 4-bit timing at 7.8 MHz: an accumulator multiplexer and a 32-bit adder in one clock. The read
 stage with forwarding fixed it. 4-bit is size- and timing-checked only, because the chip's X2 model computes 1-bit cells.
 
+### The design that goes to the chip: `x2_engine3`
+
+`hardware/rtl/x2_engine3.v` = the engine above (1-bit cells) + one **operations unit** (`x2_unit`) for everything after the crossbars.
+Python model and plan: `src/x2c/compiler/efpga.py`. Everything runs through one multiplier in **passes**:
+
+    acc = s + c[k]                         32 bits, wraps                       s: a crossbar sum, a byte << 20, or the slot's sum
+    r   = (acc x M[k] + 2^30) >> 31        TFLite's first rounding              4 steps of 32 x 8 bits
+    t   = (r + 2^(e-1) - [r < 0]) >> e     TFLite's second rounding             e = e[k]; FULLY_CONNECTED (once = 1): one rounding
+    y   = table[limit(zo + t)]             zero point, INT8 limits, activation
+
+| Command | What it computes | Clocks |
+|---|---|---:|
+| FIN | a crossbar sum to the finished value: one pass | 19 + shift |
+| SUM | a crossbar sum + c[k]: a part of a split sum added to the parts before it; 4 bytes come back and go into c[k] for the next part | 5 |
+| ADD, SUB | three passes: both inputs to a common scale, then their sum to the output's scale | about 60 |
+| LUT | y = table[x]: every operation with one input that changes (a MUL by a fixed number, too) | 1 |
+| MAX1, MAX | the largest value so far | 1 |
+| MAC1, MAC | the slot: adds up (a - za) x (b - zb); FIN with argument 16 finishes that sum | 1 |
+
+(shift = (e-1) / 4 + (e-1) mod 4 clocks.) A command is one or two strobes on the engine's own pins with `op_sel` = 1, the 36th pin;
+the header of the Verilog file lists them. The numbers of 16 filters (c, M, e), the table and the zero points are memories that the
+host fills, so the bitstream is the same for every model.
+
+Inside are two circuits that agent A2 writes: the table memory `table8` (`agent_store/a2`), and in the **slot** `matmul8`, which is
+missing so far (`matmul8_blank.v` keeps its place and synthesis removes it).
+
+| Check | Result |
+|---|---|
+| the arithmetic vs TFLite, all of YOLO26n's values | 102 layers (17,505,600) and 38 operations (4,901,500): 0 differ |
+| Verilog vs the Python model: random layers, exact halves in both roundings, INT32 extremes, the clock count of every command (`tests/test_efpga.py`) | exact; 5 planted bugs each caught |
+| chip build, slot empty | 1,521 of 2,160 cells, 26 of 36 RAM, 4 of 18 multipliers, 36 of 36 pins, 16.9 MHz (needs 14) |
+| chip build, a throw-away circuit in the slot | 1,712 cells, 5 multipliers, 14.0 MHz |
+| the real bitstream on the simulated chip (`x2c flow --hardware`) | 680 of 680 answers; with the throw-away circuit 688 of 688 |
+
+**The two crossbars are not interchangeable.** To nextpnr they are the same kind of block, and in the first build it put the design's
+crossbar 0 on the chip's crossbar 1. The engine alone cannot notice (it writes and computes on the same one), but the weights come in
+from outside, by the crossbar's own port: every sum was 0. The simulated chip caught it. The chip build now holds each at its own
+place (`BEL`, `efpga.sources`), and `hardware_files.swapped` reads the placed design.
+
 ### The conv epilogue on the chip: `x2_engine2_epi`
+
+(The first step towards the design above; it finishes only sums that come from one tile. Kept as a verified reference.)
+
 
 After a conv the host finishes every X2 sum: add the offset and bias, TFLite's per-channel requant, then SiLU. The
 epilogue does this on the eFPGA, so the host reads **one finished INT8 byte per output instead of a 4-byte sum**.
@@ -319,7 +361,7 @@ report showed it starting at the byte counter `j`: `a[8*j +: 8] <= ...` makes Yo
 sum, giving a 33-bit carry chain and 7 levels of write decode, just to pick one of 4 bytes. A `case` on j fixed it:
 17.36 MHz, and 154 fewer cells. The 4-bit build went from 2601 to 2419 cells with the fix: still over 2160.
 
-**Finding: on this chip the epilogue is not worth its cells for a YOLO-size model.** Two measured reasons:
+**Finding: by itself the epilogue saves little for a YOLO-size model** (`x2_engine3` therefore also adds the parts of split sums):
 1. Beside the 4-bit deployment engine (1790 of 2160 cells) it does not fit (2419 cells); beside the 1-bit engine it does (1378
    cells, 17.36 MHz).
 2. It cuts YOLO26n's read-back per image by only **3.8 %** (351.0 MB to 337.8 MB). Read-back is dominated by the big

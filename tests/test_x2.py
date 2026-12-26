@@ -1716,110 +1716,33 @@ def test_any_model_runs_on_the_crossbars_from_its_own_mapping_file(tmp_path):
 
 
 # ====================================================================================================
-# G98, corrected in G102: x2c coverage: where every op of an INT8 model runs, and what could move to the eFPGA
+# x2c coverage: where every op of an INT8 model runs (the plan itself: tests/test_efpga.py)
 # ====================================================================================================
-def _cov_graph(spec, scales=None, shapes=None):
-    """spec: (type, inputs, outputs, options) per op; tensors are made as needed (int8, one scale and shape unless given)."""
-    from types import SimpleNamespace as N
-    scales, shapes = scales or {}, shapes or {}
-    tensors = {}
-
-    def t(i):
-        if i not in tensors:
-            sc, zp = scales.get(i, (0.1, 0))
-            tensors[i] = N(index=i, shape=shapes.get(i, (8, 3, 3, 4)), dtype="int8", scale=[sc], zero_point=[zp], constant=False)
-        return i
-    ops = [N(index=k, type=ty, inputs=[t(i) for i in ins], outputs=[t(o) for o in outs], options=opt or {})
-           for k, (ty, ins, outs, opt) in enumerate(spec)]
-    return N(ops=ops, tensors=tensors)
-
-
-def test_coverage_only_the_matrix_ops_run_on_the_chip_and_a_split_sum_is_finished_on_the_host():
-    """The deployed engine returns sums. The optional epilogue engine could finish a conv only when ONE tile holds the
-    whole sum (27 rows here), never a split one (36 rows > 32)."""
-    from x2c.commands.coverage import analyse
-    g = _cov_graph([("CONV_2D", [0, 100], [1], None),                                    # 36 rows: 2 tiles
-                    ("LOGISTIC", [1], [2], None), ("MUL", [1, 2], [3], None),            # its SiLU
-                    ("CONV_2D", [3, 101], [4], None), ("RELU", [4], [5], None),          # 27 rows: one tile, and its RELU
-                    ("CONV_2D", [5, 102], [6], None), ("LOGISTIC", [6], [7], None), ("ADD", [6, 7], [8], None)],
-                   shapes={101: (8, 3, 3, 3), 102: (8, 3, 3, 3)})
-    rep = analyse(g)
-    r = {x["op"]: x for x in rep["rows"]}
-    assert [r[i]["runs_on"] for i in range(8)] == ["x2", "host", "host", "x2", "host", "x2", "host", "host"]
-    assert [r[i]["could"] for i in range(5)] == [None, None, None, "epilogue", "epilogue"]
-    assert "split over 2 tiles, the host adds the parts" in r[0]["why"] and "exists only on the host" in r[1]["why"]
-    assert r[6]["could"] == "table8"                                  # the conv's output has 2 uses: not its epilogue
-    assert rep["x2_ops_with_a_split_sum"] == 1
-    assert rep["epilogue_engine"] == {"design": "x2_engine2_epi1", "convs_it_could_finish": 2, "host_ops_it_could_take": 1}
-
-
-def test_coverage_says_what_a_block_would_cost_in_transfers():
-    from x2c.commands.coverage import analyse
-    same = {10: (0.1, 0), 11: (0.1, 0), 12: (0.1, 0)}
-    diff = {20: (0.1, 0), 21: (0.2, 3), 22: (0.1, 0)}
-    g = _cov_graph([("ADD", [10, 11], [12], None), ("ADD", [20, 21], [22], None), ("MAX_POOL_2D", [12], [13], None),
-                    ("RESHAPE", [13], [14], None), ("SOFTMAX", [14], [15], None), ("MUL", [20, 21], [23], None)],
-                   scales={**same, **diff})
-    rep = analyse(g, clock_mhz=1.0)
-    assert [x["runs_on"] for x in rep["rows"]] == ["host", "host", "host", "data", "host", "host"]
-    assert [x["could"] for x in rep["rows"]] == ["add8_sat", "add8_rescale", "max8", None, None, "mul8_rescale"]
-    n = 8 * 3 * 3 * 4
-    b = {x["block"]: x for x in rep["blocks"]}
-    assert (b["add8_rescale"]["values"], b["add8_rescale"]["bytes"]) == (n, 3 * n)          # two inputs in, one result back
-    assert b["add8_rescale"]["seconds_to_move_the_bytes"] == round(3 * n / 1e6, 3) and b["max8"]["bytes"] == 2 * n
-    assert "float32" in rep["rows"][4]["why"]
-
-
-@pytest.mark.parametrize("model", ["keras_mobilenet_v2", "yolo26n"])
-def test_coverage_agrees_with_the_epilogue_s_own_rule_on_real_models(model, tmp_path):
-    """Which convs the epilogue engine could finish: coverage vs compiler/program.py fits (what x2c eval epilogue uses),
-    an independent path. YOLO26n: 16 of 102 convs, 11 of them with SiLU (22 ops), as measured in docs/results.md."""
+@pytest.mark.parametrize("model", ["keras_mobilenet_v2", "op_mix", "yolo26n"])
+def test_coverage_of_real_models(model, tmp_path, monkeypatch):
     pytest.importorskip("tflite")
-    import x2c.compiler.program as EP
     import x2c.frontend.sources as S
     from tests.helpers import FIXTURES, yolo_full_int8_file
     from x2c.commands import coverage as C
-    from x2c.verification import tflite as T
-    f = yolo_full_int8_file() if model == "yolo26n" else FIXTURES / "tflite/keras_mobilenet_v2.tflite"
+    from x2c.compiler import efpga as F
+    monkeypatch.setenv("X2C_AGENT_STORE", str(tmp_path / "store"))
+    f = yolo_full_int8_file() if model == "yolo26n" else FIXTURES / f"tflite/{model}.tflite"
     if f is None:
         pytest.skip("needs the BMsemi_Model clone")
     assert C.main([str(f), "--out", str(tmp_path)]) == 0
-    rep = json.loads((tmp_path / "coverage.json").read_text())
-    g = S.load(str(f))
-    fits = {op.index for op in g.ops if op.type in ("CONV_2D", "DEPTHWISE_CONV_2D") and EP.fits(
-        T.conv_layer(g, op, np.zeros(g.tensors[op.inputs[0]].shape[1:], np.int8), compute=False), 32)[0]}
-    assert fits == {r["op"] for r in rep["rows"] if r["runs_on"] == "x2" and r["could"] == "epilogue"}
+    rep, page = json.loads((tmp_path / "coverage.json").read_text()), (tmp_path / "COVERAGE.md").read_text()
+    g, n = S.load(str(f)), rep["where"]
+    assert [r["op"] for r in rep["rows"]] == [op.index for op in g.ops] and "host" not in page
+    assert n["ops"] == n["in_the_bitstream"] + n["memory"] + n["missing"] + n["need_the_slot"]
     if model == "yolo26n":
-        assert rep["epilogue_engine"]["convs_it_could_finish"] == 16 and rep["epilogue_engine"]["host_ops_it_could_take"] == 22
-        assert rep["runs_on"] == {"x2": 102, "host": 230, "data": 108}
+        assert n == {"ops": 440, "crossbars": 102, "in_the_bitstream": 310, "memory": 108, "need_the_slot": 4, "missing": 18}
+        assert sum(r["where"] == "fused" for r in rep["rows"]) == 174 and "| 137 | BATCH_MATMUL | **not yet** | waits for agent A2's circuit `matmul8` |" in page
+        assert {r["type"] for r in rep["rows"] if r["needs"]} == {"BATCH_MATMUL"}         # its 4 MULs have a fixed input: a table
+    elif model == "op_mix":                                       # DEQUANTIZE -> ELU -> AVERAGE_POOL_2D on real numbers: no INT8 work
+        floats = {op.index for op in g.ops if str(g.tensors[op.outputs[0]].dtype).startswith("float")}
+        assert len(floats) == 3 and all(r["where"] == "missing" and r["why"] == F.PICKING for r in rep["rows"] if r["op"] in floats)
     else:
-        assert rep["runs_on"]["x2"] == 53 and {b["block"] for b in rep["blocks"]} == {"add8_rescale", "avgpool8"}
-    assert "x2c does not deploy this engine" in (tmp_path / "COVERAGE.md").read_text()
-
-
-def test_coverage_a_float_operation_is_no_work_for_an_int8_block():
-    """op_mix: DEQUANTIZE -> ELU -> AVERAGE_POOL_2D works on float values; its three INT8 poolings could use a block."""
-    pytest.importorskip("tflite")
-    import x2c.frontend.sources as S
-    from tests.helpers import FIXTURES
-    from x2c.commands.coverage import analyse
-    g = S.load(str(FIXTURES / "tflite/op_mix.tflite"))
-    rep = analyse(g)
-    r = {x["op"]: x for x in rep["rows"]}
-    floats = {op.index: op.type for op in g.ops if str(g.tensors[op.outputs[0]].dtype).startswith("float")}
-    assert sorted(floats.values()) == ["AVERAGE_POOL_2D", "DEQUANTIZE", "ELU"]
-    assert all(r[i]["could"] is None and "float" in r[i]["why"] for i in floats)
-    assert next(b["ops"] for b in rep["blocks"] if b["block"] == "avgpool8") == 3
-
-
-def test_coverage_keeps_integer_index_arithmetic_on_the_host():
-    from x2c.commands.coverage import analyse
-    g = _cov_graph([("ADD", [30, 31], [32], None), ("MUL", [30, 31], [33], None)])
-    for i in (30, 31, 32, 33):
-        g.tensors[i].dtype, g.tensors[i].scale, g.tensors[i].zero_point = "int64", [], []
-    rep = analyse(g)
-    assert [r["runs_on"] for r in rep["rows"]] == ["host", "host"] and rep["blocks"] == []
-    assert "index arithmetic" in rep["rows"][0]["why"]
+        assert n["crossbars"] == 53 and {r["type"] for r in rep["rows"] if r["where"] == "missing"} == {"MEAN", "SOFTMAX"}
 
 
 # ---- add8_rescale: TFLite's INT8 ADD with different scales, as an eFPGA block (correct, not worth connecting: G102) ----

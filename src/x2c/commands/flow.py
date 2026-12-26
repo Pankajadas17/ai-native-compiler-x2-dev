@@ -16,17 +16,18 @@ Steps, in this order (each written to <out>/logs/run_log.txt and <out>/logs/step
   4. reference    TFLite's interpreter (reference kernels) on the input: every tensor
   5. a4-tests     with --llm (or --a4): A4 picks tests for the file's risky spots (partial folds, > 16 rows, depthwise,
                   stride 2, ...); code runs them on the crossbar model vs exact integers, then against 29 planted bugs
-  6. chain        input -> layer 1 on the crossbars as the file places it -> host ops (TFLite's kernels as code) ->
-                  layer 2 -> ... -> output; every op's output compared with TFLite's
+  6. chain        input -> layer 1 on the crossbars as the file places it -> the operations between the layers (the exact
+                  integer arithmetic) -> layer 2 -> ... -> output; every op's output compared with TFLite's
   7. output       the final output (YOLO: detections and the picture with boxes) and its comparison with TFLite
   8. debug        ONLY if a check failed: A3 names the cause from the first failing layer's accumulators; with
                   --repair N (and a real code bug) the fix agent changes the X2-path code in a throw-away copy, the
                   flow runs again there, and a fix that passes is kept on a branch for you to review (never merged)
-     circuits     the eFPGA circuits the model still needs (verification/gap_circuits): reused from agent_store, else A2
-                  writes them (a real model only); code judges each on every input of the model's own operations, and the
-                  chain then takes those operations' values from the simulated circuit
-     hardware     with --hardware, after an exact run: <out>/hardware/1_efpga_bitstream.bit + 2_crossbar_weights.bin, the
-                  two files for the chip (1-bit cells), each read back from disk and checked, CHECKS.md (compiler/hardware_files)
+     circuits     the circuits that A2 writes for the eFPGA design (verification/gap_circuits): reused from agent_store, else
+                  A2 writes them (a real model only); code judges each on every input of the model's own operations, the
+                  chain then takes those operations' values from the simulated circuit, and it is built into the bitstream
+     hardware     with --hardware, after an exact run: <out>/hardware/1_efpga_bitstream.bit (everything after the crossbars)
+                  + 2_crossbar_weights.bin, the two files for the chip, read back from disk and checked, CHECKS.md
+                  (compiler/hardware_files, compiler/efpga, verification/chip_run)
   9. report       <out>/report.json; per layer <out>/logs/layers/layerN.json; tensors of the first 5 layers and of
                   every failing layer (--save-all: every layer)
 Evidence: x2c's X2 crossbar model per the mapping file and TFLite's reference kernels; NOT the fabric, NOT silicon.
@@ -317,6 +318,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
 
     # the eFPGA circuits the model still needs (A2 writes them; the library's are reused) ------------------------
     t = time.time()
+    from x2c.compiler import efpga as EF
     from x2c.verification import gap_circuits as GC
     from x2c.agents import circuit_team as CT
     a2_models, crew = [], None
@@ -329,14 +331,16 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     gaps, circuits = GC.provide(g, out / "circuits", a2_models, ad, crew=crew, improve=team, say=log.line)
     from x2c.verification import dataflow as DF
     moved = DF.write(gaps, g, it.get_tensor, out / "circuits")     # how data moves in and out of them, value by value
-    others = GC.not_described(g)
-    rep["circuits"] = {"needed": gaps, "ops_on_a2_circuits": sorted(circuits), "in_software_no_job_description": others, "dataflow": moved}
+    plan = EF.plan(g)
+    slot = GC.for_the_slot(gaps, out / "circuits")
+    others = {why: sum(s.get("why") == why for s in plan) for why in dict.fromkeys(s["why"] for s in plan if s["where"] == "missing")}
+    rep["circuits"] = {"needed": gaps, "ops_on_a2_circuits": sorted(circuits), "where_everything_runs": EF.count(plan, slot is not None), "no_circuit_yet": others, "dataflow": moved}
     if not gaps:
-        who["A2"] = AP.unused("every operation that a circuit could take already has one")
-        log.step("circuits", None, "no circuit is missing", rep["circuits"], time.time() - t)
+        who["A2"] = AP.unused("this model needs none of the circuits that A2 writes")
+        log.step("circuits", None, "this model needs none of the circuits that A2 writes", rep["circuits"], time.time() - t)
     else:
         wrote = [r for r in gaps if any("verified" in x_ for x_ in r["tries"])]
-        said = "; ".join(f"{r['circuit']} ({len(r['ops'])} ops): " + (f"{r['source']}, right for every input" if r["ok"] else f"{r['why']}") for r in gaps)
+        said = "; ".join(f"{r['circuit']} ({len(r['ops'])} ops): " + (f"{r['source']}, right for every input" + (f", but too slow ({r['too_slow']})" if r.get("too_slow") else "") if r["ok"] else f"{r['why']}") for r in gaps)
         teams = [r for r in gaps if r.get("team")]
         if teams:
             who["A2"] = CT.agents_page_entry(teams, said)
@@ -357,7 +361,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
                                        "Verilog: agents = openrouter")
         log.step("circuits", True if all(r["ok"] for r in gaps) else False if any(r["tries"] or r["source"] for r in gaps if not r["ok"]) else None,
                  said + f". {len(circuits)} operations run on the simulated circuits"
-                 + (". Still in software: " + ", ".join(f"{k} ({v} ops)" for k, v in others.items()) if others else ""), rep["circuits"], time.time() - t)
+                 + (". No circuit yet: " + "; ".join(f"{v} op(s): {k}" for k, v in others.items()) if others else ""), rep["circuits"], time.time() - t)
 
     # 6. chain -------------------------------------------------------------------------------------------------
     t = time.time()
@@ -465,8 +469,8 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     if hardware and rep["ok"]:
         t = time.time()
         from x2c.compiler import hardware_files as HF
-        h = HF.make(g, m, name, it, hw, out / "hardware", log.dir / "hardware")
-        rep["hardware"] = {k: h[k] for k in ("ok", "summary", "program", "bitstream", "loaded", "embeddings", "folder")}
+        h = HF.make(g, m, name, it, hw, out / "hardware", log.dir / "hardware", slot)
+        rep["hardware"] = {k: h[k] for k in ("ok", "summary", "program", "bitstream", "loaded", "counts", "missing", "embeddings", "folder")}
         log.step("hardware", h["ok"], h["summary"], h, time.time() - t)
         rep["ok"] = h["ok"]
         if not h["ok"]:
