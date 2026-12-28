@@ -895,10 +895,24 @@ Verilator for the second check; on GitHub all are there. If something goes wrong
 `logs/hardware/whole_model/` keeps it: `wrong_op<N>.npz` = what went in, what came out, what should have; `STOPPED.txt` if the simulated chip
 gave no answer. It is a simulation of the digital design: it says nothing about the analog cells or the timing on silicon.
 
-**The proof for the weights file**, `hardware/proof/`: `PROOF.html` (open it in a browser) follows one value from the file's bits to the
-float and shows all of them against the team's; `layer1_values.csv` has the values side by side for Excel, `layer1_data.npz` all of them.
-It is made by `check_weights.py`, a copy of `src/x2c/verification/check_weights.py`, which needs only Python and numpy: anyone can repeat it in
-that folder with `python3 check_weights.py`. YOLO26n, layer 1: 1,638,400 values, largest difference 0.0004 (they go up to 61.9), before the
+**The weights file against the team's embedding values, in one table**: `hardware/layer1_weights_vs_embedding_values.csv`, for Excel. Its columns
+`c0` to `c15` are the layer's 16 filters, as in the team's own file, and the steps go down:
+
+| Rows (`step`) | What they show |
+|---|---|
+| `RESULT …` | for each filter: how many values were compared, the largest difference, what a single wrong bit would give at least, match yes or NO |
+| `1 …` | each of the 432 weights: where its 16 cells are in the weights file, the bits (plus - minus), the INT8 weight they make |
+| `2 …` | dequantized: the filter's scale, and INT8 x scale = the float weight |
+| `3 …` | the layer computed, for one place of the picture: weight x pixel, all added up, bias, SiLU |
+| `4 …` | the team's embedding value there, and the difference |
+| after `PART 2` | the same three rows for all 102,400 places: from the weights, embedding value, difference |
+
+In Excel, filter the column `step`: `3 from weights (after SiLU)` alone gives a table with the same rows as the team's file. It has 307,402 rows
+(Excel can take 1,048,576) and 55 MB, so it opens slowly. In Python: `t = pd.read_csv(file, dtype=str); t[t.step == "4 difference"]`.
+
+**The proof as a page**, `hardware/proof/`: `PROOF.html` (open it in a browser) follows one value from the file's bits to the float and shows all
+of them against the team's. It is made by `check_weights.py`, a copy of `src/x2c/verification/check_weights.py`, which needs only Python and
+numpy (`layer1_data.npz` has the numbers it starts from): anyone can repeat it in that folder with `python3 check_weights.py`. YOLO26n, layer 1: 1,638,400 values, largest difference 0.0004 (they go up to 61.9), before the
 rounding to INT8 that the chip does; after it 0.55 of an INT8 step. That is sharp enough to see every single wrong cell of the layer (6,912 were
 tried). The team gave layer 1's values only, 432 of the file's 2,400,160 weights; the others are compared with the model file and with TFLite.
 

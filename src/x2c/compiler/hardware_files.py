@@ -562,7 +562,13 @@ def embedding_line(name, r):
     if not done:
         return asked + ("**NOT CHECKED:** " + "; ".join(e["error"] for e in r["embeddings"]) if r["embeddings"] else f"Not checked: the team has given none for {name}.")
     said = " and ".join(f"all {e['values']:,} values of layer {e['layer']}" + (f" (largest difference {e['proof']['exact']['largest']:.4f})" if "exact" in (e.get("proof") or {}) else "") for e in done)
-    return asked + (f"**YES:** {said}." if all(map(fits, done)) else "**NO:** see below.") + (f" The proof to open in a browser: `{PROOF}`." if any(e.get("proof") for e in done) else "")
+    return asked + (f"**YES:** {said}." if all(map(fits, done)) else "**NO:** see below.") + (f" Every step and every value in one table for Excel: {tables(done)}. The proof to open in a browser: `{PROOF}`." if tables(done) else "")
+
+
+def tables(embeddings):
+    """The tables of weights_proof.table that were made, by name."""
+    from x2c.verification.weights_proof import TABLE
+    return ", ".join(f"`{TABLE.format(e['layer'])}`" for e in embeddings if "exact" in (e.get("proof") or {}))
 
 
 def checks_page(name, r):
@@ -767,7 +773,7 @@ def make(g, m, name, it, hw4, folder, logs, slot=None, picture=None, say=lambda 
     else:
         long = f"About {xsec + usec:,.0f} s per input at {CLOCK_MHZ} MHz (x2c's estimate: crossbars {xsec:,.0f} s, eFPGA {usec:,.0f} s if nothing overlaps)."
     (folder / "README.md").write_text(README.format(
-        made=made, long=long, whole=f" The whole model ran on the simulated chip with them: `{WM.FOLDER}/{WM.PAGE}`." if whole["ok"] else "", proof=f" Proof that file 2's weights give the team's embedding values: `{PROOF}` (open it in a browser)." if any(e.get("proof") for e in emb) else "", prints=fingerprints(folder), chip=(ChipRepo().commit() or "?")[:7] if (paths.ROOT / "sky130-reram-fpga").is_dir() else "?", name=name, more=", matrix products, softmax, top-k" if bit.get("slot") else "", state="These are the final files for this model." if r["final"] else "NOT the final files: " + why + ".", bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
+        made=made, long=long, whole=f" The whole model ran on the simulated chip with them: `{WM.FOLDER}/{WM.PAGE}`." if whole["ok"] else "", proof=f" Proof that file 2's weights give the team's embedding values: `{PROOF}` (open it in a browser); every step and every value: {tables(emb)}." if tables(emb) else "", prints=fingerprints(folder), chip=(ChipRepo().commit() or "?")[:7] if (paths.ROOT / "sky130-reram-fpga").is_dir() else "?", name=name, more=", matrix products, softmax, top-k" if bit.get("slot") else "", state="These are the final files for this model." if r["final"] else "NOT the final files: " + why + ".", bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
         mb=prog["bytes"] / 1e6, tested=", ".join(map(str, sorted(load for _, loads in chip_run.chosen(pm, [s for s in steps if s["where"] == "crossbars"]) for load in loads))), between=between / 1e6,
         but=", except the operations that `CHECKS.md` lists as not in the bitstream yet" if missing else "",
         s0=SETTINGS[0], s1=SETTINGS[1], s2=SETTINGS[2], addr=ADDRESS, todo=open_points(prog), sample="" if not rep.get("sample", {}).get("loads") else
