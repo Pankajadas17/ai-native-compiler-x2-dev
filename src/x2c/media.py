@@ -9,6 +9,7 @@ Outputs
   yolo_fine_detections(...)  the same list from the tensors before an export's coarse last rounding (yolo_box_tensors)
   yolo_detections(...)    the (1, N, 6) INT8 output (x1, y1, x2, y2 in 0..1 of the 640 frame, score, class) ->
                           boxes in the ORIGINAL image's pixels, COCO names
+  boxes(...)              one of the two lists above, from a run's own tensors
   draw_detections(...)    the boxes and labels drawn on the original image -> result.png
   save_gray(...)          a 2-D map (an edge map) -> PNG, scaled to 0..255
 """
@@ -126,6 +127,13 @@ def yolo_fine_detections(g, get, at, letter, frame=640, conf=0.25, top=300):
         dets.append({"class": int(c), "name": COCO[c] if c < len(COCO) else str(c), "score": round(float(s[c, n]), 3),
                      "box": [round(float(v), 1) for v in box]})
     return dets
+
+
+def boxes(g, get, out, letter):
+    """The detections of a run. get(i): its tensor i; out: its final INT8 output. From the tensors before the export's coarse last rounding
+    where the model has them, else from the output."""
+    at, t = yolo_box_tensors(g), g.tensors[g.outputs[0]]
+    return yolo_fine_detections(g, get, at, letter) if at else yolo_detections(out, float(np.ravel(t.scale)[0]), int(np.ravel(t.zero_point)[0]), letter)
 
 
 def draw_detections(img, dets, path):

@@ -850,9 +850,9 @@ crossbar's own Wishbone port, load by load, and the steps the tool does with the
 build and test the tool with; `wishbone_sample.csv` says word by word what the tool must send and what the simulated crossbar answered.
 
 **Can they go to the hardware team?** The first line of `hardware/CHECKS.md`, of `START_HERE.md` in the download and of the hardware team's
-README says it: **FINAL** = every check passed and every operation of the model is in the files. **NOT FINAL YET** = every check passed, but some
-operations still wait for a circuit (which, and what to run, stands there). NO = a check failed. That README also has the SHA-256 of the
-two files, to see that a copy is complete.
+README says it: **FINAL** = every check passed, every operation of the model is in the files, and the whole model ran on the simulated chip.
+**NOT FINAL YET** = every check passed, but something is missing: operations that still wait for a circuit, or the run of the whole model
+(which, and what to do, stands there). NO = a check failed. That README also has the SHA-256 of the two files, to see that a copy is complete.
 
 Every run reads the two files back from disk and answers these questions in `hardware/CHECKS.md`:
 
@@ -867,13 +867,32 @@ Every run reads the two files back from disk and answers these questions in `har
 | weights | Is every weight in it? | the file's cells put together to INT8 weights again, compared with the model |
 | weights | Does every layer compute the right output? | computed with the file's cells, then bias, requantization and activation as the eFPGA does them, compared with TFLite |
 | weights | Does it meet the team's embedding values? | the file's weights turned back into floats, the layer computed with them, compared value by value with `config/embeddings/<model>_layer<N>.npy` or `.csv` (N from 0); a new file there is checked by itself. The page to show: `hardware/proof/PROOF.html` |
-| both | Do they work together? | the chip configured by file 1 gets file 2 through the crossbars' ports and every cell is read back; then real pixels go in and finished INT8 values come out (`verification/chip_run.py`): layer 1, a sum in parts, and a few real values of every other operation, all compared with TFLite |
+| both | Does the whole model run on them? | on the simulated chip: every layer at every place of the picture, and every other operation. Each one gets the values that came out of the one before; all are compared with TFLite. The page to show: `hardware/simulation/SIMULATION.html` |
+| both | Do they work together as on the board? | a sample with every event recorded: the chip configured by file 1 gets the first loads of file 2 through the crossbars' ports and every cell is read back; then real pixels go in and finished INT8 values come out (`verification/chip_run.py`): layer 1, a sum in parts, and a few real values of every other operation, all compared with TFLite |
 
-YOLO26n, 26 December 2026, run 4 of "3 · Run a model": **FINAL**. 325 of 440 operations are in the bitstream, 115 only move bytes, none is
+YOLO26n, December 2026: **FINAL**. 325 of 440 operations are in the bitstream, 115 only move bytes, none is
 missing. 1,708 of 2,160 cells, 36 of 36 pins, 14.39 MHz. 2,400,160 weights, 102 of 102 layers (17,505,600 values) and all 45 other
-operations (5,544,800 values) equal TFLite; layer 1 meets the team's 1,638,400 embedding values (largest difference 0.55 of an INT8 step,
-what rounding alone gives). On the simulated chip: 4,003 cells written and read back, 7,437 of 7,437 answers right. Another computer makes
-the same two files, byte for byte.
+operations (5,544,800 values) equal TFLite, by calculation and on the simulated chip; layer 1 meets the team's 1,638,400 embedding values
+(largest difference 0.55 of an INT8 step, what rounding alone gives). In the sample with every event: 4,003 cells written and read back,
+7,437 of 7,437 answers right. Another computer makes the same two files, byte for byte.
+
+**The whole model on the simulated chip**, `hardware/simulation/`: `SIMULATION.html` (open it in a browser) lists every step of the model
+with what came out of the chip and how much of it equals TFLite, and shows the final boxes; `every_step.csv` is the same list for Excel.
+Every value that came out is in `logs/hardware/whole_model/values_from_the_simulated_chip.npz`. YOLO26n: 23,050,400 of 23,050,400 values
+right, and the same 5 boxes as TFLite.
+
+One picture takes the chip 22.4 billion clocks, and the usual simulation (Icarus Verilog) computes about a thousand per second: 8 months.
+So there is a second, fast simulation of the same chip. It computes the same gates, for 256 chips at once
+([how](internals.md#the-whole-model-on-the-simulated-chip)). Every run checks whether it may stand for the chip:
+
+| Check | How | YOLO26n |
+|---|---|---|
+| Is it the same chip? | one program on both simulations: everything that happens at the chip's pins and at the crossbars must be the same, at the same clock | 41,206 of 41,206 events |
+| Do the weights get into the crossbars? | the whole weights file, word by word, through the Wishbone port of the chip team's own crossbar Verilog; after each of the 52,918 loads the cells are read, and the crossbar computes once | 9,552,097 of 9,552,097 cells and 1,693,376 of 1,693,376 sums right |
+
+It takes about 5 minutes and needs FABulous, Yosys and `g++` (without them CHECKS.md says NOT RUN, and the files are not called final) and
+Verilator for the second check; on GitHub all are there. It is a simulation of the digital design: it says nothing about the analog cells
+or the timing on silicon.
 
 **The proof for the weights file**, `hardware/proof/`: `PROOF.html` (open it in a browser) follows one value from the file's bits to the
 float and shows all of them against the team's; `layer1_values.csv` has the values side by side for Excel, `layer1_data.npz` all of them.
@@ -888,8 +907,8 @@ the crossbar's newest version, ecbf9af (10 December): the same files come out, b
 changes the FPGA itself (its tiles, its size, its pins), the bitstream must be made again.
 
 A check is worth what it catches, so the tests damage the files: one wrong cell, one wrong bit in the `.bit`, a cut file, a
-missing pulse, weights in the wrong row, a wrong multiplier, bias or table (`tests/test_flow.py`), five bugs in the unit's Verilog
-(`tests/test_efpga.py`); `x2c sim fabric --faults K --controls` runs wrong bitstreams.
+missing pulse, weights in the wrong row, a wrong multiplier, bias or table, a crossbar that answers one clock late (`tests/test_flow.py`),
+five bugs in the unit's Verilog (`tests/test_efpga.py`); `x2c sim fabric --faults K --controls` runs wrong bitstreams.
 
 On the board, `hardware/first_test.csv` repeats the last check. What no simulation here says: whether the analog cells take the
 pulses, and the timing on silicon.
@@ -926,9 +945,10 @@ multiplier, in three passes (about 60 clocks per value). The separate blocks sta
     x2c block yolo26n --verify         # each on all 65,536 input pairs with Yosys (about 1 min each)
     x2c block yolo26n --shared         # the shared block with each layer's numbers, in Icarus Verilog
 
-**Time.** x2c's estimate for one YOLO26n picture on the 2 crossbars at 14 MHz: 1,459 s in the crossbars and 212 s in the eFPGA, 157 s
-of them adding the parts of split sums, 5 s softmax, 7 s top-k (the longest case: nothing overlaps). Only more crossbars or a faster
-multiply change that.
+**Time.** One YOLO26n picture on the chip takes about 29 minutes at 14 MHz: 22,368,877,850 clocks to compute (26.6 minutes, counted in the
+simulation of the whole model) and at least 2 minutes to write the weights, because 52,918 loads take turns on 2 crossbars. x2c's estimate
+before the simulation existed: 1,459 s in the crossbars and 212 s in the eFPGA, 157 s of them adding the parts of split sums, 5 s softmax,
+7 s top-k (the longest case: nothing overlaps). Only more crossbars or a faster multiply change that.
 
 
 ## The circuit design team (A1-A4 on one circuit)
@@ -992,7 +1012,7 @@ do not need each other's files, so each now has its own machine, and the longest
 |---|---|
 | Pipeline and models | the 13 stages, the demos, the 5 team models |
 | Tests (chip) | `test_chip.py`: the chip flow, with the 17 example chips and the configured fabric |
-| Tests (flow) | `test_flow.py`, `test_efpga.py`: whole models on the crossbars, both chip files, the eFPGA's operations |
+| Tests (flow) | `test_flow.py`, `test_efpga.py`, `test_whole_model.py`: whole models on the crossbars, both chip files, the eFPGA's operations, whole models on the simulated chip |
 | Tests (x2) | `test_x2.py`, `test_tflite.py`, `test_compare.py` |
 | Tests (agents) | `test_agents.py`, `test_bmsemi.py`, `test_deploy.py` |
 

@@ -181,9 +181,9 @@ _BUILT = {}
 
 
 @pytest.mark.parametrize("model", [MNIST, MOBILENET])
-def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
+def test_both_files_alone_compute_the_model(model, tmp_path, one_build, monkeypatch):
     """The files read back from disk: the cells are the model's INT8 weights; with the eFPGA's numbers they give TFLite's values in
-    every layer and operation. With the chip tools: also on the simulated chip, booted from the .bit file."""
+    every layer and operation. With the chip tools: also on the simulated chip, booted from the .bit file, and the whole model on it."""
     import x2c.compiler.maestro as M
     import x2c.frontend.sources as S
     import x2c.verification.tflite as T
@@ -193,7 +193,8 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     m = M.parse(MW.write(g, "net", hw)["text"])
     it = T.interpreter(str(model))
     T.run_model(it, T.model_input(it, seed=3))
-    r = H.make(g, m, "net", it, hw, tmp_path / "hardware", tmp_path / "logs")
+    kept = _keep_the_recordings(tmp_path, monkeypatch)
+    r = H.make(g, m, "net", it, hw, tmp_path / "hardware", tmp_path / "logs", say=kept.append)
     assert all(x["differ"] == 0 and x["weights_wrong"] == 0 and x["in_the_efpga"] for x in r["layers"]) and len(r["layers"]) == len(m["layers"])
     assert all(x["differ"] == 0 for x in r["operations"]) and (len(r["operations"]) >= 10) == (model == MOBILENET)          # its residual ADDs
     readme, checks = ((tmp_path / "hardware" / f).read_text() for f in ("README.md", "CHECKS.md"))
@@ -207,7 +208,10 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     top = checks.splitlines()[2]                                                                      # START_HERE.md shows this line
     assert not r["final"] and "NOT the final files" in readme and top.startswith("**NOT FINAL YET:**" if r["ok"] else "**NO:**")      # its softmax waits for A2's circuit
     assert not r["ok"] or ("matmul8" in top) == (model == MNIST) and r["summary"].startswith("NOT FINAL YET")                          # MobileNet: a MEAN, too
-    assert H.verdict({**r, "ok": True, "missing": []})[0] and not H.verdict({**r, "ok": False, "missing": []})[0]
+    ran = {"ok": True}
+    assert H.verdict({**r, "ok": True, "missing": [], "whole": ran})[0] and not H.verdict({**r, "ok": False, "missing": [], "whole": ran})[0]
+    final, why = H.verdict({**r, "ok": True, "missing": [], "whole": {"ok": None, "why": "no compiler"}})
+    assert not final and why.endswith("the whole model did not run on the simulated chip: no compiler")
     assert ("wishbone_sample.bin" in readme) == (tmp_path / "hardware" / "wishbone_sample.bin").is_file() == ("error" not in r["bitstream"])
     if "error" in r["bitstream"]:                               # no chip tools here: said plainly, never a pass
         assert not r["ok"] and not (tmp_path / "hardware" / "1_efpga_bitstream.bit").exists() and "**NO**" in checks
@@ -220,8 +224,67 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     assert "**NO**" not in checks and (tmp_path / "hardware" / "first_test.csv").read_text().count("\n") == sim["sums"]["values"] // 2 + 1
     if "bits" in r["loaded"]:                                    # with FABulous: every configuration latch of the chip was read
         assert r["loaded"]["configured"] and r["loaded"]["differ"] == 0 and r["loaded"]["bits"] > 190_000
+        _the_whole_model_ran(g, r, checks, tmp_path, kept, it, hw, model == MNIST)
+    else:
+        assert r["whole"]["ok"] is None and "Did the whole model run on the simulated chip? **NOT RUN:** FABulous is not installed" in checks
     _the_data_flow_is_there(sim, tmp_path / "logs")
     _the_sample_is_right(sim, tmp_path / "hardware")
+
+
+def _keep_the_recordings(folder, monkeypatch):
+    """hardware_files.make throws the two recordings away when they are the same: keep them for _the_whole_model_ran."""
+    import shutil
+    from x2c.verification import whole_chip as W
+    real, said = W.same_as_slow, []
+
+    def compare(slow, fast):
+        if not (folder / "slow_recording.txt").exists():
+            shutil.copy(slow, folder / "slow_recording.txt")
+        return real(slow, fast)
+    monkeypatch.setattr(W, "same_as_slow", compare)
+    return said
+
+
+def _the_whole_model_ran(g, r, checks, folder, said, it, hw, small):
+    """Every layer at every place, every other operation, on the fast simulation of the built bitstream; and it notices what it must notice."""
+    from x2c.compiler import hardware_files as H
+    from x2c.verification import whole_chip as W
+    from x2c.verification import whole_model as WM
+    whole = r["whole"]
+    n = WM.count(whole)
+    assert whole["ok"] and n["layers"] == n["layers_right"] == len(r["layers"]) and n["values"] == n["right"] and n["layer_values"] == sum(x["values"] for x in r["layers"])
+    assert n["others"] == n["others_right"] == sum(not x["needs"] for x in r["operations"]) and n["loads"] == r["program"]["loads"] and sum("values right" in s for s in said) == n["layers"] + n["others"]
+    port, same = whole["port"], whole["same_as_slow"]
+    assert port["ok"] and port["cells"] == port["answers_right"] == r["program"]["cell_writes"] and port["loads"] == port["loads_right"] == r["program"]["loads"] and port["sums"] == port["sums_right"] == 32 * port["loads"]
+    assert same["ok"] and same["events"] == same["same"] > 2000 and same["answers_right"]
+    assert checks.splitlines()[6].startswith("Did the whole model run on the simulated chip? **NOT ALL OF IT YET:**") and "SOFTMAX" in checks.splitlines()[6]        # START_HERE.md shows this line, too
+    page = (folder / "hardware" / WM.FOLDER / WM.PAGE).read_text()
+    assert "Every value is right" in page and "✗" not in page and page.count("<tr><td>") == n["layers"] + n["others"]
+    out = np.load(folder / "logs" / "whole_model" / WM.VALUES)
+    assert sum(v.size for v in out.values()) == n["values"] and not (folder / "logs" / "whole_model" / "recording.txt").exists()
+    if not small:
+        return
+    # one wrong cell in the crossbars, and the layer's values are wrong; a crossbar copy that is one clock late, and the recordings differ
+    pm, cells = H.read(folder / "hardware", {**hw, "x2": {**hw["x2"], "cell_bits": 1}})
+    steps = H.read_numbers(folder / "hardware")
+    ref, x = WM.references(g, steps, it), np.array(it.get_tensor(g.inputs[0]))
+    fabric, settings = H.F.DESIGN, (2, 63 << 8 | 255)
+    chips = W.build(fabric, W.ROOT / "chip_build" / "fabric_sim" / fabric / "configured_fabric.v", WM.BUILT / "chip", settings)
+    assert not any(q["wrong"] for q in WM.chain(chips, g, pm, cells, steps, x, ref, hw, slot=False)[0])
+    cells[0] = cells[0].copy()
+    cells[0][0, 7] ^= 1                                          # the largest digit of one weight
+    rows = WM.chain(chips, g, pm, cells, steps, x, ref, hw, slot=False)[0]
+    assert [q["wrong"] > 0 for q in rows if q["values"]] == [True] + [False] * (n["layers"] + n["others"] - 1)
+    late = folder / "late.cpp"
+    late.write_text(W.SOURCE.read_text().replace("COMPUTE_DELAY = 450", "COMPUTE_DELAY = 451"))
+    words = [int(v, 16) for v in (folder / "logs" / "replay" / "first_loads.hex").read_text().split()]
+    old, W.SOURCE = W.SOURCE, late
+    try:
+        answers, _ = W.build(fabric, W.ROOT / "chip_build" / "fabric_sim" / fabric / "configured_fabric.v", folder / "late", settings).replay(words, folder / "late.txt")
+    finally:
+        W.SOURCE = old
+    same = W.same_as_slow(folder / "slow_recording.txt", folder / "late.txt")
+    assert len(answers) == r["replay"]["reads"] and not same["ok"] and "slow (" in same["first_different"]              # the answers are right, only too late
 
 
 def _the_data_flow_is_there(sim, logs):

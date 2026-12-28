@@ -297,8 +297,11 @@ def run(folder, pm, cells, steps, g, it, hw, cfg, work, embeddings=(), slot=None
     operations(bench, g, steps, it, slot is not None)
     fabric = bool(os.environ.get("X2C_FABULOUS_PYTHON")) and (folder / HF.BITSTREAM).is_file()
     work.mkdir(parents=True, exist_ok=True)
+    whole = [*bench.words, cp.op_end()]
     r = Replay(work, cfg, engine="fabric" if fabric else "rtl", say=lambda s: None, wishbone=True, unit=F.sources(slot))
-    got, clocks, bad = r.run("first_loads", [*bench.words, cp.op_end()])
+    got, clocks, bad = r.run("first_loads", whole)
+    if fabric:                                    # the same program will run on the fast simulation (verification/whole_chip.same_as_slow)
+        shutil.copyfile(work / "first_loads_trace.txt", work / "recording.txt")
     on = "the bitstream in the chip's fabric RTL" if fabric else "the design's RTL (not the bitstream)"
     try:                                          # a record to look at must never stop the run
         from x2c.verification.dataflow import chip_page
@@ -315,7 +318,7 @@ def run(folder, pm, cells, steps, g, it, hw, cfg, work, embeddings=(), slot=None
             o = per_op.setdefault(q["op"], {"op": q["op"], "type": q["type"], "values": 0, "right": 0})
             o["values"] += 1
             o["right"] += w == v
-    out = {"on": on, "dataflow": flow, "loads": len({t[1] for t in test}), "last_load": max(t[1] for t in test), "layers": sorted(refs), "clocks": clocks, "reads": len(bench.want), "reads_equal": sum(w == v for _, w, v in rows),
+    out = {**({"recording": work / "recording.txt", "program": whole, "want": bench.want} if fabric else {}), "on": on, "dataflow": flow, "loads": len({t[1] for t in test}), "last_load": max(t[1] for t in test), "layers": sorted(refs), "clocks": clocks, "reads": len(bench.want), "reads_equal": sum(w == v for _, w, v in rows),
            "sums": tally("sum"), "parts": tally("part"), "finished": tally("final"), "steps": tally("step"), "operations": list(per_op.values()),
            "places": len({(t[0], t[3], t[4]) for t in test}), "cells_read_back": flow.get("cells_read_back"), "cells_read_back_right": flow.get("cells_read_back_right"),
            "sample": sample, "stopped": bad, "wrong": [{**q, "expected": w, "got": v} for q, w, v in rows if w != v][:20]}

@@ -24,7 +24,9 @@ make() trusts no file until it has read it back FROM DISK:
              eFPGA computes, equals TFLite; the team's float embedding values (config/embeddings) are met
   bitstream  every bit is explained by the placed design; it is fast enough; the chip's own SPI loader puts every bit in its place
   both       the simulated chip, configured by file 1, gets file 2 through the Wishbone ports, computes real pixels to the
-             finished INT8 values, and runs every other operation of the model on real values
+             finished INT8 values, and runs every other operation of the model on real values (verification/chip_run: a sample, every
+             event recorded). The whole model, every layer and every place of the picture, runs on a faster simulation of the same chip
+             (verification/whole_model), which must give the same events at the same clocks as the first one
 Written up in CHECKS.md. Simulation with the chip repository's own Verilog; NOT silicon."""
 import json
 import math
@@ -32,6 +34,7 @@ import os
 import re
 import shutil
 import subprocess
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -410,7 +413,7 @@ README = """# The two files for the chip: {name}
 | 1 | `{bit}` ({bits} bytes) | the eFPGA (digital), over the chip's SPI pins: from a flash at power-up (`fpga_mode` = 0) or from a host (`fpga_mode` = 1). `fpga_config_configured` = 1 when it is in | sends the inputs to the crossbars, adds up their columns and computes everything after them: bias, requantization, SiLU, ADD, tables, maximum{more}. The same for every model |
 | 2 | `{wts}` ({mb:.1f} MB) | the cells of the two 32 x 32 crossbars (analog), with your Wishbone tool | {name}'s weights: {writes:,} cell writes in {loads:,} loads |
 
-How they were checked: `CHECKS.md`.{proof} Made by {made}. A copy is complete when its SHA-256 is the same:
+How they were checked: `CHECKS.md`.{whole}{proof} Made by {made}. A copy is complete when its SHA-256 is the same:
 
 ```text
 {prints}
@@ -478,7 +481,7 @@ chip gave exactly these.
 
 {todo}
 
-About {sec:,.0f} s per input at {mhz} MHz (x2c's estimate: crossbars {xsec:,.0f} s, eFPGA {usec:,.0f} s if nothing overlaps). Not tested on silicon.
+{long} Not tested on silicon.
 """
 
 
@@ -509,7 +512,8 @@ def open_points(prog):
 
 
 def verdict(r):
-    """(may both files go to the hardware team?, why): final = every check passed and every operation of the model is in them."""
+    """(may both files go to the hardware team?, why): final = every check passed, every operation of the model is in them, and the whole
+    model ran on the simulated chip."""
     waits = sum(k for _, k, _ in r["missing"])
     if not r["ok"]:
         return False, "a check failed (see the rows below). Do not hand these files over"
@@ -518,6 +522,8 @@ def verdict(r):
         return False, (f"every check passed, but {waits} of the model's {r['counts']['ops']} operations are not in the bitstream yet: "
                        + ("they wait for one circuit, `" + F.SLOT + "`, which agent A2 writes (run again with agents = openrouter). " if all(F.SLOT in why for why in need) else "see the list below. ")
                        + f"`{WEIGHTS}` will stay as it is; `{BITSTREAM}` will change")
+    if r["whole"]["ok"] is not True:
+        return False, f"every check that ran passed, but the whole model did not run on the simulated chip: {r['whole']['why']}"
     return True, f"every check passed, and all {r['counts']['ops']} operations of the model are in them"
 
 
@@ -561,6 +567,7 @@ def embedding_line(name, r):
 
 def checks_page(name, r):
     """CHECKS.md: every question about the two files, how it was answered, and the answer."""
+    from x2c.verification import whole_model as WM
     rows, b, load, sim, n = r["layers"], r["bitstream"], r["loaded"], r["replay"], r["counts"]
     yes = lambda ok: "**yes**" if ok else "**NO**" if ok is False else "not checked"                                        # noqa: E731
     total, bad = sum(x["weights"] for x in rows), sum(x["weights_wrong"] for x in rows)
@@ -568,7 +575,7 @@ def checks_page(name, r):
     alone = [x for x in r["operations"] if b.get("slot") or not x["needs"]]
     final, why = verdict(r)
     L = [f"# Can the two files go to the hardware team? {name}", "", f"**{'YES, THEY ARE FINAL' if final else 'NOT FINAL YET' if r['ok'] else 'NO'}:** {why}.", "",
-         embedding_line(name, r), "", "The files were read back from disk; nothing was taken from memory.", "",
+         embedding_line(name, r), "", WM.line(r["whole"]), "", "The files were read back from disk; nothing was taken from memory.", "",
          f"## File 1, the bitstream: `{BITSTREAM}`", "", "| Question | How | Answer |", "|---|---|---|",
          f"| What does it compute? | each of the model's {n['ops']} operations looked up (`{NUMBERS}`) | **{n['in_the_bitstream']}** operations with what the crossbars add up: bias, requantization, activation, "
          f"ADD, SUB, tables, maximum" + (", matrix products, softmax, top-k" if b.get("slot") else "") + f". {n['memory']} only move bytes. "
@@ -598,7 +605,8 @@ def checks_page(name, r):
                  f"| {embedding_answer(e)}"
                  + (" (the file gives exactly TFLite's values, so this is the INT8 model's own rounding up to here, not the file)" if not e["match"] and fits(e) else "") + " |"))
     L += ["", "Rounding to INT8 moves a value by up to half a step, so right files give about 0.5 of a step here. Below up to 1: there SiLU's own result is INT8, too.", "",
-          "## Both together, as on the board", "", "| Question | How | Answer |", "|---|---|---|"]
+          "## The whole model on the simulated chip", "", "| Question | How | Answer |", "|---|---|---|", *WM.checks(r["whole"], yes), "",
+          "## A sample of it, as on the board: every event recorded", "", "| Question | How | Answer |", "|---|---|---|"]
     if not sim["on"]:
         L.append(f"| Do they work together? | simulation of the chip | not checked: {sim['why']} |")
     else:
@@ -619,7 +627,7 @@ def checks_page(name, r):
                      + (f", and {sim['steps']['right']:,} of {sim['steps']['values']:,} answers in between (softmax, top-k and index tables take many commands)" if sim["steps"]["values"] else "") + " |")
     trouble = [f"file 2, layer {x['layer']} ({x['name']}): {t}" for x in rows for t in x["first_wrong"]]
     trouble += [f"operation {x['op']} ({x['type']}): {x['differ']:,} of {x['values']:,} values differ from TFLite" for x in r["operations"] if x["differ"]]
-    trouble += [f"file 1: {t}" for t in load.get("first_wrong", [])]
+    trouble += [f"file 1: {t}" for t in load.get("first_wrong", [])] + WM.trouble(r["whole"])
     if sim["on"]:
         trouble += [f"simulated chip, {'layer ' + str(w['layer']) + ', load ' + str(w['load']) + ', filter ' + str(w['filter']) if 'layer' in w else 'operation ' + str(w['op']) + ' (' + w['type'] + ')'}, "
                     f"place {w['place']}, {w['kind']}: {'no answer' if w['got'] is None else w['got']}, expected {w['expected']}" for w in sim["wrong"]]
@@ -632,7 +640,8 @@ def checks_page(name, r):
         L += ["", "## Not in the bitstream yet", "", "| Operations | How many | Why |", "|---|---:|---|", *[f"| {t} | {k} | {why} |" for t, k, why in r["missing"]]]
         if b.get("slot_refused"):
             L += ["", f"A2's `{F.SLOT}` was tried in the slot: {b['slot_refused']}. The bitstream here is built without it."]
-    L += ["", "Value by value: `logs/hardware/values_on_the_simulated_chip.csv`. How the data moves: `logs/hardware/dataflow/CHIP_DATA_FLOW.md`.", "",
+    L += ["", "The sample value by value: `logs/hardware/values_on_the_simulated_chip.csv`. How the data moves: `logs/hardware/dataflow/CHIP_DATA_FLOW.md`. "
+          f"The whole model, every value: `logs/hardware/whole_model/{WM.VALUES}`.", "",
           "What this is: simulation with the chip repository's own Verilog. What it is not: silicon. On the board, `first_test.csv` repeats the last table."]
     return "\n".join(L) + "\n"
 
@@ -666,9 +675,10 @@ def efpga_seconds(g, pm, steps):
     return clocks / (CLOCK_MHZ * 1e6)
 
 
-def make(g, m, name, it, hw4, folder, logs, slot=None):
+def make(g, m, name, it, hw4, folder, logs, slot=None, picture=None, say=lambda s: None):
     """Both files, read back and checked (CHECKS.md). `it` has already run the flow's input. slot: agent A2's circuit for the matrix
-    product, already judged right (None: its slot stays empty). Returns {"ok", "summary", ...}."""
+    product, already judged right (None: its slot stays empty). picture: (photo, how it was fitted into the input) of a detection model.
+    say: hears about every step of the whole model's run. Returns {"ok", "summary", ...}."""
     import copy
     from concurrent.futures import ThreadPoolExecutor
 
@@ -677,6 +687,8 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
     from x2c.commands.deploy import engine_x2_config
     from x2c.verification import chip_run
     from x2c.verification import fabric_sim as FS
+    from x2c.verification import whole_chip as W
+    from x2c.verification import whole_model as WM
     hw, cfg = copy.deepcopy(hw4), engine_x2_config()
     hw["x2"]["cell_bits"] = 1
     folder, logs = Path(folder), Path(logs)
@@ -696,23 +708,42 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
             e["proof"] = proof.get(e["layer"])
     bit = bitstream(folder, logs / "bitstream_build.txt", slot)
     if "error" in bit:
-        load, rep = {"ok": None, "error": "no bitstream"}, {"on": None, "ok": None, "why": "no bitstream"}
+        load, rep, whole = {"ok": None, "error": "no bitstream"}, {"on": None, "ok": None, "why": "no bitstream"}, {"ok": None, "why": "there is no bitstream"}
     else:
-        with ThreadPoolExecutor(1) as beside:                                          # two simulators, side by side
+        x, ref, team = np.array(it.get_tensor(g.inputs[0])), WM.references(g, steps, it), WM.team_values(g, steps, team_it, emb)      # read now: an interpreter serves one thread
+        with ThreadPoolExecutor(2) as beside:                                          # three simulations, side by side
             if fabric := bool(os.environ.get("X2C_FABULOUS_PYTHON")):
-                FS.prepare(F.DESIGN, ChipRepo().root, say=lambda s: None)              # once, before both need it, and alone: it takes 4 GB
+                chip, _ = FS.prepare(F.DESIGN, ChipRepo().root, say=lambda s: None)    # once, before all three need it, and alone: it takes 4 GB
                 boot = beside.submit(FS.load_like_the_chip, folder / BITSTREAM, logs / "boot", FS.emulation_header(paths.ROOT / "chip_build" / F.DESIGN))
+                model = beside.submit(WM.run, folder, g, pm, cells, steps, x, ref, team, emb, hw, (cfg.tdc_dead_time, (cfg.tdc_time_out & 63) << 8 | 255), logs / "whole_model", chip,
+                                      slot=bool(bit["slot"]), picture=picture, say=say)
             rep = chip_run.run(folder, pm, cells, steps, g, team_it or it, hw, cfg, logs / "replay", emb, slot if bit["slot"] else None)    # the team's picture if there is one
             try:
                 load = boot.result() if fabric else {"ok": None, "error": "FABulous is not installed (X2C_FABULOUS_PYTHON)"}
             except (SystemExit, OSError, subprocess.TimeoutExpired) as e:
                 load = {"ok": False, "error": str(e)[:500]}
+            try:
+                whole = model.result() if fabric else {"ok": None, "why": "FABulous is not installed (X2C_FABULOUS_PYTHON)"}
+                chips, slow, fast = whole.pop("chips", None), rep.pop("recording", None), logs / "whole_model" / "recording.txt"
+                if chips and slow:                                                     # one program on both simulations: may the fast one stand for the chip's Verilog?
+                    answers, _ = chips.replay(rep.pop("program"), fast)
+                    whole["same_as_slow"] = {**W.same_as_slow(slow, fast), "answers_right": answers == rep.pop("want")}
+                    whole["ok"] = whole["ok"] and whole["same_as_slow"]["ok"] and (whole["same_as_slow"]["answers_right"] or not rep["ok"])
+                    if whole["same_as_slow"]["ok"]:                                    # (the events are in dataflow/events.csv)
+                        Path(slow).unlink()
+                        fast.unlink()
+            except Exception as e:                                                     # said in CHECKS.md, and the files are not final; the other checks still count
+                whole = {"ok": None, "why": f"it stopped ({type(e).__name__}: {str(e)[:300]}); logs/hardware/whole_model/STOPPED.txt has all of it"}
+                (logs / "whole_model").mkdir(parents=True, exist_ok=True)
+                (logs / "whole_model" / "STOPPED.txt").write_text(traceback.format_exc(), encoding="utf-8")
+    for k in ("recording", "program", "want"):
+        rep.pop(k, None)
     for e in emb:
         e.pop("_", None)
     exact, bad = sum(r["differ"] == 0 for r in rows), sum(r["weights_wrong"] for r in rows)
     counts, missing = F.count(steps, bit.get("slot", False)), not_in_the_bitstream(steps, bit.get("slot", False))
-    r = {"program": prog, "bitstream": bit, "loaded": load, "replay": rep, "layers": rows, "operations": operations, "counts": counts, "missing": missing, "embeddings": emb, "folder": folder.as_posix()}
-    r["ok"] = (bad == 0 and exact == len(rows) and all(x["differ"] == 0 for x in operations) and "error" not in bit and rep["ok"] is True and load["ok"] is not False and all(map(fits, emb)))
+    r = {"program": prog, "bitstream": bit, "loaded": load, "replay": rep, "whole": whole, "layers": rows, "operations": operations, "counts": counts, "missing": missing, "embeddings": emb, "folder": folder.as_posix()}
+    r["ok"] = (bad == 0 and exact == len(rows) and all(x["differ"] == 0 for x in operations) and "error" not in bit and rep["ok"] is True and load["ok"] is not False and whole["ok"] is not False and all(map(fits, emb)))
     seen = [f"layer {e['layer']} = the team's embedding values (largest difference " + (f"{e['proof']['exact']['largest']:.4f} as floats, " if "exact" in (e.get("proof") or {}) else "") + f"{e['max_diff_in_int8_steps']} INT8 steps after the rounding)" if e.get("match") else
             f"layer {e['layer']}: embedding values {'NOT met' if 'match' in e else 'not checked: ' + e['error'][:80]}" for e in emb]
     r["final"], why = verdict(r)
@@ -722,13 +753,22 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
                     + (f"NOT BUILT: {bit['error']}" if "error" in bit else f"{counts['in_the_bitstream']} of {counts['ops']} operations in it ({counts['memory']} only move bytes, {sum(k for _, k, _ in missing)} not yet), "
                        f"{bit['used'].get('FABULOUS_LC')} cells, {bit['mhz']} MHz, {bit['audited_bits']} bits audited, "
                        + (f"boots on the simulated chip ({load['bits'] - load['differ']:,}/{load['bits']:,} configuration bits)" if "bits" in load else f"boot {'FAILED' if load['ok'] is False else 'not checked'}: {load['error'][:80]}")
-                       + ". Both together: " + (f"{rep['reads_equal']}/{rep['reads']} answers right on {rep['on']}, {rep['finished']['right']}/{rep['finished']['values']} finished values = TFLite" if rep["on"] else f"no simulation: {rep['why']}")))
+                       + (f". The whole model on the simulated chip: {n['layers_right']}/{n['layers']} layers, {n['others_right']}/{n['others']} other operations, {n['right']:,}/{n['values']:,} values right"
+                          if whole["ok"] is not None and (n := WM.count(whole)) else f". The whole model on the simulated chip: NOT RUN, {whole['why']}")
+                       + ". A sample, every event recorded: " + (f"{rep['reads_equal']}/{rep['reads']} answers right on {rep['on']}, {rep['finished']['right']}/{rep['finished']['values']} finished values = TFLite" if rep["on"] else f"no simulation: {rep['why']}")))
     (folder / "CHECKS.md").write_text(checks_page(name, r), encoding="utf-8")
     between = max((int(np.prod(g.tensors[s["out"]].shape)) for s in steps if g.tensors[s["out"]].dtype == "int8"), default=0)
-    xsec, usec = prog["estimated_seconds_per_input"], efpga_seconds(g, pm, steps)
+    xsec, usec, wsec = prog["estimated_seconds_per_input"], efpga_seconds(g, pm, steps), prog["cell_writes"] * xp.PROGRAM_CMD / CROSSBARS / (CLOCK_MHZ * 1e6)
+    if whole["ok"] is not None:
+        WM.page(folder, name, made.replace("`", ""), fingerprints(folder), whole, wsec)
+        long = (f"One input takes the chip about {(WM.seconds(whole['clocks']) + wsec) / 60:,.0f} minutes at {CLOCK_MHZ} MHz: {whole['clocks']:,} clocks to compute (counted in the simulation of the whole model), and at least "
+                f"{wsec:,.0f} s to write the weights; how long that really takes, your tool decides." if WM.seconds(whole["clocks"]) + wsec >= 120 else
+                f"One input takes the chip about {WM.seconds(whole['clocks']) + wsec:,.2g} s at {CLOCK_MHZ} MHz ({whole['clocks']:,} clocks counted in the simulation of the whole model, and writing the weights).")
+    else:
+        long = f"About {xsec + usec:,.0f} s per input at {CLOCK_MHZ} MHz (x2c's estimate: crossbars {xsec:,.0f} s, eFPGA {usec:,.0f} s if nothing overlaps)."
     (folder / "README.md").write_text(README.format(
-        made=made, proof=f" Proof that file 2's weights give the team's embedding values: `{PROOF}` (open it in a browser)." if any(e.get("proof") for e in emb) else "", prints=fingerprints(folder), chip=(ChipRepo().commit() or "?")[:7] if (paths.ROOT / "sky130-reram-fpga").is_dir() else "?", name=name, more=", matrix products, softmax, top-k" if bit.get("slot") else "", state="These are the final files for this model." if r["final"] else "NOT the final files: " + why + ".", bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
-        mb=prog["bytes"] / 1e6, sec=xsec + usec, xsec=xsec, usec=usec, mhz=CLOCK_MHZ, tested=", ".join(map(str, sorted(load for _, loads in chip_run.chosen(pm, [s for s in steps if s["where"] == "crossbars"]) for load in loads))), between=between / 1e6,
+        made=made, long=long, whole=f" The whole model ran on the simulated chip with them: `{WM.FOLDER}/{WM.PAGE}`." if whole["ok"] else "", proof=f" Proof that file 2's weights give the team's embedding values: `{PROOF}` (open it in a browser)." if any(e.get("proof") for e in emb) else "", prints=fingerprints(folder), chip=(ChipRepo().commit() or "?")[:7] if (paths.ROOT / "sky130-reram-fpga").is_dir() else "?", name=name, more=", matrix products, softmax, top-k" if bit.get("slot") else "", state="These are the final files for this model." if r["final"] else "NOT the final files: " + why + ".", bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
+        mb=prog["bytes"] / 1e6, tested=", ".join(map(str, sorted(load for _, loads in chip_run.chosen(pm, [s for s in steps if s["where"] == "crossbars"]) for load in loads))), between=between / 1e6,
         but=", except the operations that `CHECKS.md` lists as not in the bitstream yet" if missing else "",
         s0=SETTINGS[0], s1=SETTINGS[1], s2=SETTINGS[2], addr=ADDRESS, todo=open_points(prog), sample="" if not rep.get("sample", {}).get("loads") else
         f"\n**To test the tool before the real file:** `{SAMPLE}` is a small file in this format, the first {rep['sample']['loads']} loads of file 2. `{SAMPLE_LIST}` says for each of\n"

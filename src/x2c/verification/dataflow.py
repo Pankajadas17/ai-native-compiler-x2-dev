@@ -171,22 +171,24 @@ MODES = {0: "RESET", 1: "READ", 2: "COMPUTE", 3: "SET"}
 def listener(engine, unit=False):
     """A Verilog module that only watches the replay testbench's wires (it drives nothing). One line per event in +TRACE:
     H host command, C clear, X command taken by a crossbar, Y result from a crossbar, R sum read by the host; and from
-    x2c_wishbone (fabric_sim): W word written into a crossbar through its Wishbone port, with the crossbar's answer. With the
+    x2c_wishbone (fabric_sim): W word written into a crossbar through its Wishbone port, with the crossbar's answer. The second
+    word is the clock: how many rising edges came before (H, C, U happen at an edge: that one is not counted). With the
     operations unit (x2_engine3): U command to it (operation, argument, last data byte, accumulator), V its result. +WAVE:
     the waveform of the first input position (from its CLEAR to its last READ)."""
     tb = "x2_engine2_replay_tb"
     inside = "dut.engine" if unit else "dut"
     macro = [f"{tb}.dut.reram_{b}" if engine == "fabric" else f"{tb}.{inside}.x2_{b}.macro" for b in (0, 1)]
     mine, his = (f" && !{tb}.op_sel", f" && !{tb}.read_unit") if unit else ("", "")
+    now = "$time / 100"                       # at a rising edge {tb}.cycles is just being counted up: read there, it is the old or the new number
     L = ["`timescale 1ns/1ps", "// written by x2c (verification/dataflow.py): watches, never drives", "module x2c_listener;",
          "  reg [8*256-1:0] tn, wn; integer f = 0, wave = 0; reg [11:0] lo = 0;",
          '  initial begin if ($value$plusargs("TRACE=%s", tn)) f = $fopen(tn, "w"); if ($value$plusargs("WAVE=%s", wn)) wave = 1; end',
          f"  always @(posedge {tb}.clk) if (f != 0 && !{tb}.rst) begin",
          f"    if ({tb}.cmd_strobe && !{tb}.cmd_hi) lo = {tb}.cmd_data;",
-         *([f'    if ({tb}.cmd_strobe && {tb}.cmd_hi && {tb}.op_sel) $fdisplay(f, "U %0d %0d %0d %0d %0d", {tb}.cycles, {tb}.cmd_data[11:8], '
+         *([f'    if ({tb}.cmd_strobe && {tb}.cmd_hi && {tb}.op_sel) $fdisplay(f, "U %0d %0d %0d %0d %0d", {now}, {tb}.cmd_data[11:8], '
             f'{tb}.cmd_data[7:0], lo[7:0], {tb}.acc_sel);'] if unit else []),
-         f'    if ({tb}.cmd_strobe && {tb}.cmd_hi{mine}) $fdisplay(f, "H %0d %0d %0d", {tb}.cycles, {tb}.cmd_data[11], {{{tb}.cmd_data[9:0], lo}});',
-         f'    if ({tb}.acc_clear) begin $fdisplay(f, "C %0d %0d", {tb}.cycles, {tb}.acc_sel[3]);',
+         f'    if ({tb}.cmd_strobe && {tb}.cmd_hi{mine}) $fdisplay(f, "H %0d %0d %0d", {now}, {tb}.cmd_data[11], {{{tb}.cmd_data[9:0], lo}});',
+         f'    if ({tb}.acc_clear) begin $fdisplay(f, "C %0d %0d", {now}, {tb}.acc_sel[3]);',
          f"      if (wave == 1) begin wave = 2; $dumpfile(wn); $dumpvars(1, {tb}); $dumpvars(1, {macro[0]}); $dumpvars(1, {macro[1]}); end end",
          "  end",
          *([f'  always @({tb}.reads) if (f != 0 && {tb}.reads > 0 && {tb}.read_unit) $fdisplay(f, "V %0d %0d", {tb}.cycles, $signed({tb}.val));'] if unit else []),

@@ -438,7 +438,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     data = {"output_shape": list(y.shape), "equal_to_tflite": same,
             "values_differ": int(sum(np.sum(np.asarray(outs[o]) != ref_out[o]) for o in g.outputs))}
     summary = f"final output {list(y.shape)} " + ("== TFLite's" if same else f"differs from TFLite in {data['values_differ']} values")
-    if letter is not None and y.ndim == 3 and y.shape[2] == 6:
+    if boxes := letter is not None and y.ndim == 3 and y.shape[2] == 6:
         from x2c import media
         q = it.get_output_details()[0]["quantization_parameters"]
         dets = media.yolo_detections(y, q["scales"][0], q["zero_points"][0], letter, 640)
@@ -468,7 +468,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
     if hardware and rep["ok"]:
         t = time.time()
         from x2c.compiler import hardware_files as HF
-        h = HF.make(g, m, name, it, hw, out / "hardware", log.dir / "hardware", slot)
+        h = HF.make(g, m, name, it, hw, out / "hardware", log.dir / "hardware", slot, picture=(shown, letter) if boxes else None, say=log.line)
         rep["hardware"] = {k: h[k] for k in ("ok", "final", "summary", "program", "bitstream", "loaded", "counts", "missing", "embeddings", "folder")}
         log.step("hardware", h["ok"], h["summary"], h, time.time() - t)
         rep["ok"] = h["ok"]
