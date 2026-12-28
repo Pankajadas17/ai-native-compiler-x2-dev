@@ -732,8 +732,8 @@ def make(g, m, name, it, hw4, folder, logs, slot=None, picture=None, say=lambda 
                     if whole["same_as_slow"]["ok"]:                                    # (the events are in dataflow/events.csv)
                         Path(slow).unlink()
                         fast.unlink()
-            except Exception as e:                                                     # said in CHECKS.md, and the files are not final; the other checks still count
-                whole = {"ok": None, "why": f"it stopped ({type(e).__name__}: {str(e)[:300]}); logs/hardware/whole_model/STOPPED.txt has all of it"}
+            except Exception as e:                                                     # a chip that gives no answer, for example: a failed check, said in CHECKS.md. The others still count
+                whole = {"ok": None, "stopped": True, "why": f"it stopped ({type(e).__name__}: {str(e)[:300]}); logs/hardware/whole_model/STOPPED.txt has all of it"}
                 (logs / "whole_model").mkdir(parents=True, exist_ok=True)
                 (logs / "whole_model" / "STOPPED.txt").write_text(traceback.format_exc(), encoding="utf-8")
     for k in ("recording", "program", "want"):
@@ -743,7 +743,7 @@ def make(g, m, name, it, hw4, folder, logs, slot=None, picture=None, say=lambda 
     exact, bad = sum(r["differ"] == 0 for r in rows), sum(r["weights_wrong"] for r in rows)
     counts, missing = F.count(steps, bit.get("slot", False)), not_in_the_bitstream(steps, bit.get("slot", False))
     r = {"program": prog, "bitstream": bit, "loaded": load, "replay": rep, "whole": whole, "layers": rows, "operations": operations, "counts": counts, "missing": missing, "embeddings": emb, "folder": folder.as_posix()}
-    r["ok"] = (bad == 0 and exact == len(rows) and all(x["differ"] == 0 for x in operations) and "error" not in bit and rep["ok"] is True and load["ok"] is not False and whole["ok"] is not False and all(map(fits, emb)))
+    r["ok"] = (bad == 0 and exact == len(rows) and all(x["differ"] == 0 for x in operations) and "error" not in bit and rep["ok"] is True and load["ok"] is not False and whole["ok"] is not False and not whole.get("stopped") and all(map(fits, emb)))
     seen = [f"layer {e['layer']} = the team's embedding values (largest difference " + (f"{e['proof']['exact']['largest']:.4f} as floats, " if "exact" in (e.get("proof") or {}) else "") + f"{e['max_diff_in_int8_steps']} INT8 steps after the rounding)" if e.get("match") else
             f"layer {e['layer']}: embedding values {'NOT met' if 'match' in e else 'not checked: ' + e['error'][:80]}" for e in emb]
     r["final"], why = verdict(r)

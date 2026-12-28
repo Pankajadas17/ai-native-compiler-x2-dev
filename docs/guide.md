@@ -891,8 +891,9 @@ So there is a second, fast simulation of the same chip. It computes the same gat
 | Do the weights get into the crossbars? | the whole weights file, word by word, through the Wishbone port of the chip team's own crossbar Verilog; after each of the 52,918 loads the cells are read, and the crossbar computes once | 9,552,097 of 9,552,097 cells and 1,693,376 of 1,693,376 sums right |
 
 It takes about 5 minutes and needs FABulous, Yosys and `g++` (without them CHECKS.md says NOT RUN, and the files are not called final) and
-Verilator for the second check; on GitHub all are there. It is a simulation of the digital design: it says nothing about the analog cells
-or the timing on silicon.
+Verilator for the second check; on GitHub all are there. If something goes wrong, the page says in which layer and at which place, and
+`logs/hardware/whole_model/` keeps it: `wrong_op<N>.npz` = what went in, what came out, what should have; `STOPPED.txt` if the simulated chip
+gave no answer. It is a simulation of the digital design: it says nothing about the analog cells or the timing on silicon.
 
 **The proof for the weights file**, `hardware/proof/`: `PROOF.html` (open it in a browser) follows one value from the file's bits to the
 float and shows all of them against the team's; `layer1_values.csv` has the values side by side for Excel, `layer1_data.npz` all of them.

@@ -296,7 +296,7 @@ def test_the_pages_say_what_ran_and_what_went_wrong(tmp_path):
     bad["rows"][0].update(wrong=3, first_wrong=["(0, 1, 2, 0): 5, expected 7"])
     line, checks, page = said(bad)
     assert "**NO:** 0 of 1 layers" in line and "**NO**: 0 of 1 layers, 87 of 90 values" in checks and WM.trouble(bad) == ["whole model, layer 1 (CONV_2D): 3 of 90 values wrong; first at (0, 1, 2, 0): 5, expected 7"]
-    assert "3 of 100 values are wrong, in 1 layers" in page and "5, expected 7" in page and 'class="answer no"' in page
+    assert "3 of 100 values are wrong, in 1 layer (✗ below)" in page and "5, expected 7" in page and 'class="answer no"' in page
     waits = _result(output=None)
     waits["rows"][2]["where"] = "missing"
     waits["rows"][2].pop("does")
@@ -309,6 +309,8 @@ def test_the_pages_say_what_ran_and_what_went_wrong(tmp_path):
     assert "not checked: verilator is not on PATH" in port[1] and "not through the Wishbone port: verilator" in port[2]
     none = {"ok": None, "why": "no C++ compiler (g++) is on PATH"}
     assert WM.line(none).endswith("**NOT RUN:** no C++ compiler (g++) is on PATH.") and "not checked: no C++" in WM.checks(none, yes)[0] and WM.trouble(none) == []
+    hangs = {"ok": None, "stopped": True, "why": "it stopped (no answer)"}                                                         # a chip that hangs is a failed check, not a missing one
+    assert WM.line(hangs).endswith("**NO:** it stopped (no answer).") and "**NO**: it stopped" in WM.checks(hangs, yes)[0] and WM.trouble(hangs) == ["whole model: it stopped (no answer)"]
 
 
 def test_every_operation_has_its_line_in_the_table(tmp_path):

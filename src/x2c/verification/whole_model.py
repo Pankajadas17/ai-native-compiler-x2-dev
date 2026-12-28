@@ -394,7 +394,7 @@ def _written(weights, cells):
 def run(folder, g, pm, cells, steps, x, ref, team, given, hw, settings, work, fabric, design=F.DESIGN, slot=True, picture=None, say=lambda s: None):
     """Everything, from the two files in `folder`; fabric: the configured fabric of file 1 (fabric_sim.bake). ref, team: references() and team_values();
     picture: (the photo, how it was fitted into the input) of a detection model; work: the folder for its logs. Returns the facts for CHECKS.md and
-    the page; {"ok": None, "why"} if it cannot run here."""
+    the page; {"ok": None, "why"} if it cannot run here. A chip that stops answering is an error (hardware_files.make: "stopped")."""
     from x2c import media
     from x2c.compiler import hardware_files as HF
     folder, work, began = Path(folder), Path(work), time.time()
@@ -459,7 +459,7 @@ def line(r):
     """Line 7 of CHECKS.md; START_HERE.md shows it, too."""
     asked = "Did the whole model run on the simulated chip? "
     if r["ok"] is None:
-        return asked + f"**NOT RUN:** {r['why']}."
+        return asked + f"**{'NO' if r.get('stopped') else 'NOT RUN'}:** {r['why']}."
     n = count(r)
     return asked + (f"**{'NO' if not r['ok'] else 'NOT ALL OF IT YET' if n['missing'] else 'YES'}:** {n['layers_right']} of {n['layers']} layers and {n['others_right']} of {n['others']} other operations right, every place of the picture, "
                     f"{n['right']:,} of {n['values']:,} values" + (f". {_absent(r)}" if n["missing"] else "") + f". The page to open in a browser: `{FOLDER}/{PAGE}`.")
@@ -473,7 +473,7 @@ def _absent(r):
 def checks(r, yes):
     """The rows of CHECKS.md's section about it."""
     if r["ok"] is None:
-        return [f"| Does the whole model run on the simulated chip? | every layer, every place of the picture | not checked: {r['why']} |"]
+        return [f"| Does the whole model run on the simulated chip? | every layer, every place of the picture | {yes(False) if r.get('stopped') else 'not checked'}: {r['why']} |"]
     n, p, same, o = count(r), r["port"], r.get("same_as_slow"), r["output"]
     rows = [f"| Does every layer give the right values? | file 1 in the chip's own FPGA Verilog, file 2's cells in the crossbars: every load, every place of the picture; each layer gets the values that came out before it | {yes(n['layers_right'] == n['layers'])}: "
             f"{n['layers_right']} of {n['layers']} layers, {n['layer_values'] - sum(q['wrong'] for q in r['rows'] if 'layer' in q):,} of {n['layer_values']:,} values |"]
@@ -494,7 +494,7 @@ def checks(r, yes):
 def trouble(r):
     """What went wrong, for CHECKS.md's list."""
     if r["ok"] is None:
-        return []
+        return [f"whole model: {r['why']}"] if r.get("stopped") else []
     return [f"whole model, {'layer ' + str(q['layer']) if 'layer' in q else 'operation ' + str(q['op'])} ({q['type']}): {q['wrong']:,} of {q['values']:,} values wrong; first at {t}" for q in r["rows"] if q["wrong"] for t in q.get("first_wrong", [])[:1]]
 
 
@@ -518,8 +518,9 @@ def page(folder, name, made, prints, r, write_seconds):
     moved = sum(q["where"] == "memory" for q in r["rows"])
     emb = "".join(f"<li>{mark(e['as_tflite'] == e['values'])} <b>The team's embedding values.</b> The team's picture went through layer {e['layer']} on the simulated chip: all {e['values']:,} values, the largest difference is {e['largest']:.2f} (the values go up to {e['largest_value']:.1f}). It comes from INT8's rounding; <code>../proof/PROOF.html</code> explains it.</li>" for e in r["embeddings"])
     many = lambda k, what: f"all {k} {what}s" if k > 1 else f"the one {what}"                                                        # noqa: E731
+    bad = " and ".join(f"{k} {what}{'s' * (k > 1)}" for k, what in ((n["layers"] - n["layers_right"], "layer"), (n["others"] - n["others_right"], "other operation")) if k)
     said = (f"Every value is right.</b> {many(n['layers'], 'layer').capitalize()}" + (f" and {many(n['others'], 'other operation')}" if n["others"] else "") + f" ran on the simulated chip, with the two files for the hardware team. {n['right']:,} of {n['values']:,} values are the same as TFLite's." + (f" {_absent(r)}." if n["missing"] else "") if r["ok"] else
-            f"Not every value is right.</b> {n['values'] - n['right']:,} of {n['values']:,} values are wrong, in {n['layers'] - n['layers_right']} layers and {n['others'] - n['others_right']} other operations (✗ below)." if n["right"] != n["values"] else
+            f"Not every value is right.</b> {n['values'] - n['right']:,} of {n['values']:,} values are wrong, in {bad} (✗ below)." if n["right"] != n["values"] else
             "The values are right, but another check below failed (✗).</b>")
     wrong = "".join(f"<li>{e_(t)}</li>" for t in trouble(r))
     (out / PAGE).write_text(
