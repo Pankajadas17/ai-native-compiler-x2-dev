@@ -25,7 +25,7 @@ SMALL = 5000                                 # step 7 only for layers with so fe
 
 
 def read_cells(words, wanted):
-    """Step 1. {load: (its crossbar's 32 x 32 cells, the number of the word that wrote each cell, which crossbar)} for the wanted loads."""
+    """Step 1. {load: (its crossbar's 32 x 32 cells, the number of the word that wrote each cell)} for the wanted loads."""
     cells, wrote, found, load, i = {}, {}, {}, 0, 0
     while load <= max(wanted):
         crossbar, n = int(words[i] >> 24), int(words[i] & 0xFFFFFF)                          # a load's header: which crossbar, how many words
@@ -35,17 +35,16 @@ def read_cells(words, wanted):
         row, column, value = words[k] >> 25 & 31, words[k] >> 20 & 31, words[k] >> 31
         cells[crossbar][row, column], wrote[crossbar][row, column] = value, k
         if load in wanted:
-            found[load] = cells[crossbar].copy(), wrote[crossbar].copy(), crossbar
+            found[load] = cells[crossbar].copy(), wrote[crossbar].copy()
         load, i = load + 1, i + 1 + n
     return found
 
 
 def read_weights(words, layer):
-    """Step 2. One layer's INT8 weights (filter, input), their cells (filter, input, 16), the words that wrote these cells, and where the 16 cells
-    of a weight are: (filter, input, 4) = load, crossbar, row and first column."""
+    """Step 2. One layer's INT8 weights (filter, input), their cells (filter, input, 16) and the words that wrote these cells."""
     a = layer["attrs"]
     shape = a["K"], a["C"] // a["groups"] * a["R"] * a["S"]
-    bits, wrote, where = np.zeros((*shape, 16), np.int64), np.zeros((*shape, 16), np.int64), np.zeros((*shape, 4), np.int64)
+    bits, wrote = np.zeros((*shape, 16), np.int64), np.zeros((*shape, 16), np.int64)
     loads = read_cells(words, {entry[0] for job in layer["folds"] for entry in job["loads"]})
     for job in layer["folds"]:                                                               # a job: some filters, some of their inputs
         first = job["input_rows"][0] if job["input_rows"] else 0
@@ -56,8 +55,7 @@ def read_weights(words, layer):
                     here = slice(row, row + rows), slice(column + 16 * k, column + 16 * k + 16)
                     to = f + k, slice(first + inp, first + inp + rows)
                     bits[to], wrote[to] = loads[load][0][here], loads[load][1][here]
-                    where[to] = [(load, loads[load][2], r, column + 16 * k) for r in range(row, row + rows)]
-    return bits @ COUNTS, bits, wrote, where
+    return bits @ COUNTS, bits, wrote
 
 
 def inputs(x, zero, a, stride, pad, out):
@@ -107,7 +105,7 @@ def check(data, folder=HERE.parent):
     unit = next(o for o in json.loads((folder / "efpga_numbers.json").read_text(encoding="utf-8"))["operations"] if o["op"] == int(data["op"]))
     words = np.fromfile(folder / "2_crossbar_weights.bin", dtype="<u4").astype(np.int64)
     a, act, out, team = layer["attrs"], str(data["activation"]), tuple(data["out"]), data["team"].astype(float).reshape(-1, layer["attrs"]["K"])
-    w8, bits, wrote, where = read_weights(words, layer)
+    w8, bits, wrote = read_weights(words, layer)
     scale, c = data["weight_scale"].astype(float), np.array(unit["c"][:a["K"]])
     w = w8 * scale[:, None]                                                                  # step 3: the weights as floats
     u = inputs(data["input"], int(data["input_zero"]), a, tuple(data["stride"]), tuple(data["pad"]), out)
@@ -128,7 +126,7 @@ def check(data, folder=HERE.parent):
     facts = {"layer": int(data["layer"]), "weights": int(w8.size), "cells": int(bits.size), "values": int(team.size), "largest_value": float(np.abs(team).max()),
              "exact": exact, "chip": {**chip, "largest_in_steps": chip["largest"] / step}, "finished": compare(given, team), "int8_step": step, "one_wrong_cell": least, "every_cell": every_cell,
              "ok": bool(fits and (every_cell or not data["every_cell"]))}                    # it was that sharp when the proof was made: it must be now
-    return facts, {"shape": (a["C"] // a["groups"], a["R"], a["S"]), "weights_int8": w8, "bits": bits, "wrote": wrote, "where": where, "one_wrong_cell": each, "words": words, "weights": w, "bytes": u, "inputs": x, "bias": bias, "before": before, "ours": ours,
+    return facts, {"weights_int8": w8, "bits": bits, "wrote": wrote, "one_wrong_cell": each, "words": words, "weights": w, "bytes": u, "inputs": x, "bias": bias, "before": before, "ours": ours,
                    "int8": q, "rounded": rounded, "finished": done, "given": given, "team": team}
 
 

@@ -340,7 +340,7 @@ jobs:
             if [ -f results/flow/hardware/CHECKS.md ]; then echo "Can the two chip files go to the hardware team? $(sed -n 3p results/flow/hardware/CHECKS.md)"; echo; sed -n '5{s|`proof/|`flow/hardware/proof/|;s|`layer|`flow/hardware/layer|g;p};6p;7{s|`simulation/|`flow/hardware/simulation/|;p}' results/flow/hardware/CHECKS.md; echo; fi
             for row in "hardware/1_efpga_bitstream.bit|chip file 1, the bitstream for the eFPGA: everything after the crossbars (bias, requantize, SiLU, ADD, ...)" \
                        "hardware/2_crossbar_weights.bin|chip file 2, the weights for the crossbars: the input of the hardware team's Wishbone tool" \
-                       "hardware/layer1_weights_vs_embedding_values.csv|one table for Excel: the bits of the weights file, dequantized to floats step by step, layer 1 computed with them, and every value beside the team's embedding value" \
+                       "hardware/layer1_weights_vs_embedding_values.csv|the weights file against the embedded values, one CSV. Left: every weight of layer 1, its bits, INT8, dequantized. Right: layer 1 computed with them beside the embedded values, all of them" \
                        "hardware/CHECKS.md|can the two files go to the hardware team? FINAL or NOT FINAL YET, every check and its answer" \
                        "hardware/simulation/SIMULATION.html|the whole model on the simulated chip, every layer and every value: open it in a browser" \
                        "hardware/simulation|in the same folder: a table for Excel with every operation, and the picture with the boxes that came out of the simulated chip" \

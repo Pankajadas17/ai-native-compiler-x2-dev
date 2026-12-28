@@ -1,12 +1,12 @@
 """The proof that the weights file gives the team's embedding values, made by x2c flow for people to open. In hardware/, beside the two chip files:
 
-  layer<N>_weights_vs_embedding_values.csv   everything in one table for Excel: the bits of the weights file, dequantized step by step, the layer
-                                             computed with them, and every value beside the team's
+  layer<N>_weights_vs_embedding_values.csv   one CSV, from left to right: the bits of each weight, INT8, dequantized; then the layer computed with
+                                             these weights beside the team's embedded values, every place
   proof/PROOF.html                           one page: the answer, one value followed from the file's words to the float, all the values in pictures
   proof/layer<N>_data.npz                    what the check needs: the layer's input, the scales, the team's values
   proof/check_weights.py                     the check itself, a copy of verification/check_weights.py: only Python and numpy, anyone can repeat it
 
-Every number in the table and on the page comes from that check, run on the files as they are in the folder.
+Every number in the CSV and on the page comes from that check, run on the files as they are in the folder.
 """
 import base64
 import html
@@ -60,44 +60,26 @@ def data_file(g, op, done, layer, it, team, act, picture, path):
 
 
 def table(path, d, f, a, right):
-    """One table with everything, for Excel. Its columns c0, c1, ... are the layer's filters, as in the team's own file; the steps go down:
-      RESULT   for each filter: values compared, the largest difference, what one wrong bit would do, match
-      PART 1   every step for the middle of the picture: each weight's place in the file, its 16 bits, INT8, scale, float; x input; added up; bias;
-               activation; the team's value; the difference
-      PART 2   every place of the picture: from the weights, the team's value, the difference
-    One header line and equally long rows: filter the column `step` to see one kind of row. right: are the weights the model's (x2c's own check)?"""
-    (Ho, Wo), K, shape, first, silu = map(int, d["out"]), a["team"].shape[1], a["shape"], int(d["layer"]) == 1, str(d["activation"]) == "silu"
-    what, n = "pixel" if first else "input", int(np.prod(shape))
-    p = Ho // 2 * Wo + Wo // 2                                         # PART 1 shows this place, as the page does
-    six = lambda v: [f"{x:.6f}" for x in np.round(v, 6) + 0.0]         # (+ 0.0: no -0.000000)                                       # noqa: E731
-    row = lambda step, cells, weight="", which="", y="", x="": ",".join([step, str(weight), which, str(y), str(x), *map(str, cells)])       # noqa: E731
-    blank, here = [""] * K, {"y": Ho // 2, "x": Wo // 2}
-    ours, team = (f"3 from weights{' (after SiLU)' if silu else ''}", "4 embedding value")
-    off, least = np.abs(a["ours"] - a["team"]), a["one_wrong_cell"]
+    """The check in one CSV, read from left to right: two tables side by side, an empty column between them. Line 1 has their titles, line 2 the column names.
+      1. dequantization     a row for each weight: its bits in the weights file, the INT8 weight, the scale, the weight as a float
+      2. final comparison   a row for each place, in the order of the team's own file: every channel's value from these weights beside the embedded value
+    right: are the weights the model's (x2c's own check)?"""
+    (_, Wo), K = map(int, d["out"]), a["team"].shape[1]
+    off, least, name = np.abs(a["ours"] - a["team"]), a["one_wrong_cell"], [f"c{k}" for k in range(K)]
     match = lambda k, most: least is not None and most < least[k] / 2 or right and most <= CW.MATCH_STEPS * f["int8_step"]          # noqa: E731  (deeper layers: their inputs were rounded to INT8)
-    out = [row("step", [f"c{k}" for k in range(K)], "weight", what, "y", "x"),
-           row("RESULT values compared", [Ho * Wo] * K), row("RESULT largest difference", six(off.max(0))),
-           *([row("RESULT one wrong bit would give at least", six(least))] if least is not None else []),
-           row("RESULT match", ["yes" if match(k, m) else "NO" for k, m in enumerate(off.max(0))]),
-           row(f"PART 1: every step for one place of the picture (y {Ho // 2} x {Wo // 2})", blank)]
-    group = K * shape[0] // a["inputs"].shape[1]                       # so many filters look at the same channels
-    x = np.stack([a["inputs"][p, k // group * shape[0]:(k // group + 1) * shape[0]].ravel() for k in range(K)])
-    for i in range(n):
-        c, r, s = np.unravel_index(i, shape)
-        t = {"weight": i + 1, "which": f"{('red', 'green', 'blue')[c] if first and shape[0] == 3 else f'channel {c}'} row {r + 1} column {s + 1}"}
-        bits = ["".join(map(str, b[half])) for b in a["bits"][:, i] for half in (slice(7, None, -1), slice(15, 7, -1))]      # the largest first, as a binary number is written
-        out += [row("1 where in the file", [f"load {load} crossbar {xbar} row {r} columns {col}-{col + 15}" for load, xbar, r, col in a["where"][:, i]], **t),
-                row("1 bits (plus - minus)", [f"{u} - {v}" for u, v in zip(bits[::2], bits[1::2])], **t),
-                row("1 INT8 weight", a["weights_int8"][:, i], **t),
-                row("2 scale", [f"{v:.9f}" for v in d["weight_scale"]], **t),
-                row("2 float weight (dequantized)", six(a["weights"][:, i]), **t),
-                row(f"3 {what}", six(x[:, i]), **t, **here),
-                row(f"3 weight x {what}", six(a["weights"][:, i] * x[:, i]), **t, **here)]
-    out += [row(step, six(v[p] if v.ndim == 2 else v), **here) for step, v in (
-        ("3 all added up", a["before"] - a["bias"]), ("3 bias", a["bias"]), ("3 added up + bias", a["before"]), (ours, a["ours"]), (team, a["team"]), ("4 difference", off))]
-    out.append(row(f"PART 2: all {Ho * Wo} places of the picture", blank))
-    line, kinds = ",".join(["%.6f"] * K), [(step, (np.round(v, 6) + 0.0).tolist()) for step, v in ((ours, a["ours"]), (team, a["team"]), ("4 difference", off))]
-    out += [f"{step},,,{q // Wo},{q % Wo},{line % tuple(v[q])}" for q in range(Ho * Wo) for step, v in kinds]
+    wrong = [name[k] for k, most in enumerate(off.max(0)) if not match(k, most)]
+    said = f"DIFFERENT in {' '.join(wrong)}" if wrong else f"ALL {off.size} VALUES MATCH"
+    byte = lambda b: "".join(map(str, b[:3:-1])) + " " + "".join(map(str, b[3::-1]))          # 127 = 0111 1111 (with the space it stays text in Excel)       # noqa: E731
+    weights = [f"{name[k]},{i + 1},{byte(a['bits'][k, i, :8])},{byte(a['bits'][k, i, 8:])},{a['weights_int8'][k, i]},{d['weight_scale'][k]:.9f},{a['weights'][k, i]:.6f}"
+               for k in range(K) for i in range(a["weights"].shape[1])]
+    pairs = np.round(np.stack([a["ours"], a["team"]], -1).reshape(len(off), -1), 6) + 0.0                                             # (+ 0.0: no -0.000000)
+    line, both = ",".join(["%.6f"] * (1 + 2 * K)), min(len(weights), len(off))
+    places = [f"{n // Wo},{n % Wo},{line % (most, *v)}" for n, (most, v) in enumerate(zip(off.max(1).tolist(), pairs.tolist()))]
+    out = [f"1. DEQUANTIZATION: the {len(weights)} weights of layer {int(d['layer'])} from the weights file,,,,,,,,"
+           f"2. FINAL COMPARISON: layer {int(d['layer'])} computed with these weights beside the embedded values. {said} (largest difference {off.max():.6f}){',' * (2 + 2 * K)}",
+           "channel,weight,plus_bits,minus_bits,int8,scale,dequantized,,y,x,largest_difference," + ",".join(f"{c}_from_weights,{c}_embedded" for c in name)]
+    out += [f"{w},,{v}" for w, v in zip(weights, places)]
+    out += [w + "," * (4 + 2 * K) for w in weights[both:]] + ["," * 8 + v for v in places[both:]]
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
@@ -255,7 +237,7 @@ def page(name, made, sha, parts, rows, failed):
             f"<p>To check another layer against the team's values: put them into <code>config/embeddings/{html.escape(name)}_layer&lt;N&gt;.npy</code> (N counts from 0). The next run adds the layer to this page.</p>"
             "<p>This is a check of the file by calculation. What the real crossbar cells hold after writing shows only on the chip.</p>"
             f"<h2>Repeat it yourself</h2><p>The check is one small file, <code>{SCRIPT}</code>. It needs only Python and numpy and reads the weights file directly:</p><pre><code>python3 {SCRIPT}</code></pre>"
-            f'<p class="note">Every step and every value in one table for Excel: <code>{html.escape(TABLE.format("<N>"))}</code>, in the folder above this one. '
+            f'<p class="note">Every weight dequantized and every value compared, as one CSV: <code>{html.escape(TABLE.format("<N>"))}</code>, in the folder above this one. '
             "What the check starts from: <code>layer&lt;N&gt;_data.npz</code>.</p></main></body></html>\n")
 
 
