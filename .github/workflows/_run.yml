@@ -336,13 +336,16 @@ jobs:
           # one page to start from, in the download and on the run page
           {
             echo '# What is in this download'; echo
-            # lines 3 and 5 of CHECKS.md: FINAL, NOT FINAL YET or NO, and why; do the weights give the team's embedding values?
-            if [ -f results/flow/hardware/CHECKS.md ]; then echo "Can the two chip files go to the hardware team? $(sed -n 3p results/flow/hardware/CHECKS.md)"; echo; sed -n '5{s|`proof/|`flow/hardware/proof/|;p}' results/flow/hardware/CHECKS.md; echo; fi
+            # lines 3, 5 and 7 of CHECKS.md: FINAL, NOT FINAL YET or NO, and why; do the weights give the team's embedding values? did the whole model run on the simulated chip?
+            if [ -f results/flow/hardware/CHECKS.md ]; then echo "Can the two chip files go to the hardware team? $(sed -n 3p results/flow/hardware/CHECKS.md)"; echo; sed -n '5{s|`proof/|`flow/hardware/proof/|;s|`layer|`flow/hardware/layer|g;p};6p;7{s|`simulation/|`flow/hardware/simulation/|;p}' results/flow/hardware/CHECKS.md; echo; fi
             for row in "hardware/1_efpga_bitstream.bit|chip file 1, the bitstream for the eFPGA: everything after the crossbars (bias, requantize, SiLU, ADD, ...)" \
                        "hardware/2_crossbar_weights.bin|chip file 2, the weights for the crossbars: the input of the hardware team's Wishbone tool" \
+                       "hardware/layer1_weights_vs_embedding_values.csv|one table for Excel: the bits of the weights file, dequantized to floats step by step, layer 1 computed with them, and every value beside the team's embedding value" \
                        "hardware/CHECKS.md|can the two files go to the hardware team? FINAL or NOT FINAL YET, every check and its answer" \
+                       "hardware/simulation/SIMULATION.html|the whole model on the simulated chip, every layer and every value: open it in a browser" \
+                       "hardware/simulation|in the same folder: a table for Excel with every operation, and the picture with the boxes that came out of the simulated chip" \
                        "hardware/proof/PROOF.html|the proof that the weights file gives the team's embedding values: open it in a browser" \
-                       "hardware/proof|in the same folder: a table for Excel with the values side by side, a file with all of them, and the small script that repeats the check" \
+                       "hardware/proof|in the same folder: the small script that repeats the check (Python and numpy only), and the numbers it starts from" \
                        "hardware/README.md|for the hardware team: what the two files are, word by word" \
                        "hardware/wishbone_sample.bin|for the hardware team: a small file in the same format as chip file 2, to build and test the Wishbone tool with" \
                        "hardware/wishbone_sample.csv|the same, word by word: what the tool must send, and what the simulated crossbar answered" \
@@ -355,8 +358,9 @@ jobs:
                        "circuits|the Verilog that A2 wrote for the eFPGA (only circuits that passed; they are in the bitstream)" \
                        "circuits/dataflow/DATA_FLOW.md|how data moves in and out of A2's circuits in simulation, value by value" \
                        "agent_store|the agents' finished work, reused by the next runs" \
+                       "logs/hardware/whole_model|every value that came out of the simulated chip, for every layer and operation; for a step that goes wrong: what went in, what came out, what should have" \
                        "logs/hardware/dataflow/CHIP_DATA_FLOW.md|how data moves on the simulated chip: pixels in, crossbars, eFPGA, finished values out" \
-                       "logs/hardware/values_on_the_simulated_chip.csv|every value the simulated chip gave: expected, TFLite, the team's embedding value" \
+                       "logs/hardware/values_on_the_simulated_chip.csv|the recorded sample, value by value: expected, TFLite, the team's embedding value" \
                        "logs/hardware|how the two chip files were built and checked"; do
               if [ -e "results/flow/${row%%|*}" ]; then echo "- \`flow/${row%%|*}\`: ${row#*|}"; else echo "- (not made in this run) \`flow/${row%%|*}\`: ${row#*|}"; fi
             done

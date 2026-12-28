@@ -181,9 +181,9 @@ _BUILT = {}
 
 
 @pytest.mark.parametrize("model", [MNIST, MOBILENET])
-def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
+def test_both_files_alone_compute_the_model(model, tmp_path, one_build, monkeypatch):
     """The files read back from disk: the cells are the model's INT8 weights; with the eFPGA's numbers they give TFLite's values in
-    every layer and operation. With the chip tools: also on the simulated chip, booted from the .bit file."""
+    every layer and operation. With the chip tools: also on the simulated chip, booted from the .bit file, and the whole model on it."""
     import x2c.compiler.maestro as M
     import x2c.frontend.sources as S
     import x2c.verification.tflite as T
@@ -193,7 +193,8 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     m = M.parse(MW.write(g, "net", hw)["text"])
     it = T.interpreter(str(model))
     T.run_model(it, T.model_input(it, seed=3))
-    r = H.make(g, m, "net", it, hw, tmp_path / "hardware", tmp_path / "logs")
+    kept = _keep_the_recordings(tmp_path, monkeypatch)
+    r = H.make(g, m, "net", it, hw, tmp_path / "hardware", tmp_path / "logs", say=kept.append)
     assert all(x["differ"] == 0 and x["weights_wrong"] == 0 and x["in_the_efpga"] for x in r["layers"]) and len(r["layers"]) == len(m["layers"])
     assert all(x["differ"] == 0 for x in r["operations"]) and (len(r["operations"]) >= 10) == (model == MOBILENET)          # its residual ADDs
     readme, checks = ((tmp_path / "hardware" / f).read_text() for f in ("README.md", "CHECKS.md"))
@@ -207,7 +208,10 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     top = checks.splitlines()[2]                                                                      # START_HERE.md shows this line
     assert not r["final"] and "NOT the final files" in readme and top.startswith("**NOT FINAL YET:**" if r["ok"] else "**NO:**")      # its softmax waits for A2's circuit
     assert not r["ok"] or ("matmul8" in top) == (model == MNIST) and r["summary"].startswith("NOT FINAL YET")                          # MobileNet: a MEAN, too
-    assert H.verdict({**r, "ok": True, "missing": []})[0] and not H.verdict({**r, "ok": False, "missing": []})[0]
+    ran = {"ok": True}
+    assert H.verdict({**r, "ok": True, "missing": [], "whole": ran})[0] and not H.verdict({**r, "ok": False, "missing": [], "whole": ran})[0]
+    final, why = H.verdict({**r, "ok": True, "missing": [], "whole": {"ok": None, "why": "no compiler"}})
+    assert not final and why.endswith("the whole model did not run on the simulated chip: no compiler")
     assert ("wishbone_sample.bin" in readme) == (tmp_path / "hardware" / "wishbone_sample.bin").is_file() == ("error" not in r["bitstream"])
     if "error" in r["bitstream"]:                               # no chip tools here: said plainly, never a pass
         assert not r["ok"] and not (tmp_path / "hardware" / "1_efpga_bitstream.bit").exists() and "**NO**" in checks
@@ -220,8 +224,67 @@ def test_both_files_alone_compute_the_model(model, tmp_path, one_build):
     assert "**NO**" not in checks and (tmp_path / "hardware" / "first_test.csv").read_text().count("\n") == sim["sums"]["values"] // 2 + 1
     if "bits" in r["loaded"]:                                    # with FABulous: every configuration latch of the chip was read
         assert r["loaded"]["configured"] and r["loaded"]["differ"] == 0 and r["loaded"]["bits"] > 190_000
+        _the_whole_model_ran(g, r, checks, tmp_path, kept, it, hw, model == MNIST)
+    else:
+        assert r["whole"]["ok"] is None and "Did the whole model run on the simulated chip? **NOT RUN:** FABulous is not installed" in checks
     _the_data_flow_is_there(sim, tmp_path / "logs")
     _the_sample_is_right(sim, tmp_path / "hardware")
+
+
+def _keep_the_recordings(folder, monkeypatch):
+    """hardware_files.make throws the two recordings away when they are the same: keep them for _the_whole_model_ran."""
+    import shutil
+    from x2c.verification import whole_chip as W
+    real, said = W.same_as_slow, []
+
+    def compare(slow, fast):
+        if not (folder / "slow_recording.txt").exists():
+            shutil.copy(slow, folder / "slow_recording.txt")
+        return real(slow, fast)
+    monkeypatch.setattr(W, "same_as_slow", compare)
+    return said
+
+
+def _the_whole_model_ran(g, r, checks, folder, said, it, hw, small):
+    """Every layer at every place, every other operation, on the fast simulation of the built bitstream; and it notices what it must notice."""
+    from x2c.compiler import hardware_files as H
+    from x2c.verification import whole_chip as W
+    from x2c.verification import whole_model as WM
+    whole = r["whole"]
+    n = WM.count(whole)
+    assert whole["ok"] and n["layers"] == n["layers_right"] == len(r["layers"]) and n["values"] == n["right"] and n["layer_values"] == sum(x["values"] for x in r["layers"])
+    assert n["others"] == n["others_right"] == sum(not x["needs"] for x in r["operations"]) and n["loads"] == r["program"]["loads"] and sum("values right" in s for s in said) == n["layers"] + n["others"]
+    port, same = whole["port"], whole["same_as_slow"]
+    assert port["ok"] and port["cells"] == port["answers_right"] == r["program"]["cell_writes"] and port["loads"] == port["loads_right"] == r["program"]["loads"] and port["sums"] == port["sums_right"] == 32 * port["loads"]
+    assert same["ok"] and same["events"] == same["same"] > 2000 and same["answers_right"]
+    assert checks.splitlines()[6].startswith("Did the whole model run on the simulated chip? **NOT ALL OF IT YET:**") and "SOFTMAX" in checks.splitlines()[6]        # START_HERE.md shows this line, too
+    page = (folder / "hardware" / WM.FOLDER / WM.PAGE).read_text()
+    assert "Every value is right" in page and "✗" not in page and page.count("<tr><td>") == n["layers"] + n["others"]
+    out = np.load(folder / "logs" / "whole_model" / WM.VALUES)
+    assert sum(v.size for v in out.values()) == n["values"] and not (folder / "logs" / "whole_model" / "recording.txt").exists()
+    if not small:
+        return
+    # one wrong cell in the crossbars, and the layer's values are wrong; a crossbar copy that is one clock late, and the recordings differ
+    pm, cells = H.read(folder / "hardware", {**hw, "x2": {**hw["x2"], "cell_bits": 1}})
+    steps = H.read_numbers(folder / "hardware")
+    ref, x = WM.references(g, steps, it), np.array(it.get_tensor(g.inputs[0]))
+    fabric, settings = H.F.DESIGN, (2, 63 << 8 | 255)
+    chips = W.build(fabric, W.ROOT / "chip_build" / "fabric_sim" / fabric / "configured_fabric.v", WM.BUILT / "chip", settings)
+    assert not any(q["wrong"] for q in WM.chain(chips, g, pm, cells, steps, x, ref, hw, slot=False)[0])
+    cells[0] = cells[0].copy()
+    cells[0][0, 7] ^= 1                                          # the largest digit of one weight
+    rows = WM.chain(chips, g, pm, cells, steps, x, ref, hw, slot=False)[0]
+    assert [q["wrong"] > 0 for q in rows if q["values"]] == [True] + [False] * (n["layers"] + n["others"] - 1)
+    late = folder / "late.cpp"
+    late.write_text(W.SOURCE.read_text().replace("COMPUTE_DELAY = 450", "COMPUTE_DELAY = 451"))
+    words = [int(v, 16) for v in (folder / "logs" / "replay" / "first_loads.hex").read_text().split()]
+    old, W.SOURCE = W.SOURCE, late
+    try:
+        answers, _ = W.build(fabric, W.ROOT / "chip_build" / "fabric_sim" / fabric / "configured_fabric.v", folder / "late", settings).replay(words, folder / "late.txt")
+    finally:
+        W.SOURCE = old
+    same = W.same_as_slow(folder / "slow_recording.txt", folder / "late.txt")
+    assert len(answers) == r["replay"]["reads"] and not same["ok"] and "slow (" in same["first_different"]              # the answers are right, only too late
 
 
 def _the_data_flow_is_there(sim, logs):
@@ -463,16 +526,16 @@ def _the_proof_stands_alone(H, g, e, it, rows, folder):
     assert f["ok"] and f["every_cell"] and f["cells"] == 432 * 16 and f["exact"]["largest"] < 0.001 < f["one_wrong_cell"] / 5
     assert abs(f["chip"]["largest_in_steps"] - e["max_diff_in_int8_steps"]) < 0.01                    # the same answer as x2c's own way
     proof = folder / "proof"
-    assert {p.name for p in proof.iterdir()} == {"PROOF.html", "check_weights.py", "layer1_data.npz", "layer1_values.csv"}
+    assert {p.name for p in proof.iterdir()} == {"PROOF.html", "check_weights.py", "layer1_data.npz"}
     page, script = (proof / "PROOF.html").read_text(), (proof / "check_weights.py").read_text()
     assert "Proof: the weights file gives" in page and "all 1,638,400 of them" in page and "6,912 of 6,912" in page and "432 of the file's 432" in page
     assert set(re.findall(r"^(?:import|from) (\w+)", script, re.M)) == {"json", "sys", "pathlib", "numpy"}
-    assert (proof / "layer1_values.csv").read_text().count("\n") == 1 + WP.PLACES * 16
     z = np.load(proof / "layer1_data.npz")                       # what the chip gives, SiLU's table included = TFLite's INT8 values
-    assert (z["int8_on_the_chip"] == done).all() and np.abs(z["from_the_weights_file"] - z["team"]).max() < 0.001
+    assert (z["int8_on_the_chip"] == done).all()
     step = float(z["finished_scale"])                            # and no more off than INT8 explains: the sum's rounding, sigmoid's largest value 255/256, the last rounding
     off = np.abs((done.astype(np.int64) - int(z["finished_zero"])) * step - z["team"])
     assert (off <= f["chip"]["largest"] + np.abs(z["team"]) / 256 + step / 2 + 0.001).all() and f["finished"]["largest"] == pytest.approx(off.max(), abs=1e-4)
+    _the_table_has_every_step(folder / WP.TABLE.format(1), folder / H.WEIGHTS, e["_"])
     run = lambda: subprocess.run([sys.executable, str(proof / "check_weights.py")], capture_output=True, text=True)                 # noqa: E731
     good = run()
     assert good.returncode == 0 and "RIGHT: the weights file gives the team's embedding values" in good.stdout, good.stderr
@@ -482,8 +545,47 @@ def _the_proof_stands_alone(H, g, e, it, rows, folder):
     (folder / H.WEIGHTS).write_bytes(bytes(raw))
     bad = run()
     assert bad.returncode == 1 and "WRONG" in bad.stdout and "= 0.71 of one INT8 step" in bad.stdout      # after the rounding it would hide
+    said = lambda: next(line for line in open(folder / WP.TABLE.format(1), encoding="utf-8") if line.startswith("RESULT match")).strip().split(",")[5:]      # noqa: E731
+    f = WP.write(folder, g, "yolo26n", [given], it, [{**rows[0], "weights_wrong": 1}, *rows[1:]], "a test", "0" * 64)[1]            # that wrong bit is in filter 0
+    assert not f["ok"] and said() == ["NO"] + ["yes"] * 15 and not H.fits({**e, "proof": f})
     f = WP.write(folder, g, "yolo26n", [{**given, "team": e["_"] + 5}], it, rows, "a test", "0" * 64)[1]
-    assert not f["ok"] and "NOT proved" in (proof / "PROOF.html").read_text() and not H.fits({**e, "proof": f})
+    assert not f["ok"] and said() == ["NO"] * 16 and "NOT proved" in (proof / "PROOF.html").read_text() and not H.fits({**e, "proof": f})
+
+
+def _the_table_has_every_step(file, weights, team):
+    """layer1_weights_vs_embedding_values.csv: every step recalculated from the table alone; its bits are the binary file's, its last rows the team's values."""
+    import csv
+    rows = list(csv.reader(open(file, encoding="utf-8")))
+    head, filters = rows[0], [f"c{k}" for k in range(16)]
+    assert head == ["step", "weight", "pixel", "y", "x", *filters] and {len(r) for r in rows} == {21} and len(rows) == 307_402 < 1_048_576         # one table, and Excel takes it
+    part1, part2 = (next(n for n, r in enumerate(rows) if r[0].startswith(p)) for p in ("PART 1", "PART 2"))
+    result = {r[0]: r[5:] for r in rows[1:part1]}
+    assert result["RESULT match"] == ["yes"] * 16 and set(result["RESULT values compared"]) == {"102400"}
+    steps = {}
+    for r in rows[part1 + 1:part2]:
+        steps.setdefault(r[0], []).append(r[5:])
+    of = lambda step: np.array(steps[step], dtype=float)                                                                              # noqa: E731
+    bits, w8, w = steps["1 bits (plus - minus)"], of("1 INT8 weight"), of("2 float weight (dequantized)")
+    assert w8.shape == (27, 16) and (w8 == [[int(b[:8], 2) - int(b[11:], 2) for b in line] for line in bits]).all()
+    assert np.abs(w8 * of("2 scale") - w).max() < 2e-6 and np.abs(w * of("3 pixel") - of("3 weight x pixel")).max() < 2e-5
+    total = of("3 weight x pixel").sum(0) + of("3 bias")[0]
+    ours, given = of("3 from weights (after SiLU)")[0], of("4 embedding value")[0]
+    assert np.abs(total - of("3 added up + bias")[0]).max() < 5e-5 and np.abs(total / (1 + np.exp(-total)) - ours).max() < 5e-5 and np.abs(np.abs(ours - given) - of("4 difference")[0]).max() < 2e-6
+    raw, cells, after, i = np.fromfile(weights, dtype="<u4"), {}, [], 0                                                                # the crossbar after each load, read here once more
+    while len(after) < 8:
+        n, k = int(raw[i] & 0xFFFFFF), int(raw[i] >> 24)
+        for word in raw[i + (4 if k not in cells else 1):i + 1 + n]:
+            cells.setdefault(k, np.zeros((32, 32), int))[int(word) >> 25 & 31, int(word) >> 20 & 31] = int(word) >> 31
+        after.append((k, cells[k].copy()))
+        i += 1 + n
+    for places, line in zip(steps["1 where in the file"], bits):
+        for place, b in zip(places, line):
+            load, crossbar, row, first = (int(v) for v in place.replace("-", " ").split()[1::2][:4])
+            assert after[load][0] == crossbar and "".join(map(str, after[load][1][row, first:first + 16])) == b[:8][::-1] + b[11:][::-1]
+    every = np.array([r[3:] for r in rows[part2 + 1:]], dtype=float).reshape(-1, 3, 18)
+    assert (every[:, 0, 0] * 320 + every[:, 0, 1] == np.arange(102_400)).all() and [r[0] for r in rows[part2 + 1:part2 + 4]] == ["3 from weights (after SiLU)", "4 embedding value", "4 difference"]
+    assert np.abs(every[:, 1, 2:] - team.reshape(-1, 16)).max() < 1e-6 and np.abs(np.abs(every[:, 0, 2:] - every[:, 1, 2:]) - every[:, 2, 2:]).max() < 2e-6
+    assert (every[:, 2, 2:].max(0) == np.array(result["RESULT largest difference"], dtype=float)).all() and every[:, 2, 2:].max() < 0.001
 
 
 def test_one_wrong_bit_in_the_bitstream_is_caught_when_the_chip_boots(tmp_path):

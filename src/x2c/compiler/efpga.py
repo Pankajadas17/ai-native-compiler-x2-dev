@@ -371,12 +371,14 @@ class Numbers:
         return True
 
 
-def held(g, steps, get):
+def held(g, steps, get, until=None):
     """{tensor: what the memory keeps for it} for every tensor of indexes or real numbers: the byte or index of each value. get: the
-    model's own tensors (TFLite's)."""
+    model's own tensors (TFLite's, or a run's own). until: only what the operations before this one leave."""
     from x2c.verification import tflite as T
     kept, by_op = {}, {s["op"]: s for s in steps}
     for op in g.ops:
+        if until is not None and op.index >= until:
+            break
         ins, out = [i for i in op.inputs if i is not None and i >= 0], op.outputs[0]
         if op.type == "DEQUANTIZE" and g.tensors[ins[0]].dtype == "int8":
             kept[out] = np.asarray(get(ins[0]))

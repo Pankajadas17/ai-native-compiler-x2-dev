@@ -1,11 +1,12 @@
-"""hardware/proof/ of x2c flow: the proof that the weights file gives the team's embedding values, for people to open.
+"""The proof that the weights file gives the team's embedding values, made by x2c flow for people to open. In hardware/, beside the two chip files:
 
-  PROOF.html            one page: the answer, one value followed from the file's words to the float, all the values in pictures
-  layer<N>_values.csv   the values side by side for Excel (1,000 places of the picture, every filter)
-  layer<N>_data.npz     all the values, and what the check needs: the layer's input, the scales, the team's values
-  check_weights.py      the check itself, a copy of verification/check_weights.py: only Python and numpy, anyone can repeat it
+  layer<N>_weights_vs_embedding_values.csv   everything in one table for Excel: the bits of the weights file, dequantized step by step, the layer
+                                             computed with them, and every value beside the team's
+  proof/PROOF.html                           one page: the answer, one value followed from the file's words to the float, all the values in pictures
+  proof/layer<N>_data.npz                    what the check needs: the layer's input, the scales, the team's values
+  proof/check_weights.py                     the check itself, a copy of verification/check_weights.py: only Python and numpy, anyone can repeat it
 
-Every number on the page comes from that check, run on the files as they are in the folder.
+Every number in the table and on the page comes from that check, run on the files as they are in the folder.
 """
 import base64
 import html
@@ -17,8 +18,8 @@ import numpy as np
 
 from x2c.verification import check_weights as CW
 
-FOLDER, PAGE, SCRIPT = "proof", "PROOF.html", "check_weights.py"
-PLACES, DOTS = 1000, 45                      # places of the picture in the CSV file; values drawn as dots
+FOLDER, PAGE, SCRIPT, TABLE = "proof", "PROOF.html", "check_weights.py", "layer{}_weights_vs_embedding_values.csv"
+DOTS = 45                                    # values drawn as dots
 STEEP = 1.0998                               # SiLU is at most so many times as steep as its input: what it does to a rounding error
 CSS = """
 :root{color-scheme:light;--page:#f6f6f4;--card:#fff;--ink:#191919;--ink2:#5f5f5f;--line:#e2e2de;--data:#257de0;--good:#006c10;--bad:#b3261e}
@@ -54,18 +55,50 @@ def data_file(g, op, done, layer, it, team, act, picture, path):
          "stride": np.asarray(o["stride"]), "pad": np.asarray(pad), "out": np.asarray([Ho, Wo]), "team": team.astype(np.float32), "every_cell": False}
     facts, arrays = CW.check(d, path.parent.parent)
     d["every_cell"] = facts["every_cell"]                              # if it is that sharp now, a later check must be, too
-    np.savez_compressed(path, **d, from_the_weights_file=arrays["ours"].reshape(team.shape).astype(np.float32), int8_on_the_chip=arrays["finished"].reshape(team.shape).astype(np.int8))
+    np.savez_compressed(path, **d, int8_on_the_chip=arrays["finished"].reshape(team.shape).astype(np.int8))
     return d, facts, arrays
 
 
-def csv_file(path, d, a):
-    (Ho, Wo), K = d["out"], a["team"].shape[1]
-    at = np.unique(np.linspace(0, Ho * Wo - 1, PLACES).astype(int))
-    v = lambda x: f"{x + 0.0 if abs(x) >= 5e-7 else 0.0:.6f}"                                                                # noqa: E731
-    lines = ["y,x,filter,from_the_weights_file,team_embedding_value,difference,int8_from_the_chip,int8_as_a_float,difference_on_the_chip"]
-    lines += [f"{p // Wo},{p % Wo},{k},{v(a['ours'][p, k])},{v(a['team'][p, k])},{v(a['ours'][p, k] - a['team'][p, k])},{a['finished'][p, k]},{v(a['given'][p, k])},{v(a['given'][p, k] - a['team'][p, k])}"
-              for p in at for k in range(K)]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+def table(path, d, f, a, right):
+    """One table with everything, for Excel. Its columns c0, c1, ... are the layer's filters, as in the team's own file; the steps go down:
+      RESULT   for each filter: values compared, the largest difference, what one wrong bit would do, match
+      PART 1   every step for the middle of the picture: each weight's place in the file, its 16 bits, INT8, scale, float; x input; added up; bias;
+               activation; the team's value; the difference
+      PART 2   every place of the picture: from the weights, the team's value, the difference
+    One header line and equally long rows: filter the column `step` to see one kind of row. right: are the weights the model's (x2c's own check)?"""
+    (Ho, Wo), K, shape, first, silu = map(int, d["out"]), a["team"].shape[1], a["shape"], int(d["layer"]) == 1, str(d["activation"]) == "silu"
+    what, n = "pixel" if first else "input", int(np.prod(shape))
+    p = Ho // 2 * Wo + Wo // 2                                         # PART 1 shows this place, as the page does
+    six = lambda v: [f"{x:.6f}" for x in np.round(v, 6) + 0.0]         # (+ 0.0: no -0.000000)                                       # noqa: E731
+    row = lambda step, cells, weight="", which="", y="", x="": ",".join([step, str(weight), which, str(y), str(x), *map(str, cells)])       # noqa: E731
+    blank, here = [""] * K, {"y": Ho // 2, "x": Wo // 2}
+    ours, team = (f"3 from weights{' (after SiLU)' if silu else ''}", "4 embedding value")
+    off, least = np.abs(a["ours"] - a["team"]), a["one_wrong_cell"]
+    match = lambda k, most: least is not None and most < least[k] / 2 or right and most <= CW.MATCH_STEPS * f["int8_step"]          # noqa: E731  (deeper layers: their inputs were rounded to INT8)
+    out = [row("step", [f"c{k}" for k in range(K)], "weight", what, "y", "x"),
+           row("RESULT values compared", [Ho * Wo] * K), row("RESULT largest difference", six(off.max(0))),
+           *([row("RESULT one wrong bit would give at least", six(least))] if least is not None else []),
+           row("RESULT match", ["yes" if match(k, m) else "NO" for k, m in enumerate(off.max(0))]),
+           row(f"PART 1: every step for one place of the picture (y {Ho // 2} x {Wo // 2})", blank)]
+    group = K * shape[0] // a["inputs"].shape[1]                       # so many filters look at the same channels
+    x = np.stack([a["inputs"][p, k // group * shape[0]:(k // group + 1) * shape[0]].ravel() for k in range(K)])
+    for i in range(n):
+        c, r, s = np.unravel_index(i, shape)
+        t = {"weight": i + 1, "which": f"{('red', 'green', 'blue')[c] if first and shape[0] == 3 else f'channel {c}'} row {r + 1} column {s + 1}"}
+        bits = ["".join(map(str, b[half])) for b in a["bits"][:, i] for half in (slice(7, None, -1), slice(15, 7, -1))]      # the largest first, as a binary number is written
+        out += [row("1 where in the file", [f"load {load} crossbar {xbar} row {r} columns {col}-{col + 15}" for load, xbar, r, col in a["where"][:, i]], **t),
+                row("1 bits (plus - minus)", [f"{u} - {v}" for u, v in zip(bits[::2], bits[1::2])], **t),
+                row("1 INT8 weight", a["weights_int8"][:, i], **t),
+                row("2 scale", [f"{v:.9f}" for v in d["weight_scale"]], **t),
+                row("2 float weight (dequantized)", six(a["weights"][:, i]), **t),
+                row(f"3 {what}", six(x[:, i]), **t, **here),
+                row(f"3 weight x {what}", six(a["weights"][:, i] * x[:, i]), **t, **here)]
+    out += [row(step, six(v[p] if v.ndim == 2 else v), **here) for step, v in (
+        ("3 all added up", a["before"] - a["bias"]), ("3 bias", a["bias"]), ("3 added up + bias", a["before"]), (ours, a["ours"]), (team, a["team"]), ("4 difference", off))]
+    out.append(row(f"PART 2: all {Ho * Wo} places of the picture", blank))
+    line, kinds = ",".join(["%.6f"] * K), [(step, (np.round(v, 6) + 0.0).tolist()) for step, v in ((ours, a["ours"]), (team, a["team"]), ("4 difference", off))]
+    out += [f"{step},,,{q // Wo},{q % Wo},{line % tuple(v[q])}" for q in range(Ho * Wo) for step, v in kinds]
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
 # ---------------------------------------------------------------- the pictures
@@ -222,8 +255,8 @@ def page(name, made, sha, parts, rows, failed):
             f"<p>To check another layer against the team's values: put them into <code>config/embeddings/{html.escape(name)}_layer&lt;N&gt;.npy</code> (N counts from 0). The next run adds the layer to this page.</p>"
             "<p>This is a check of the file by calculation. What the real crossbar cells hold after writing shows only on the chip.</p>"
             f"<h2>Repeat it yourself</h2><p>The check is one small file, <code>{SCRIPT}</code>. It needs only Python and numpy and reads the weights file directly:</p><pre><code>python3 {SCRIPT}</code></pre>"
-            '<p class="note">The values side by side for Excel: <code>layer&lt;N&gt;_values.csv</code>, 1,000 places of the picture. All of them: <code>layer&lt;N&gt;_data.npz</code> '
-            "(<code>team</code>, <code>from_the_weights_file</code>, <code>int8_on_the_chip</code>).</p></main></body></html>\n")
+            f'<p class="note">Every step and every value in one table for Excel: <code>{html.escape(TABLE.format("<N>"))}</code>, in the folder above this one. '
+            "What the check starts from: <code>layer&lt;N&gt;_data.npz</code>.</p></main></body></html>\n")
 
 
 def write(folder, g, name, given, it, rows, made, sha):
@@ -236,8 +269,9 @@ def write(folder, g, name, given, it, rows, made, sha):
     for e in given:
         try:
             d, f, a = data_file(g, e["op"], e["done"], e["layer"], it, e["team"], e["activation"], e["picture"], out / f"layer{e['layer']}_data.npz")
-            csv_file(out / f"layer{e['layer']}_values.csv", d, a)
             r = rows[e["layer"] - 1]
+            f["ok"] &= r["weights_wrong"] == 0                         # a wrong weight is wrong, however little it changes
+            table(Path(folder) / TABLE.format(e["layer"]), d, f, a, r["weights_wrong"] == 0)
             f["as_tflite"] = e["layer"] > 1 and r["weights_wrong"] == r["differ"] == 0
             parts.append((f, layer_part(d, f, a, e["file"])))
             facts[e["layer"]] = f

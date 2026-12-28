@@ -314,7 +314,8 @@ have and the eFPGA reads it from a table when a byte is needed again. Index arit
 | chip build, slot empty | 1,521 of 2,160 cells, 26 of 36 RAM, 4 of 18 multipliers, 36 of 36 pins, 16.9 MHz (needs 14) |
 | chip build, A2's `matmul8` in the slot | 1,708 cells, 5 multipliers, 14.39 MHz at the first placement (its first version needed 8; `efpga.build` takes the first that reaches 14) |
 | A2's `matmul8`: a formal proof against the rule in one sentence | right for every input and every sequence of clocks; a planted bug for one single pair of numbers is caught |
-| the real bitstream on the simulated chip (`x2c flow --hardware`) | 7,437 of 7,437 answers right, softmax and top-k with every step in between |
+| the real bitstream on the simulated chip (`x2c flow --hardware`), a sample | 7,437 of 7,437 answers right, softmax and top-k with every step in between |
+| the real bitstream on the simulated chip, [all of YOLO26n](#the-whole-model-on-the-simulated-chip) | 102 layers and 45 operations, 23,050,400 of 23,050,400 values right |
 
 **The two crossbars are not interchangeable.** To nextpnr they are the same kind of block, and in the first build it put the design's
 crossbar 0 on the chip's crossbar 1. The engine alone cannot notice (it writes and computes on the same one), but the weights come in
@@ -1257,6 +1258,38 @@ The bake is cached by the sha256 of the header, the fabric top and the tile sour
 bit off in K copies of the header and names each bit from the chip's `bitStreamSpec.bin` (routing bit, LUT truth-table
 bit, cell setting). Many single-bit corruptions sit in logic a given program never exercises, so that run measures
 coverage of the configuration, not the check itself.
+
+### The whole model on the simulated chip
+
+`x2c flow --hardware` runs the model from the picture to the final output on the simulated chip (`src/x2c/verification/whole_model.py`). The
+simulation above computes about a thousand clocks per second and one picture takes the chip 22.4 billion, so `src/x2c/verification/whole_chip.py`
+computes the same chip in another way (`hardware/verify/whole_chip.cpp`):
+
+| part | how | why it is fast |
+|---|---|---|
+| fabric | the configured fabric from `x2c sim fabric` (the bitstream's bits are constants in it). Yosys flattens it into about 6,300 gates of one bit, 784 registers and 26 memories with one clock; a small generator writes them as C++, one line per gate. It refuses what it does not know: another clock, a loop, a latch | a gate works on one bit and a processor register has 256: every signal holds the bits of 256 chips, which get the same commands with other data. A clock in which no register and no memory changed needs no computing |
+| crossbars | a copy of the crossbar as the eFPGA sees it: the START and DONE handshake with its real 450 ns, 32 inputs of 8 bits, 32 columns | a column's sum is a count of bits |
+| board | the host's steps at the 36 pins: as in the replay testbench (`x2_engine2_replay_tb.v`) | |
+
+Every chip starts with random bits in its registers and memories, as after power-on, so a result that depends on a "0 at the start" shows.
+About 4 microseconds per clock of 256 chips on one processor core.
+
+What stands for what, in a run:
+
+| in the run | on the board | checked by |
+|---|---|---|
+| the places of a layer's output go to 256 chips side by side | one chip computes them one after the other | the engine clears its sums before each place; the bench's program does many places on one chip |
+| a crossbar's cells change at once where the file has a load | the Wishbone tool writes them, cell by cell | `crossbar_port`: the whole weights file goes word by word through the port of the chip team's own `sky130_bmlabs_reram__cim32x32.sv` (Verilator); after each load the 1,024 cells must be those that the simulation computes with, and one COMPUTE with random inputs must give their sums |
+| top-k's 256 rounds run on 256 chips | one after the other | each round must end with the count that the next one starts from |
+| the values between two operations wait in the program's memory | in a memory outside the chip | |
+
+`same_as_slow` compares the two simulations on the sample program: every event at the pins and at the crossbars (operation, value, clock; times
+count from the end of the last weight writing, because the slow one writes through Wishbone). One difference anywhere, and the files are not
+final. A wrong value goes into `logs/hardware/whole_model/wrong_op<N>.npz` with its inputs, what came out and what was expected, and the run
+goes on with TFLite's values, so every step is judged by itself.
+
+`tests/test_whole_model.py` tests the generator with random logic against the same logic in Python, and every operation's commands on the Python
+model of the unit; `tests/test_flow.py` runs MNIST and MobileNet with the built bitstream and plants a wrong cell and a late crossbar.
 
 ### Operators on the chip: `x2c chain --target chip`
 

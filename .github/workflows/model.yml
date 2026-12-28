@@ -46,7 +46,7 @@ on:
         options: [mock, none, openrouter, openrouter + improve circuits]
         default: mock
       chip_files:
-        description: "flow only: also build and check the two chip files (about 8 minutes more)"
+        description: "flow only: also build and check the two chip files, and run the whole model on the simulated chip (about 10 minutes more)"
         type: boolean
         default: true
 
