@@ -38,11 +38,22 @@ def unused(why):
     return {"used": False, "why": why}
 
 
+def in_the_team(a, talk):
+    """An agent whose own job was (not) needed also worked in the circuit design team (agents/circuit_team.py): say so."""
+    if talk:
+        a.update(team=f"{len(talk)} turn(s): " + ", ".join(dict.fromkeys(f"`{t['log']}`" for t in talk)),
+                 who=" + ".join(dict.fromkeys(filter(None, [a.get("who"), *(str(t["model"] or "free stand-in") for t in talk)]))))
+
+
+def _state(a):
+    return "USED" if a["used"] else f"USED in the design team, {a['team']}. Its own job was not needed" if a.get("team") else "not used"
+
+
 def line(name, a):
     """One line for run_log.txt."""
     if not a["used"]:
-        return f"     {name:3} NOT USED  {a['why']}"
-    return (f"     {name:3} USED      {a['who']}; {len(a['calls'])} tool call(s)"
+        return f"     {name:3} " + (f"USED      in the design team, {a['team']}; its own job was not needed: " if a.get("team") else "NOT USED  ") + a["why"]
+    return (f"     {name:3} USED      {a['who']}; " + (f"{a['turns']} turn(s) of the design team" if a.get("turns") else f"{len(a['calls'])} tool call(s)")
             + (f"; cost ${a['cost_usd']:.4f}" if a.get("cost_usd") is not None else "") + f"; code decided: {a['decided']}")
 
 
@@ -53,7 +64,7 @@ def page(agents, llm):
                 "to test the workflow at no cost. " if llm == "mock" else "") + "With llm = openrouter the real models answer.", ""]
     out += ["| Agent | Its job | This run | Who answered | What the code decided |", "|---|---|---|---|---|"]
     for n, a in agents.items():
-        out.append(f"| {n} | {JOBS[n]} | {'USED' if a['used'] else 'not used'}: {a['why']} | {a.get('who', '-')} | {a.get('decided', '-')} |".replace("\n", " "))
+        out.append(f"| {n} | {JOBS[n]} | {_state(a)}: {a['why']} | {a.get('who', '-')} | {a.get('decided', '-')} |".replace("\n", " "))
     for n, a in agents.items():
         if not a["used"]:
             continue

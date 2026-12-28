@@ -345,8 +345,7 @@ def flow(model="yolo26n", mapping=None, image=None, seed=0, layers="all", x2="au
         if teams:
             who["A2"] = CT.agents_page_entry(teams, said)
             for n in ("A1", "A3", "A4"):         # their work in the team is on TEAM.md; the table must not hide it
-                did = sum(t["agent"] == n for r in teams for t in r["team"]["talk"])
-                who[n]["why"] += f" (in the design team: {did} turn(s), see A2's row and team/)"
+                AP.in_the_team(who[n], [{**t, "log": f"team/{r['circuit']}/{t['log']}"} for r in teams for t in r["team"]["talk"] if t["agent"] == n])
             rep["team"] = {r["circuit"]: {k: r["team"][k] for k in ("best", "by", "ok", "in_budget", "cost_usd", "a2_alone", "improved_stored")} for r in teams}
         elif wrote:
             runs = [AP.used(ad, x_["log"], "", "") for r in wrote for x_ in r["tries"] if "verified" in x_]

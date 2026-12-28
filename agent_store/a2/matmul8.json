@@ -1,0 +1,16 @@
+{
+ "by": "nvidia/nemotron-3-ultra-550b-a55b",
+ "size": {
+  "cells": 187,
+  "ram": 0,
+  "multipliers": 1,
+  "pins": 36,
+  "mhz": 14.39,
+  "placements_tried": 1,
+  "measured": "in its slot of the whole design; mhz is the whole design's",
+  "whole_design_cells": 1708
+ },
+ "inputs_tried": 569173,
+ "team_cost_usd": 0.0421,
+ "versions_tried": 4
+}

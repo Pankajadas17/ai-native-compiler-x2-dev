@@ -336,11 +336,13 @@ jobs:
           # one page to start from, in the download and on the run page
           {
             echo '# What is in this download'; echo
-            # line 3 of CHECKS.md: FINAL, NOT FINAL YET or NO, and why
-            if [ -f results/flow/hardware/CHECKS.md ]; then echo "Can the two chip files go to the hardware team? $(sed -n 3p results/flow/hardware/CHECKS.md)"; echo; fi
+            # lines 3 and 5 of CHECKS.md: FINAL, NOT FINAL YET or NO, and why; do the weights give the team's embedding values?
+            if [ -f results/flow/hardware/CHECKS.md ]; then echo "Can the two chip files go to the hardware team? $(sed -n 3p results/flow/hardware/CHECKS.md)"; echo; sed -n '5{s|`proof/|`flow/hardware/proof/|;p}' results/flow/hardware/CHECKS.md; echo; fi
             for row in "hardware/1_efpga_bitstream.bit|chip file 1, the bitstream for the eFPGA: everything after the crossbars (bias, requantize, SiLU, ADD, ...)" \
                        "hardware/2_crossbar_weights.bin|chip file 2, the weights for the crossbars: the input of the hardware team's Wishbone tool" \
                        "hardware/CHECKS.md|can the two files go to the hardware team? FINAL or NOT FINAL YET, every check and its answer" \
+                       "hardware/proof/PROOF.html|the proof that the weights file gives the team's embedding values: open it in a browser" \
+                       "hardware/proof|in the same folder: a table for Excel with the values side by side, a file with all of them, and the small script that repeats the check" \
                        "hardware/README.md|for the hardware team: what the two files are, word by word" \
                        "hardware/wishbone_sample.bin|for the hardware team: a small file in the same format as chip file 2, to build and test the Wishbone tool with" \
                        "hardware/wishbone_sample.csv|the same, word by word: what the tool must send, and what the simulated crossbar answered" \

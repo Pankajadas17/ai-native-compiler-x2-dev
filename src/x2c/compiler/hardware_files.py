@@ -42,6 +42,7 @@ import x2c.compiler.x2 as xp
 
 BITSTREAM, WEIGHTS, MAP, NUMBERS = "1_efpga_bitstream.bit", "2_crossbar_weights.bin", "weights_map.json", "efpga_numbers.json"
 SAMPLE, SAMPLE_LIST = "wishbone_sample.bin", "wishbone_sample.csv"
+PROOF = "proof/PROOF.html"                   # the weights file against the team's embedding values, for people (verification/weights_proof.py)
 CROSSBARS = cp.BUILT_ENGINE_BLOCKS
 ADDRESS = 0x30000004                         # where the crossbar's Wishbone port takes its words and gives its answers (cim32x32.sv)
 SET, RESET = 3, 0                            # bits 31..30 of a Wishbone word
@@ -351,7 +352,7 @@ def against_embeddings(g, name, pm, cells, steps, hw):
         act = C.activation_after(g, op)
         v, unit = C.to_float(g, op, y, act)
         r = C.compare(e, v, unit)
-        rows.append({"layer": n, "file": p.name, "picture": f"{Path(C.TEAM_IMAGE).name}, {how}", "activation": act, "values": int(e.size),
+        rows.append({"layer": n, "op": op.index, "done": step["out"], "file": p.name, "picture": f"{Path(C.TEAM_IMAGE).name}, {how}", "activation": act, "values": int(e.size),
                      "equal_to_tflite": bool((y == np.asarray(it.get_tensor(op.outputs[0])).reshape(y.shape)).all()), "_": e,
                      **{k: r[k] for k in ("match", "corr", "mean_diff", "max_diff", "max_diff_in_int8_steps", "int8_step")}})
     return rows, it
@@ -409,11 +410,14 @@ README = """# The two files for the chip: {name}
 | 1 | `{bit}` ({bits} bytes) | the eFPGA (digital), over the chip's SPI pins: from a flash at power-up (`fpga_mode` = 0) or from a host (`fpga_mode` = 1). `fpga_config_configured` = 1 when it is in | sends the inputs to the crossbars, adds up their columns and computes everything after them: bias, requantization, SiLU, ADD, tables, maximum{more}. The same for every model |
 | 2 | `{wts}` ({mb:.1f} MB) | the cells of the two 32 x 32 crossbars (analog), with your Wishbone tool | {name}'s weights: {writes:,} cell writes in {loads:,} loads |
 
-How they were checked: `CHECKS.md`. Made by {made}. A copy is complete when its SHA-256 is the same:
+How they were checked: `CHECKS.md`.{proof} Made by {made}. A copy is complete when its SHA-256 is the same:
 
 ```text
 {prints}
 ```
+
+File 1 is made for one version of the chip: the chip repository's commit `{chip}`. If the chip team changes the FPGA after it, file 1 must be
+made again.
 
 ## The order
 
@@ -532,7 +536,27 @@ def not_in_the_bitstream(steps, slot):
 def fits(e):
     """May this embedding row stand? Layer 1 must meet the values. A deeper layer need not: there the team's float model and the
     INT8 model have already drifted apart by rounding, so the file is right when it gives exactly TFLite's INT8 values."""
-    return "error" in e or e["match"] or (e["layer"] > 1 and e["equal_to_tflite"])
+    return "error" in e or (e["match"] and (e.get("proof") or {}).get("ok", True)) or (e["layer"] > 1 and e["equal_to_tflite"])
+
+
+def embedding_answer(e):
+    """One line for CHECKS.md: do the file's weights give the team's values of this layer?"""
+    p = e.get("proof") or {}
+    if "exact" not in p:
+        return (f"{'**yes**' if e['match'] else '**NO**'}: {e['values']:,} values, correlation {e['corr']}, largest difference {e['max_diff_in_int8_steps']} of one INT8 step"
+                + (f" (`{PROOF}` could not be made for this layer: {p['error']})" if "error" in p else ""))
+    return (f"{'**yes**' if p['ok'] else '**NO**'}: {p['values']:,} values, as floats: largest difference **{p['exact']['largest']:.4f}** (the values go up to {p['largest_value']:.1f}), correlation {p['exact']['corr']:.6f}. "
+            + (f"Each of the layer's {p['cells']:,} cells was made wrong once: noticed every time. " if p["every_cell"] else "")
+            + f"With the sum rounded to INT8, as on the chip: {p['chip']['largest_in_steps']:.2f} of one INT8 step. The chip's finished values: {p['finished']['largest']:.2f}. **Proof: `{PROOF}`**")
+
+
+def embedding_line(name, r):
+    """Line 5 of CHECKS.md; START_HERE.md shows it, too."""
+    asked, done = "Do the weights give the team's embedding values? ", [e for e in r["embeddings"] if "error" not in e]
+    if not done:
+        return asked + ("**NOT CHECKED:** " + "; ".join(e["error"] for e in r["embeddings"]) if r["embeddings"] else f"Not checked: the team has given none for {name}.")
+    said = " and ".join(f"all {e['values']:,} values of layer {e['layer']}" + (f" (largest difference {e['proof']['exact']['largest']:.4f})" if "exact" in (e.get("proof") or {}) else "") for e in done)
+    return asked + (f"**YES:** {said}." if all(map(fits, done)) else "**NO:** see below.") + (f" The proof to open in a browser: `{PROOF}`." if any(e.get("proof") for e in done) else "")
 
 
 def checks_page(name, r):
@@ -544,7 +568,7 @@ def checks_page(name, r):
     alone = [x for x in r["operations"] if b.get("slot") or not x["needs"]]
     final, why = verdict(r)
     L = [f"# Can the two files go to the hardware team? {name}", "", f"**{'YES, THEY ARE FINAL' if final else 'NOT FINAL YET' if r['ok'] else 'NO'}:** {why}.", "",
-         "The files were read back from disk; nothing was taken from memory.", "",
+         embedding_line(name, r), "", "The files were read back from disk; nothing was taken from memory.", "",
          f"## File 1, the bitstream: `{BITSTREAM}`", "", "| Question | How | Answer |", "|---|---|---|",
          f"| What does it compute? | each of the model's {n['ops']} operations looked up (`{NUMBERS}`) | **{n['in_the_bitstream']}** operations with what the crossbars add up: bias, requantization, activation, "
          f"ADD, SUB, tables, maximum" + (", matrix products, softmax, top-k" if b.get("slot") else "") + f". {n['memory']} only move bytes. "
@@ -570,10 +594,10 @@ def checks_page(name, r):
         L.append(f"| Does it meet the team's **embedding values**? | needs `config/embeddings/{name}_layer<N>.npy` | not checked: the team has given none for this model |")
     for e in r["embeddings"]:
         L.append(f"| Does layer {e['layer']} meet the team's **embedding values**? | " + (f"`{e['file']}` | not checked: {e['error']} |" if "error" in e else
-                 f"`{e['file']}`, {e['picture']}: computed with the file's cells, requantized, back to real numbers, {e['activation']}, compared value by value "
-                 f"| {yes(e['match'])}: {e['values']:,} values, correlation {e['corr']}, largest difference {e['max_diff_in_int8_steps']} of one INT8 step"
+                 f"`{e['file']}`, {e['picture']}: the file's weights turned back into floats, the layer computed with them, {e['activation']}, compared value by value "
+                 f"| {embedding_answer(e)}"
                  + (" (the file gives exactly TFLite's values, so this is the INT8 model's own rounding up to here, not the file)" if not e["match"] and fits(e) else "") + " |"))
-    L += ["", "Rounding to INT8 moves a value by up to half a step, so right files give about 0.5 here. Below up to 1: there SiLU's own result is INT8, too.", "",
+    L += ["", "Rounding to INT8 moves a value by up to half a step, so right files give about 0.5 of a step here. Below up to 1: there SiLU's own result is INT8, too.", "",
           "## Both together, as on the board", "", "| Question | How | Answer |", "|---|---|---|"]
     if not sim["on"]:
         L.append(f"| Do they work together? | simulation of the chip | not checked: {sim['why']} |")
@@ -662,6 +686,14 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
     (pm, cells), steps = read(folder, hw), read_numbers(folder)
     rows, operations = every_layer(g, pm, cells, steps, it, hw), every_operation(g, steps, it)
     emb, team_it = against_embeddings(g, name, pm, cells, steps, hw)
+    run = os.environ.get("GITHUB_RUN_NUMBER") and f"GitHub run {os.environ['GITHUB_RUN_NUMBER']} with the code version `{os.environ.get('GITHUB_SHA', '?')[:7]}`"
+    made = run or "a run outside GitHub"
+    if team_it:                                                                        # a check of its own (Python and numpy only), and a page to show
+        from x2c.verification import weights_proof
+        proof = weights_proof.write(folder, g, name, [{**e, "op": next(op for op in g.ops if op.index == e["op"]), "team": e["_"]} for e in emb if "_" in e], team_it, rows, made.replace("`", ""),
+                                    fingerprints(folder).splitlines()[-1].split()[0])
+        for e in emb:
+            e["proof"] = proof.get(e["layer"])
     bit = bitstream(folder, logs / "bitstream_build.txt", slot)
     if "error" in bit:
         load, rep = {"ok": None, "error": "no bitstream"}, {"on": None, "ok": None, "why": "no bitstream"}
@@ -681,7 +713,7 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
     counts, missing = F.count(steps, bit.get("slot", False)), not_in_the_bitstream(steps, bit.get("slot", False))
     r = {"program": prog, "bitstream": bit, "loaded": load, "replay": rep, "layers": rows, "operations": operations, "counts": counts, "missing": missing, "embeddings": emb, "folder": folder.as_posix()}
     r["ok"] = (bad == 0 and exact == len(rows) and all(x["differ"] == 0 for x in operations) and "error" not in bit and rep["ok"] is True and load["ok"] is not False and all(map(fits, emb)))
-    seen = [f"layer {e['layer']} = the team's embedding values (largest difference {e['max_diff_in_int8_steps']} INT8 steps)" if e.get("match") else
+    seen = [f"layer {e['layer']} = the team's embedding values (largest difference " + (f"{e['proof']['exact']['largest']:.4f} as floats, " if "exact" in (e.get("proof") or {}) else "") + f"{e['max_diff_in_int8_steps']} INT8 steps after the rounding)" if e.get("match") else
             f"layer {e['layer']}: embedding values {'NOT met' if 'match' in e else 'not checked: ' + e['error'][:80]}" for e in emb]
     r["final"], why = verdict(r)
     r["summary"] = (("FINAL, ready for the hardware team. " if r["final"] else "NOT FINAL YET: " + why.replace("`", "") + ". " if r["ok"] else "")
@@ -694,9 +726,8 @@ def make(g, m, name, it, hw4, folder, logs, slot=None):
     (folder / "CHECKS.md").write_text(checks_page(name, r), encoding="utf-8")
     between = max((int(np.prod(g.tensors[s["out"]].shape)) for s in steps if g.tensors[s["out"]].dtype == "int8"), default=0)
     xsec, usec = prog["estimated_seconds_per_input"], efpga_seconds(g, pm, steps)
-    run = os.environ.get("GITHUB_RUN_NUMBER") and f"GitHub run {os.environ['GITHUB_RUN_NUMBER']} with the code version `{os.environ.get('GITHUB_SHA', '?')[:7]}`"
     (folder / "README.md").write_text(README.format(
-        made=run or "a run outside GitHub", prints=fingerprints(folder), name=name, more=", matrix products, softmax, top-k" if bit.get("slot") else "", state="These are the final files for this model." if r["final"] else "NOT the final files: " + why + ".", bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
+        made=made, proof=f" Proof that file 2's weights give the team's embedding values: `{PROOF}` (open it in a browser)." if any(e.get("proof") for e in emb) else "", prints=fingerprints(folder), chip=(ChipRepo().commit() or "?")[:7] if (paths.ROOT / "sky130-reram-fpga").is_dir() else "?", name=name, more=", matrix products, softmax, top-k" if bit.get("slot") else "", state="These are the final files for this model." if r["final"] else "NOT the final files: " + why + ".", bit=BITSTREAM, wts=WEIGHTS, bits=f"{bit['bytes']:,}" if "bytes" in bit else "NOT BUILT", writes=prog["cell_writes"], loads=prog["loads"],
         mb=prog["bytes"] / 1e6, sec=xsec + usec, xsec=xsec, usec=usec, mhz=CLOCK_MHZ, tested=", ".join(map(str, sorted(load for _, loads in chip_run.chosen(pm, [s for s in steps if s["where"] == "crossbars"]) for load in loads))), between=between / 1e6,
         but=", except the operations that `CHECKS.md` lists as not in the bitstream yet" if missing else "",
         s0=SETTINGS[0], s1=SETTINGS[1], s2=SETTINGS[2], addr=ADDRESS, todo=open_points(prog), sample="" if not rep.get("sample", {}).get("loads") else
